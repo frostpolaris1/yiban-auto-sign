@@ -61,6 +61,7 @@ boundary.entry.protocol	import	internal/entry/	internal/signing/protocol		entry 
 # 防静默失守是双门分工：canonical 保证被查范围内有文件，
 # 目标目录改名/搬走由 structure.tsv 门拦。
 boundary.assembly	import	internal/	internal/assembly		assembly is the composition root; only cmd may import it
+prometheus.import	import	internal/	github.com/prometheus	internal/adapters/metrics/	Prometheus instrumentation lives in adapters/metrics only; core/app/entry stay import-free
 # owner and allow are directory prefixes. An owner that ends in .go pins one
 # file instead of a directory: cookie.set is the only such rule, and it pins the
 # session-cookie writer to cookie.go. The kdf.argon rules pin the argon2 calls to

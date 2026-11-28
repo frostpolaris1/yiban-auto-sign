@@ -625,6 +625,59 @@ sudo systemctl restart yiban.service
 5. 轮换：在 Cloudflare 侧 roll secret，改文件、重启即可，无需重新构建——
    密钥不编译进二进制，也不进镜像、CI 或前端产物。
 
+### 6.3 指标端点（/metrics：同机 cron 抓取与阈值告警）
+
+**端点。** `GET /metrics` 输出 Prometheus 文本格式，属运维面、**不进契约**：
+免会话（路由登记为公开路径），不出现在 OpenAPI 里。进程缺省只监听回环
+（裸机 `127.0.0.1:47183`，容器发布 `127.0.0.1:8080`），指标面天然仅本机可达；
+**反向代理不要透传 `/metrics`**（§5 的转发面即不含它）。未配置数据库时
+端点仍服务：只缺队列积压四表（没有库就没有水位可读），计数与直方图照常。
+
+**指标族（前缀 `yiban_`）。**
+
+| 族 | 标签 | 口径 |
+|---|---|---|
+| `worker_settle_total` | `outcome` | 结算结论词计数，含退避重试等非终态档 |
+| `worker_settle_duration_seconds` | `outcome` | 一次尝试（发现＋提交）耗时直方图，0.5s…128s |
+| `egress_rate_rejections_total` | `egress` | 出口令牌桶拒绝次数（执行面与交互面同闸同源） |
+| `notify_delivery_total` | `channel`,`result` | 投递账本结论：sent/failed/skipped |
+| `notify_delivery_duration_seconds` | `channel` | 一次发送端口调用耗时；skipped 不产样本 |
+| `queue_inflight` / `queue_due` / `queue_today_final` / `queue_retrying` | — | 队列积压水位，scrape 时现查一条只读 SQL，无缓存 |
+
+**同机 cron 抓取（不装 Prometheus server 也可用）。** 分钟级足够——队列族
+每次抓取只跑一条只读计数 SQL，库面压力可忽略。检查脚本放 `/usr/local/bin/`
+（root 0755），告警打 stdout 由 cron MAILTO 投递，或自行转发到已有的
+webhook/邮件渠道：
+
+```cron
+*/5 * * * * root /usr/local/bin/yiban-metrics-check >> /var/log/yiban/metrics-check.log 2>&1
+```
+
+```sh
+#!/bin/sh
+# yiban-metrics-check —— 同机抓取＋阈值告警。
+# ADDR 取本机的 YIBAN_HTTP_ADDR（容器形态为 http://127.0.0.1:8080）。
+ADDR="${YIBAN_HTTP_ADDR:-127.0.0.1:47183}"
+M=$(curl -fsS --max-time 10 "http://$ADDR/metrics") || { echo "ALERT metrics scrape failed"; exit 1; }
+sum() { printf '%s\n' "$M" | awk -v pat="$1" '$0 ~ pat {s+=$NF} END{printf "%d", s+0}'; }
+# 阈值是示例值，按自己规模调；计数器是进程累计值，长期部署请改窗口差分
+# 或换真 Prometheus 抓取。
+due=$(sum '^yiban_queue_due ')
+retrying=$(sum '^yiban_queue_retrying ')
+fails=$(sum '^yiban_notify_delivery_total\{.*result="failed"')
+sent=$(sum '^yiban_notify_delivery_total\{.*result="sent"')
+rejects=$(sum '^yiban_egress_rate_rejections_total')
+[ "$due" -gt 20 ] && echo "ALERT queue_due=$due（执行面积压）"
+[ "$retrying" -gt 50 ] && echo "ALERT queue_retrying=$retrying（大面积退避重试）"
+[ "$fails" -ge 10 ] && [ "$fails" -gt "$sent" ] && echo "ALERT notify failed=$fails sent=$sent（失败率过半）"
+[ "$rejects" -gt 1000 ] && echo "ALERT egress_rejections=$rejects（考虑调大 YIBAN_EGRESS_RATE）"
+exit 0
+```
+
+队列水位是 gauge（即时值），直接比阈值即可；计数器族（settle/delivery/
+rejections）是累计值，cron 里做窗口差分才精确——简单场景可以先只对
+「持续增长」的 `queue_due`/`queue_retrying` 告警，其余留给人工看板。
+
 ## 7. 排障
 
 | 现象 | 先查 |

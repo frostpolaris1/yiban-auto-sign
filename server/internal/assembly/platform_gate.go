@@ -26,10 +26,10 @@ import (
 	"github.com/google/uuid"
 
 	appaccount "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/account"
+	appworker "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/worker"
 	coreclock "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
 	coreegress "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/egress"
 	coreerrs "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/errs"
-	corerate "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/rate"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/signing/contract"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/signing/protocol"
 )
@@ -60,16 +60,18 @@ type egressPicker interface {
 
 // egressGate 是交互面的急停门＋出口令牌闸。
 type egressGate struct {
-	paused  func(context.Context) (bool, error)
-	egress  egressPicker
-	limiter *corerate.Limiter
+	paused func(context.Context) (bool, error)
+	egress egressPicker
+	// limiter 用 worker 同款窄端口：裸桶与 /metrics 拒绝计数装饰都满足，
+	// 装配传装饰实例后交互面排队拒绝与后台计数同源。
+	limiter appworker.RateGate
 	clock   coreclock.Clock
 	// wait 注入等待实现：生产是真定时器，测试用假时钟推进。
 	wait func(context.Context, time.Duration) error
 }
 
 // newEgressGate 构造交互面闸门。依赖缺失时返回 nil，由调用方装配失败关闭。
-func newEgressGate(egress egressPicker, limiter *corerate.Limiter, clk coreclock.Clock,
+func newEgressGate(egress egressPicker, limiter appworker.RateGate, clk coreclock.Clock,
 	paused func(context.Context) (bool, error)) *egressGate {
 	if egress == nil || limiter == nil || clk == nil || paused == nil {
 		return nil

@@ -257,7 +257,9 @@ func TestStructureRowsPinned(t *testing.T) {
 	// user-app：ui/src/features 增 me（我的区），components/shell 增 UserAppShell。
 	// turnstile：adapters 增 turnstile（公开注册的 siteverify 出口）。
 	// 2026-11-27 PR2：旧线目录已删，root 行同步移除对应 token。
-	const want = "1c3f49fb036516468cbeabf0d7e2e468260149532d4fa334cc871d96c8725eed"
+	// 2026-11-29 metrics：adapters 增 metrics（Prometheus 埋点适配器，
+	// 用户批准豁免「服务端零新依赖」口径后引入 client_golang）。
+	const want = "5786e9b7080b84eb8e84f017e4c9c60d3cea7ccebc486e25b98c28407e6d28bd"
 	if got != want {
 		t.Fatalf("structure 内容变了（hash %s）；确认改动后更新 TestStructureRowsPinned 的哈希", got)
 	}

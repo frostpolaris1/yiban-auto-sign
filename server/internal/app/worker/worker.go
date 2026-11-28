@@ -308,6 +308,7 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 		case coreerrs.CodeNotFound, coreerrs.CodeValidation,
 			coreerrs.CodeForbidden, coreerrs.CodeUnauthorized:
 			// 凭据读取即失败：还没进入计时阶段，duration_ms=0。
+			s.observeSettle(contract.OutcomeCredentialBad, 0)
 			return false, s.finishFailed(ctx, task, contract.OutcomeCredentialBad,
 				"账号不可用（已删除或停用），凭据读取失败", 0, nil, s.deps.Clock.Now())
 		default:
@@ -416,6 +417,9 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 			}
 		}
 		if !picked {
+			// 宿主自产 photo_missing（库空/未装配选图端口）与提供方结论
+			// 同词落账：观测同词记账，否则该族比账本少计这一档。
+			s.observeSettle(contract.OutcomePhotoMissing, s.deps.Clock.Now().Sub(attemptStart))
 			return false, s.finish(ctx, task, corestatus.TaskSkipped, string(contract.OutcomePhotoMissing))
 		}
 		image = &ref
@@ -454,6 +458,15 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 	return true, s.settleOutcome(ctx, task, win, result.Outcome, result.Message, s.deps.Clock.Now().Sub(attemptStart), result.Retry)
 }
 
+// observeSettle 把一次结算结论交给观测端口。未装配端口即返回：
+// 埋点是旁路，任何情况下不得改变结算返回。
+func (s *Service) observeSettle(outcome contract.Outcome, dur time.Duration) {
+	if s.deps.Settle == nil {
+		return
+	}
+	s.deps.Settle.ObserveSettle(string(outcome), dur)
+}
+
 // settleOutcome 按结论词表落终态或退避重排。
 //
 // 分档依据（与 core/retry.BudgetFor 一致）：
@@ -475,6 +488,9 @@ func (s *Service) settleOutcome(ctx context.Context, task corescheduleTask, win 
 	// 下一次 tick 立刻重试（预算截断本来就会把尝试拖长）；
 	// 关窗判定也会拿旧时刻比，把本该 failed 的行留成 pending 再去撞一次窗口。
 	settleAt := s.deps.Clock.Now()
+	// 观测面记账在进入分档之前：这里收到的是「结算结论词」的完整分布，
+	// 含退避重试等非终态档——积压与耗时都要看得见重试面，不只终态。
+	s.observeSettle(outcome, dur)
 	switch outcome {
 	case contract.OutcomeSuccess, contract.OutcomeAlreadyDone:
 		return s.finish(ctx, task, corestatus.TaskSuccess, string(outcome))

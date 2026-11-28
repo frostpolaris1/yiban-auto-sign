@@ -12,7 +12,9 @@
 | 模块/包 | 许可证 |
 |---|---|
 | github.com/apapsch/go-jsonmerge/v2 | MIT |
+| github.com/beorn7/perks/quantile | MIT |
 | github.com/cenkalti/backoff/v5 | MIT |
+| github.com/cespare/xxhash/v2 | MIT |
 | github.com/gabriel-vasile/mimetype | MIT |
 | github.com/gin-contrib/sse | MIT |
 | github.com/gin-gonic/gin | MIT |
@@ -28,9 +30,14 @@
 | github.com/leodido/go-urn | MIT |
 | github.com/mattn/go-isatty | MIT |
 | github.com/mfridman/interpolate | MIT |
+| github.com/munnerz/goautoneg | BSD-3-Clause |
 | github.com/oapi-codegen/runtime | Apache-2.0 |
 | github.com/pelletier/go-toml/v2 | MIT |
 | github.com/pressly/goose/v3 | MIT |
+| github.com/prometheus/client_golang/internal/github.com/golang/gddo/httputil | BSD-3-Clause |
+| github.com/prometheus/client_golang/prometheus | Apache-2.0 |
+| github.com/prometheus/client_model/go | Apache-2.0 |
+| github.com/prometheus/common | Apache-2.0 |
 | github.com/quic-go/qpack | MIT |
 | github.com/quic-go/quic-go | MIT |
 | github.com/robfig/cron/v3 | MIT |
@@ -49,4 +56,4 @@
 | golang.org/x/time/rate | BSD-3-Clause |
 | google.golang.org/protobuf | BSD-3-Clause |
 
-共 37 个模块/包。
+共 44 个模块/包。

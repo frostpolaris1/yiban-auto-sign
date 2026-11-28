@@ -169,6 +169,25 @@ type Audience interface {
 	RecipientActive(ctx context.Context, userID string) (bool, error)
 }
 
+// DeliveryObserver 记录投递结果与发送耗时（实现为 adapters/metrics，
+// 经 assembly 注入；本包不 import prometheus）。channel 取 corenotify.Channel
+// 词面值；result 取 corenotify.DeliveryStatus* 三词（账本状态同源）；
+// dur 是一次发送端口调用的耗时，未发起发送的行（skipped 档）传 0。
+// 为 nil 时不记录，现行为不变。
+type DeliveryObserver interface {
+	ObserveDelivery(channel, result string, dur time.Duration)
+}
+
+// 投递结果词表（/metrics 标签闭集）：sent 是真发成功，failed 是
+// 发起过发送但没成功（含 panic 分类），skipped 是未发起发送即落终态
+// （未配置、冷却、额度、收件人失效）。词值取账本状态常量——
+// Kind 细分留在账本与日志，不进标签，失败词表开放会抬基数。
+const (
+	deliveryResultSent    = corenotify.DeliveryStatusSent
+	deliveryResultFailed  = corenotify.DeliveryStatusFailed
+	deliveryResultSkipped = corenotify.DeliveryStatusSkipped
+)
+
 // DispatcherDeps 是投递服务的依赖。
 // Mail 与 Webhook 可为 nil：对应渠道的账本行分别落
 // skipped(smtp_not_configured) 与 skipped(webhook_not_configured)，
@@ -195,6 +214,8 @@ type DispatcherDeps struct {
 	Logger          *slog.Logger
 	DigestSource    DigestSource
 	DigestAudience  DigestAudience
+	// Delivery 是 /metrics 观测端口（可为 nil：不记录，行为不变）。
+	Delivery DeliveryObserver
 }
 
 // Dispatcher 是通知投递用例服务。
@@ -214,6 +235,7 @@ type Dispatcher struct {
 	digestAudience  DigestAudience
 	webhookThrottle webhookThrottle
 	mailThrottle    webhookThrottle
+	delivery        DeliveryObserver
 }
 
 // webhookThrottle 是发送期同文节流的 process-local 状态（webhook 与
@@ -287,6 +309,7 @@ func NewDispatcher(deps DispatcherDeps) (*Dispatcher, error) {
 		log:             log,
 		digestSource:    deps.DigestSource,
 		digestAudience:  deps.DigestAudience,
+		delivery:        deps.Delivery,
 	}, nil
 }
 
@@ -474,7 +497,7 @@ func (d *Dispatcher) deliver(ctx context.Context, row corenotify.DueDelivery) er
 		return d.deliverWebhook(ctx, row)
 	}
 	if d.mail == nil {
-		return d.markSkipped(ctx, row.ID, skipReasonSMTPNotConfigured)
+		return d.skipDelivery(ctx, row, skipReasonSMTPNotConfigured)
 	}
 	// 邮件同题冷却（巡检新发现）：键 = 收件人 + 归一化 title。
 	// review_pending 的 title 是类别常量——create→delete→create 产生的
@@ -482,9 +505,15 @@ func (d *Dispatcher) deliver(ctx context.Context, row corenotify.DueDelivery) er
 	mailKey := mailThrottleKey(row)
 	now := d.clock.Now()
 	if !d.mailThrottle.allow(mailKey, d.mailCooldown, now) {
-		return d.markSkipped(ctx, row.ID, skipReasonCooldownHit)
+		return d.skipDelivery(ctx, row, skipReasonCooldownHit)
 	}
+	sendStart := now
 	kind, retryable, err := d.send(ctx, row)
+	sendResult := deliveryResultSent
+	if err != nil {
+		sendResult = deliveryResultFailed
+	}
+	d.observeDelivery(row.Channel, sendResult, d.clock.Now().Sub(sendStart))
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
 	defer cancel()
 	if err == nil {
@@ -533,12 +562,12 @@ func (d *Dispatcher) deliver(ctx context.Context, row corenotify.DueDelivery) er
 // （与旧线「失败释放」同口径）。日志不含 URL 与 SendKey。
 func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDelivery) error {
 	if d.webhook == nil {
-		return d.markSkipped(ctx, row.ID, skipReasonWebhookNotConfigured)
+		return d.skipDelivery(ctx, row, skipReasonWebhookNotConfigured)
 	}
 	now := d.clock.Now()
 	key := webhookThrottleKey(normalizeThrottleTitle(row.Title), row.Body)
 	if !d.webhookThrottle.allow(key, d.webhookCooldown, now) {
-		return d.markSkipped(ctx, row.ID, skipReasonCooldownHit)
+		return d.skipDelivery(ctx, row, skipReasonCooldownHit)
 	}
 	if d.webhookDailyMax > 0 {
 		from, to := businessDayWindow(now, d.location)
@@ -555,10 +584,16 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDeliv
 		}
 		if used >= d.webhookDailyMax {
 			d.webhookThrottle.release(key)
-			return d.markSkipped(ctx, row.ID, skipReasonBudgetExhausted)
+			return d.skipDelivery(ctx, row, skipReasonBudgetExhausted)
 		}
 	}
+	sendStart := d.clock.Now()
 	kind, retryable, err := d.sendWebhook(ctx, row)
+	sendResult := deliveryResultSent
+	if err != nil {
+		sendResult = deliveryResultFailed
+	}
+	d.observeDelivery(row.Channel, sendResult, d.clock.Now().Sub(sendStart))
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
 	defer cancel()
 	if err == nil {
@@ -590,6 +625,22 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDeliv
 	}
 	d.log.Warn("notify: webhook delivery failed", attrs...)
 	return nil
+}
+
+// observeDelivery 把一次投递结果交给观测端口。未装配端口即返回：
+// 埋点是旁路，任何情况下不得改变投递返回。
+func (d *Dispatcher) observeDelivery(channel corenotify.Channel, result string, dur time.Duration) {
+	if d.delivery == nil {
+		return
+	}
+	d.delivery.ObserveDelivery(string(channel), result, dur)
+}
+
+// skipDelivery = skipped 观测 + markSkipped：账本结果与指标结果同源，
+// 两处不会漂移。观测先于写账：写失败时指标仍如实记录「未发起发送」。
+func (d *Dispatcher) skipDelivery(ctx context.Context, row corenotify.DueDelivery, reason string) error {
+	d.observeDelivery(row.Channel, deliveryResultSkipped, 0)
+	return d.markSkipped(ctx, row.ID, reason)
 }
 
 // releaseClaim 归还一条行的认领，供发送前的瞬时读错误使用。
@@ -710,6 +761,8 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 		if d.mail != nil {
 			return false, nil
 		}
+		// 端口未配置的跳过发生在入账时（非 SendDue），观测与账本同源。
+		d.observeDelivery(channel, deliveryResultSkipped, 0)
 		if err := d.markSkipped(ctx, result.Delivery.ID, skipReasonSMTPNotConfigured); err != nil {
 			return false, err
 		}
@@ -717,6 +770,7 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 		if d.webhook != nil {
 			return false, nil
 		}
+		d.observeDelivery(channel, deliveryResultSkipped, 0)
 		if err := d.markSkipped(ctx, result.Delivery.ID, skipReasonWebhookNotConfigured); err != nil {
 			return false, err
 		}
@@ -729,6 +783,7 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 // skipInactive 把一条到期行记为 recipient_inactive。
 // 日志只记 user_id 与原因：邮箱不进日志。
 func (d *Dispatcher) skipInactive(ctx context.Context, row corenotify.DueDelivery) error {
+	d.observeDelivery(row.Channel, deliveryResultSkipped, 0)
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
 	defer cancel()
 	if err := d.markSkipped(writeCtx, row.ID, skipReasonRecipientInactive); err != nil {

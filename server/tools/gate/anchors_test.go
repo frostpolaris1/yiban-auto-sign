@@ -92,6 +92,7 @@ func TestCanonicalRuleIDsPinned(t *testing.T) {
 		"boundary.core.protocol", "boundary.core.contract",
 		"boundary.app.protocol", "boundary.entry.protocol",
 		"boundary.assembly",
+		"prometheus.import",
 		"cookie.set",
 		"kdf.argon.idkey", "kdf.argon.id",
 		"token.csrf.func", "token.new.func",
@@ -176,7 +177,9 @@ func TestCanonicalRuleRowsPinned(t *testing.T) {
 	// p2m/p2b：status.literal allow 增列 engine_snapshot_e2e_test.go、
 	// notify_release_claim_e2e_test.go、delivery_claim_test.go
 	// （既有任务态/账本态字面量断言，不是新词表）。
-	const want = "4b922724a1f42c4477d71ffb54de4e93ebd32f214e4f8c90a8218d38f0769b91"
+	// 2026-11-29 metrics：新增 prometheus.import——client_golang 只许
+	// internal/adapters/metrics/ 导入，core/app/entry 埋点面经端口注入保持纯。
+	const want = "341c692efe7ea2053880be9bb9343202217c77cec5706a48bcb6cf2d4e4ec204"
 
 	if got != want {
 		t.Fatalf("canonical 规则内容变了（hash %s）；确认改动后更新 TestCanonicalRuleRowsPinned 的哈希", got)

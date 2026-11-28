@@ -45,6 +45,7 @@ import (
 	anchoradapter "github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/anchor"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	mailadapter "github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/mail"
+	appmetrics "github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/metrics"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/session"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/storage"
@@ -229,7 +230,10 @@ type Stack struct {
 	// EngineState 是执行循环的进程内时刻记录，与 HTTP 的执行监控端点
 	// 共享同一实例。无数据库时为 nil。
 	EngineState *appworker.EngineState
-	Close       func()
+	// Metrics 是 /metrics 埋点集：与路由挂载共用同一实例。
+	// 测试经它驱动观测面（假流）后抓取验证，生产写方只有四个埋点接线。
+	Metrics *appmetrics.Metrics
+	Close   func()
 }
 
 // buildStack 是 Build 的调用接缝。
@@ -463,6 +467,10 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 		return nil, err
 	}
 	reportConfiguredCapacity(logger, cfg)
+
+	// /metrics 埋点集先于两条装配路径：无数据库时端点仍在（计数族与
+	// 直方图可见），只缺队列积压族——没有库就没有水位可读。
+	mx := appmetrics.New(logger)
 
 	if strings.TrimSpace(cfg.DatabaseURL) == "" {
 		issuer = session.NewMemory(clk, cfg.HashPepper)
@@ -743,6 +751,8 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			Logger:          logger,
 			DigestSource:    digestRepo,
 			DigestAudience:  digestRepo,
+			// /metrics 投递观测：渠道×结果计数与发送耗时直方图。
+			Delivery: mx.Delivery(),
 		})
 		if err != nil {
 			closeFn()
@@ -761,12 +771,15 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			return nil, fmt.Errorf("assembly: egress service: %w", err)
 		}
 		egressLimiter := buildEgressGate(cfg)
+		// 埋点装饰只包一层：worker 与交互面共用同一装饰实例，
+		// 拒绝计数因此与放行判定同源（同闸同预算口径不变）。
+		gatedLimiter := mx.WrapRate(egressLimiter)
 		// 急停门只此一个闭包：worker Step 与交互面平台调用读同一口径。
 		// 坏行 fail-closed（视为暂停），见 appsettings.Resolver.ResolveEnginePaused。
 		pausedGate := func(ctx context.Context) (bool, error) {
 			return settingsResolver.ResolveEnginePaused(ctx)
 		}
-		platformGate := newEgressGate(egressSvc, egressLimiter, clk, pausedGate)
+		platformGate := newEgressGate(egressSvc, gatedLimiter, clk, pausedGate)
 		if platformGate == nil {
 			closeFn()
 			return nil, errors.New("assembly: platform egress gate is not wired")
@@ -916,6 +929,12 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			// 回收冷却：租约到期不等于持有者已死。落点=now+grace 让慢提交
 			// 先写完终态，否则回收来的行下一 tick 就被第二个执行体领走。
 			WithReclaimGrace(cfg.ReclaimGrace)
+		// 队列积压族：scrape 时读一次 sign_tasks 计数，无后台刷新。
+		// 业务日与到期判定都取装配时钟与时区，与 EngineSnapshot 同源。
+		mx.RegisterQueue(func(ctx context.Context) (coreschedule.QueueCounts, error) {
+			now := clk.Now()
+			return scheduleRepo.QueueCounts(ctx, now.In(loc).Format("2006-01-02"), now)
+		})
 		workerSvc, err = appworker.NewService(buildWorkerDeps(cfg, workerDeps{
 			store:    scheduleRepo,
 			creds:    workerCredentials{svc: accountSvc, kid: cipher.KID()},
@@ -939,7 +958,10 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			// 与交互面 gated provider 共用同一闭包。
 			paused: pausedGate,
 			// 与交互面共用同一限速器实例：同闸同预算（批 abs R1 / F2）。
-			limiter: egressLimiter,
+			// 传入的是埋点装饰后的同一实例，拒绝计数与放行判定同源。
+			limiter: gatedLimiter,
+			// /metrics 结算观测：结论词×耗时。未装配时 worker 行为不变。
+			settle: mx.Settle(),
 			// 一次尝试的总截止：配置显式值优先，否则派生 0.8×租约。
 			// 必须早于租约到期，否则回收器会在持有者还在提交时把它放回去。
 			attemptBudget: workerAttemptBudget(cfg),
@@ -1157,6 +1179,9 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 		DocsDir:         cfg.DocsDir,
 		// 人机验证只随认证用例存在：allow-no-db 时没有用例，也就不能放开 CSP。
 		Turnstile: humanOn && authSvc != nil,
+		// /metrics 是运维端点，不进契约：entry 只接 http.Handler，
+		// 不 import prometheus（守卫测试钉住导入面）。
+		Metrics: mx.Handler(),
 	})
 	if err != nil {
 		closeFn()
@@ -1165,7 +1190,7 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 	// Close 幂等：srv.Shutdown 触发一次，Run 的收尾再显式调一次。
 	var closeOnce sync.Once
 	closeAll := func() { closeOnce.Do(closeFn) }
-	return &Stack{Engine: engine, DB: db, Worker: workerSvc, EngineState: engineState, Close: closeAll}, nil
+	return &Stack{Engine: engine, DB: db, Worker: workerSvc, EngineState: engineState, Metrics: mx, Close: closeAll}, nil
 }
 
 // buildSettings 装配通知订阅、站内信、公告、设置名册与审计只读列表。
@@ -1370,7 +1395,11 @@ type workerDeps struct {
 	picker    appworker.TaskPicker
 	logger    *slog.Logger
 	paused    func(ctx context.Context) (bool, error)
-	limiter   *corerate.Limiter
+	// limiter 是出口令牌桶端口。装配传入交互面同款限速器包上埋点装饰的
+	// 实例（appworker.RateGate 的窄形状，同闸同预算）；为空时
+	// buildWorkerDeps 按配置派生裸桶，保持单测可独立构造。
+	limiter appworker.RateGate
+	settle  appworker.SettleObserver
 	// attemptBudget 是一次尝试的总截止（0=不设限）。
 	// 由 workerAttemptBudget 从配置派生后注入，不在这里再算一遍：
 	// 派生规则只有一处，镜像判据只校验搬运（OCR C2 P3 口径）。
@@ -1392,6 +1421,7 @@ func buildWorkerDeps(cfg *config.Config, d workerDeps) appworker.Deps {
 		Signer:        d.signer,
 		Egress:        d.egress,
 		Limiter:       limiter,
+		Settle:        d.settle,
 		Clock:         d.clock,
 		Location:      d.location,
 		Locations:     d.locations,

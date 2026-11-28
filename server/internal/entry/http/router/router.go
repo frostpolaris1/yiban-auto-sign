@@ -118,6 +118,10 @@ type Options struct {
 	// Turnstile 表示启用了人机验证：为 Cloudflare 控件放开 CSP 的
 	// script-src/frame-src/connect-src。关闭时 CSP 与旧基线逐字相同。
 	Turnstile bool
+	// Metrics 是 /metrics 抓取端点（Prometheus 文本格式）。
+	// 运维面不是业务契约：文本格式没有 JSON 形状，与文档页同批挂在
+	// 契约之外。为 nil 时不挂该路由（进程不提供指标面）。
+	Metrics http.Handler
 }
 
 // Authorizer 把会话用户解析为作用域与审计主体。
@@ -224,6 +228,11 @@ func New(opts Options) (*gin.Engine, error) {
 	engine.GET("/terms", srv.docs.terms)
 	engine.GET("/privacy", srv.docs.privacy)
 	engine.GET("/robots.txt", srv.docs.robots)
+	// /metrics 与文档页同批挂契约之外：Prometheus 文本不是 JSON API。
+	// 免会话见 publicPaths 登记；对外可达性由部署面收敛（仅本机回环抓取）。
+	if opts.Metrics != nil {
+		engine.GET("/metrics", gin.WrapH(opts.Metrics))
+	}
 	if opts.UIDir != "" {
 		ui, err := newUIHandler(opts.UIDir)
 		if err != nil {

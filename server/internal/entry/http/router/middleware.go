@@ -59,6 +59,9 @@ var publicPaths = map[string]struct{}{
 	"/terms":                    {},
 	"/privacy":                  {},
 	"/robots.txt":               {},
+	// /metrics 是运维抓取端点（同机 cron），不要求会话：
+	// 对外可达性由部署面收敛，见 deploy/README 运维节。
+	"/metrics": {},
 }
 
 // csrfExemptPaths 要么建立会话，要么不携带会话权限。
