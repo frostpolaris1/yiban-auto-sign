@@ -59,7 +59,7 @@ func TestMetricsEndpointServesFourFamilies(t *testing.T) {
 	accountID := env.scalarString(`
 		INSERT INTO accounts (school_id, owner_user_id, phone)
 		VALUES ($1::uuid, $2::uuid, $3) RETURNING id::text`,
-		schoolID, owner.ID, "13800000099")
+		schoolID, owner.ID, "13800000001")
 
 	now := coreclock.System{}.Now().UTC()
 	day := now.In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")

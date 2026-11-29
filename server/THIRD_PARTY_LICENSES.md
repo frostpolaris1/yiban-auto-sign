@@ -38,6 +38,7 @@
 | github.com/prometheus/client_golang/prometheus | Apache-2.0 |
 | github.com/prometheus/client_model/go | Apache-2.0 |
 | github.com/prometheus/common | Apache-2.0 |
+| github.com/prometheus/procfs | Apache-2.0 |
 | github.com/quic-go/qpack | MIT |
 | github.com/quic-go/quic-go | MIT |
 | github.com/robfig/cron/v3 | MIT |
@@ -56,4 +57,4 @@
 | golang.org/x/time/rate | BSD-3-Clause |
 | google.golang.org/protobuf | BSD-3-Clause |
 
-共 44 个模块/包。
+共 45 个模块/包。

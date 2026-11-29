@@ -99,7 +99,11 @@ if ! tool="$(resolve_tool)"; then
 fi
 
 # scan_report 生成 CSV：module,url,license。
+# 扫描钉死在发布平台 linux/amd64：许可证清单必须与发布件一致。
+# 平台相关依赖只在对应平台进构建图（client_golang 仅在非 Windows
+# 引入 procfs），不钉会让清单随扫描主机的 OS 漂移，发布在 Linux 上必红。
 scan_report() {
+  GOOS=linux GOARCH=amd64 \
   HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
   "$tool" report ./... >"$tmpdir/report.csv" 2>"$tmpdir/report.err"
