@@ -85,7 +85,9 @@ const (
 	deliveryBatch = 50
 	// deliveryConcurrency 是一轮内在途投递的收件人组上限。
 	// 组内串行保住同一收件人的顺序，组间并行把单轮最坏耗时从
-	// 50×10s 压到约 ceil(50/8)×10s；取值与签到侧的并行度同量级。
+	// 50×10s = 500s 压到 ceil(50/8)×10s ≈ 70s；吞吐上限仍由单轮 50 行
+	// 决定，并发保证的是单轮不被发送超时拖成小时级。webhook 行另受
+	// 额度串行约束（见 deliveryLease 的算账）。
 	deliveryConcurrency = 8
 	// deliveryLease 是认领到期行的租约。
 	// 算账：单轮 50 行、8 组在途、单封 10s 超时 = 最坏约 ceil(50/8)×10s ≈ 70s；
