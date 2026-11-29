@@ -13,7 +13,7 @@ import (
 
 func TestAssemblyWiresEgressCount(t *testing.T) {
 	src := readAssemblySources(t)
-	if !strings.Contains(src, "EgressCount: pg.NewEgressRepo(db).CountEnabled") {
-		t.Fatal("schedule Deps 未接启用出口计数：容量会退回单出口口径")
+	if !strings.Contains(src, "EgressCount: pg.NewEgressRepo(db).CountUsable") {
+		t.Fatal("schedule Deps 未接「已绑定且启用」出口计数：容量会退回单出口口径")
 	}
 }

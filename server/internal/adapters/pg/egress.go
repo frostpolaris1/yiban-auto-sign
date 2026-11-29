@@ -45,12 +45,19 @@ func (r *EgressRepo) ListEnabled(ctx context.Context) ([]coreegress.Record, erro
 	return out, mapError(rows.Err())
 }
 
-// CountEnabled 返回启用出口数（容量口径：每出口独立 GCRA 桶）。
+// CountUsable 返回「已绑定且启用」的出口数（容量口径：每出口独立 GCRA 桶）。
+//
+// 粘性绑定下，零绑定的新出口行不承载任何账号；把它计入容量会让计划提前
+// 放大、不截行，而存量账号仍挤在原行，窗口尾静默 window_closed。
 // 只计数不取值：计划容量只需要 N，不需要 identity。
-func (r *EgressRepo) CountEnabled(ctx context.Context) (int, error) {
+// 残余乐观偏差：轻绑定出口仍按整条 rate 计（挂起态已知口径边界）。
+func (r *EgressRepo) CountUsable(ctx context.Context) (int, error) {
 	var n int
 	if err := r.db.q(ctx).QueryRow(ctx,
-		`SELECT count(*) FROM egresses WHERE enabled`).Scan(&n); err != nil {
+		`SELECT count(*) FROM egresses e
+		 WHERE e.enabled
+		   AND EXISTS (SELECT 1 FROM account_egress ae WHERE ae.egress_id = e.id)`).
+		Scan(&n); err != nil {
 		return 0, mapError(err)
 	}
 	return n, nil

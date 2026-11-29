@@ -133,8 +133,9 @@ type Deps struct {
 	// core/schedule 常量对（fallback 窗口与用户自选读面的展示窗），
 	// 行为与既有完全一致。
 	Defaults DefaultSignWindow
-	// EgressCount 返回当前启用的逻辑出口数（≥1）。
+	// EgressCount 返回当前「已绑定且启用」的逻辑出口数（≥1）。
 	// 每个出口是独立 GCRA 桶：合计吞吐 = 每出口速率 × 出口数。
+	// 粘性绑定下零绑定的新行不承载账号，不得提前计入容量。
 	// 容量、缺口、建议与容量截断都按合计值算；为 nil 或返回 0 时按 1，
 	// 保持单出口既有口径。查询失败本次预览/构建失败：
 	// 容量低估会把本可执行的账号落 skipped(capacity_released)。

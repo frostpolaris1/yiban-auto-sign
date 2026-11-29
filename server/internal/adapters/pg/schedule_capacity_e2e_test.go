@@ -191,12 +191,16 @@ func TestBuildCapacityRecoveryRevivesOnlyCapacityReleased(t *testing.T) {
 	}
 }
 
-// 多出口容量口径（批 7）：容量/缺口按启用出口行数折算 N×rate。
+// 多出口容量口径（批 7，F1 修复）：
+// N = 「已绑定且启用」的出口行数，不是 enabled 全量。
 //
-// 判据：两个启用出口（另一个停用不计数）→ 合计速率 2/s。
-// 150 个账号在单出口（120 容量）下会截掉 30 行；双出口（240）下全部落库。
-// 走真实 CountEnabled → Build → 事务 → capacity_released 整条接线。
-func TestBuildCapacityCountsEnabledEgressRows(t *testing.T) {
+// 粘性绑定下，零绑定的新行不承载账号；提前计容会让计划不截行，
+// 存量账号仍挤在原行，窗口尾静默 window_closed。
+// 判据走真实 CountUsable → Build → 事务 → capacity_released 整条接线：
+//  1. 插两行启用但零绑定 → 计 0，回退单出口（120），截 30 行；
+//  2. 绑定到两行（另一行停用也绑一条）→ 计 2（停用不计数），240 全落库；
+//  3. 解绑到 0 行 → 计 0，回退单出口，重建再截 30 行。
+func TestBuildCapacityCountsBoundEnabledEgressRows(t *testing.T) {
 	e := newEnv(t)
 	school := e.createSchool("sched-multi-egress")
 	taskID, err := e.sched.CreateSchoolTask(e.ctx, school.ID, "晨间签到")
@@ -205,42 +209,58 @@ func TestBuildCapacityCountsEnabledEgressRows(t *testing.T) {
 	}
 	const demand = 150
 	owner := e.createUser("multi-egress-owner@example.com")
+	accountIDs := make([]string, 0, demand)
 	for i := 0; i < demand; i++ {
-		if _, err := e.db.Exec(e.ctx, `
+		id, err := e.db.QueryString(e.ctx, `
 			INSERT INTO accounts (school_id, owner_user_id, phone, status)
-			VALUES ($1::uuid, $2::uuid, $3, 'active')`,
-			school.ID, owner.ID, fmt.Sprintf("139%08d", i)); err != nil {
+			VALUES ($1::uuid, $2::uuid, $3, 'active') RETURNING id::text`,
+			school.ID, owner.ID, fmt.Sprintf("139%08d", i))
+		if err != nil {
 			t.Fatalf("insert active account %d: %v", i, err)
 		}
+		accountIDs = append(accountIDs, id)
 	}
-	e.seedEgress("https://eg-one.example", true)
-	e.seedEgress("https://eg-two.example", true)
-	e.seedEgress("https://eg-disabled.example", false)
+	egOne := e.seedEgress("https://eg-one.example", true)
+	egTwo := e.seedEgress("https://eg-two.example", true)
+	egDisabled := e.seedEgress("https://eg-disabled.example", false)
+
+	// 已绑定且启用的计数：绑到停用行不计数。
+	bind := func(accountID, egressID string) {
+		if _, err := e.db.Exec(e.ctx,
+			`INSERT INTO account_egress (account_id, egress_id) VALUES ($1::uuid, $2::uuid)`,
+			accountID, egressID); err != nil {
+			t.Fatalf("bind %s -> %s: %v", accountID, egressID, err)
+		}
+	}
 
 	repo := pg.NewEgressRepo(e.db)
-	if n, err := repo.CountEnabled(e.ctx); err != nil || n != 2 {
-		t.Fatalf("CountEnabled = (%d,%v), want (2,nil)：停用出口不得计数", n, err)
+	count := func() int {
+		n, err := repo.CountUsable(e.ctx)
+		if err != nil {
+			t.Fatalf("CountUsable: %v", err)
+		}
+		return n
+	}
+	if got := count(); got != 0 {
+		t.Fatalf("CountUsable = %d, want 0：零绑定的新行不得计入", got)
 	}
 
 	loc := time.FixedZone("CST", 8*3600)
 	day := "2026-10-29"
 	start := time.Date(2026, 10, 29, 6, 30, 0, 0, loc)
 	end := start.Add(5 * time.Minute)
-	newSvc := func(count func(context.Context) (int, error)) *appschedule.Service {
-		svc, err := appschedule.NewService(appschedule.Deps{
-			Windows:  e.sched,
-			Plans:    e.sched,
-			Accounts: e.sched,
-			Tx:       e.db,
-			Discover: fixedWindowDiscoverer{window: contract.Window{
-				Start: start, End: end, Source: contract.WindowPlatform,
-			}},
-			EgressCount: count,
-		})
-		if err != nil {
-			t.Fatalf("new schedule service: %v", err)
-		}
-		return svc
+	svc, err := appschedule.NewService(appschedule.Deps{
+		Windows:  e.sched,
+		Plans:    e.sched,
+		Accounts: e.sched,
+		Tx:       e.db,
+		Discover: fixedWindowDiscoverer{window: contract.Window{
+			Start: start, End: end, Source: contract.WindowPlatform,
+		}},
+		EgressCount: repo.CountUsable,
+	})
+	if err != nil {
+		t.Fatalf("new schedule service: %v", err)
 	}
 	in := appschedule.Input{
 		SchoolID: school.ID, SchoolTaskID: taskID, Day: day, Location: loc,
@@ -259,25 +279,49 @@ func TestBuildCapacityCountsEnabledEgressRows(t *testing.T) {
 			taskID, day)
 	}
 
-	// 双出口：容量 300×2×0.4=240 ≥ 150，全部 pending。
-	if _, err := newSvc(repo.CountEnabled).Build(e.ctx, in); err != nil {
-		t.Fatalf("dual build: %v", err)
-	}
-	if got := pending(); got != int64(demand) {
-		t.Fatalf("双出口 pending = %d, want %d（容量够时不得截行）", got, demand)
-	}
-	if got := released(); got != 0 {
-		t.Fatalf("双出口 capacity_released = %d, want 0", got)
-	}
-
-	// 单出口口径（未接计数）：容量 120，重建截掉 30 行。
-	if _, err := newSvc(nil).Build(e.ctx, in); err != nil {
-		t.Fatalf("single build: %v", err)
+	// 1. 零绑定：容量 300×1×0.4=120，截掉 30 行（保守方向）。
+	if _, err := svc.Build(e.ctx, in); err != nil {
+		t.Fatalf("unbound build: %v", err)
 	}
 	if got := pending(); got != 120 {
-		t.Fatalf("单出口 pending = %d, want 120", got)
+		t.Fatalf("零绑定 pending = %d, want 120（新行不得计容）", got)
+	}
+	// 首建只插得下 120 行，其余 30 个账号从未有行可释放。
+	if got := released(); got != 0 {
+		t.Fatalf("零绑定 capacity_released = %d, want 0（首建无既有行）", got)
+	}
+
+	// 2. 两行都有绑定（停用行也绑一条）：计 2，容量 240，150 行全落库。
+	bind(accountIDs[0], egOne)
+	bind(accountIDs[1], egTwo)
+	bind(accountIDs[2], egDisabled)
+	if got := count(); got != 2 {
+		t.Fatalf("CountUsable = %d, want 2：停用行不得计数", got)
+	}
+	if _, err := svc.Build(e.ctx, in); err != nil {
+		t.Fatalf("bound build: %v", err)
+	}
+	if got := pending(); got != int64(demand) {
+		t.Fatalf("已绑定 pending = %d, want %d（复活后被容量吸收）", got, demand)
+	}
+	if got := released(); got != 0 {
+		t.Fatalf("已绑定 capacity_released = %d, want 0", got)
+	}
+
+	// 3. 解绑到 0 行：回退单出口口径，重建再截 30 行。
+	if _, err := e.db.Exec(e.ctx, `DELETE FROM account_egress`); err != nil {
+		t.Fatalf("delete bindings: %v", err)
+	}
+	if got := count(); got != 0 {
+		t.Fatalf("CountUsable = %d, want 0：解绑后不得再计容", got)
+	}
+	if _, err := svc.Build(e.ctx, in); err != nil {
+		t.Fatalf("unbound rebuild: %v", err)
+	}
+	if got := pending(); got != 120 {
+		t.Fatalf("解绑后 pending = %d, want 120（回退单出口）", got)
 	}
 	if got := released(); got != int64(demand-120) {
-		t.Fatalf("单出口 capacity_released = %d, want %d", got, demand-120)
+		t.Fatalf("解绑后 capacity_released = %d, want %d", got, demand-120)
 	}
 }
