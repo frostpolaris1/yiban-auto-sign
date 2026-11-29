@@ -24,6 +24,9 @@ package notify
 // 投递是至少一次：站内信与账本各一道唯一键吸收同一事件重复入队。
 // 多实例调度用 claimed_until 租约 + SKIP LOCKED 认领到期行：并发实例
 // 拿到不相交的行，崩溃而没记终态的行最迟一个租约（15 分钟）后重投。
+// 一轮内按收件人分组并发（在途组上限 8）：组内按认领顺序串行，
+// 同一收件人的多条行保持既有先后，不同收件人互不等待；
+// 同一行另有进程内在途认领，两轮重叠也只投一次。
 // 租约挡住并发与崩溃后的短期重发，但挡不住「发送已成功、MarkSent 前崩溃」：
 // 这种重复外发由至少一次语义接受，账本唯一键不覆盖它。
 // 认领后、发送前的瞬时读错误（RecipientActive、CountSentOnDay）在返回前
@@ -71,6 +74,7 @@ import (
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/mask"
 	corenotify "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/notify"
 	corewebhook "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/webhook"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -79,9 +83,14 @@ const (
 	DeliveryInterval = 30 * time.Second
 	// deliveryBatch 是单轮扫描的到期行上限。
 	deliveryBatch = 50
+	// deliveryConcurrency 是一轮内在途投递的收件人组上限。
+	// 组内串行保住同一收件人的顺序，组间并行把单轮最坏耗时从
+	// 50×10s 压到约 ceil(50/8)×10s；取值与签到侧的并行度同量级。
+	deliveryConcurrency = 8
 	// deliveryLease 是认领到期行的租约。
-	// 算账：单轮 50 行 × 单封 10s 超时 = 最坏约 500s，15 分钟（900s）覆盖
-	// 一轮的全部发送；崩溃而没记终态的行最迟一个租约后重新可见，
+	// 算账：单轮 50 行、8 组在途、单封 10s 超时 = 最坏约 ceil(50/8)×10s ≈ 70s；
+	// webhook 行整段串行，全 webhook 的极端轮仍 ≤ 50×10s = 500s。
+	// 15 分钟（900s）覆盖一轮；崩溃而没记终态的行最迟一个租约后重新可见，
 	// 故投递是至少一次——发送成功后、MarkSent 前崩溃造成的重复外发
 	// 同样由该语义接受。
 	deliveryLease = 15 * time.Minute
@@ -237,6 +246,11 @@ type Dispatcher struct {
 	mailThrottle    webhookThrottle
 	delivery        DeliveryObserver
 	claims          rowClaims
+	// webhookMu 串行化 webhook 行的额度判定与发送。
+	// 当日额度的单源是账本的 count(sent)：判定与发送之间没有预留原语，
+	// 放开发送会让并发行同时读到旧计数而超发（精确上限退化成至多 N 倍）；
+	// 出口本身单点，串行不损可用吞吐。邮件行不经过此锁。
+	webhookMu sync.Mutex
 }
 
 // rowClaims 是进程内的投递行认领表：同一行同时只归一个投递者。
@@ -301,8 +315,10 @@ func (t *webhookThrottle) allow(title string, cooldown time.Duration, now time.T
 }
 
 // release 回滚本次占位：发送失败后释放，重试行才不会在窗口内被自己静音。
-// 占位是 process-local map，本进程内由单轮串行写入；跨实例不会同时发送
-// 同一行（claimed_until 租约 + SKIP LOCKED 保证），故不需要跨进程锁。
+// 按键删除只在「该键此刻只有一个在途发送者」时无歧义，并发下由两处分区
+// 保证：webhook 行整段由 webhookMu 串行；邮件键含收件人，同一收件人的行
+// 固定落在同一组内串行。跨实例不会同时发送同一行
+// （claimed_until 租约 + SKIP LOCKED）。
 func (t *webhookThrottle) release(title string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -494,11 +510,38 @@ func (d *Dispatcher) DispatchUserFailure(ctx context.Context, failure corenotify
 // 该行下一轮即可重试。
 // 进程内再叠一道行认领（rowClaims）：同一行同时只归一个投递者，
 // 两轮重叠或账本端口认领不排他时也只投一次、只记一次观测。
+// 一行内的并发按收件人分组：组间并行（上限 deliveryConcurrency），
+// 组内按认领顺序串行——同一收件人的多条行保持既有先后，互不重叠。
 func (d *Dispatcher) SendDue(ctx context.Context) error {
 	rows, err := d.ledger.ClaimDueForSend(ctx, d.clock.Now(), deliveryBatch, deliveryLease)
 	if err != nil {
 		return err
 	}
+	groups := groupByUser(rows)
+	// 每个协程只写自己的结果格，聚合不需要锁。
+	errs := make([]error, len(groups))
+	var group errgroup.Group
+	group.SetLimit(deliveryConcurrency)
+	for i := range groups {
+		i := i
+		group.Go(func() error {
+			errs[i] = d.deliverGroup(ctx, groups[i])
+			// 恒返 nil：单行失败不炸整轮，错误按组聚合。
+			return nil
+		})
+	}
+	_ = group.Wait()
+	var firstErr error
+	for _, err := range errs {
+		recordError(&firstErr, err)
+	}
+	return firstErr
+}
+
+// deliverGroup 按认领顺序投递同一收件人的一组行，返回组内第一条错误。
+// 组内串行是同题冷却与收件人维度的既有顺序所在：并行投同一收件人会让
+// 冷却判定与发送顺序互相穿插，串行才与单轮语义一致。
+func (d *Dispatcher) deliverGroup(ctx context.Context, rows []corenotify.DueDelivery) error {
 	var firstErr error
 	for _, row := range rows {
 		if !d.claims.acquire(row.ID) {
@@ -510,6 +553,25 @@ func (d *Dispatcher) SendDue(ctx context.Context) error {
 		recordError(&firstErr, err)
 	}
 	return firstErr
+}
+
+// groupByUser 按收件人把认领到的行分组，组内保持认领顺序
+// （ClaimDueForSend 已按 next_retry_at、id 排好）。
+// 键只取收件人：同一人的 email 与 webhook 行也落同组串行，
+// 比「收件人×渠道」分片少一层键，并保住该收件人的全部既有顺序。
+func groupByUser(rows []corenotify.DueDelivery) [][]corenotify.DueDelivery {
+	index := make(map[string]int, len(rows))
+	groups := make([][]corenotify.DueDelivery, 0, len(rows))
+	for _, row := range rows {
+		i, ok := index[row.UserID]
+		if !ok {
+			i = len(groups)
+			index[row.UserID] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], row)
+	}
+	return groups
 }
 
 // deliver 投递一条到期行并记终态。
@@ -606,6 +668,9 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDeliv
 	if d.webhook == nil {
 		return d.skipDelivery(ctx, row, skipReasonWebhookNotConfigured)
 	}
+	// 额度判定 → 发送 → 记账整段串行，理由见 Dispatcher.webhookMu。
+	d.webhookMu.Lock()
+	defer d.webhookMu.Unlock()
 	now := d.clock.Now()
 	key := webhookThrottleKey(normalizeThrottleTitle(row.Title), row.Body)
 	if !d.webhookThrottle.allow(key, d.webhookCooldown, now) {
