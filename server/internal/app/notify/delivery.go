@@ -236,6 +236,42 @@ type Dispatcher struct {
 	webhookThrottle webhookThrottle
 	mailThrottle    webhookThrottle
 	delivery        DeliveryObserver
+	claims          rowClaims
+}
+
+// rowClaims 是进程内的投递行认领表：同一行同时只归一个投递者。
+//
+// 账本端口用 claimed_until 租约 + SKIP LOCKED 做跨实例排他；本表把同一条
+// 不变式收进本进程：两轮 SendDue 重叠，或账本端口的认领不排他时，
+// 同一行也不会被两个协程同时投、不会记两次观测、不会写两次终态。
+// 认领只活在一轮之内：deliver 返回即释放，故行不会被本表藏住，
+// 重投仍由账本租约与 next_retry_at 决定。
+type rowClaims struct {
+	mu   sync.Mutex
+	held map[string]struct{}
+}
+
+// acquire 尝试认领一行。已被他协程持有时返回 false：调用方本轮跳过该行，
+// 不碰它的账本状态与租约。
+func (c *rowClaims) acquire(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.held[id]; ok {
+		return false
+	}
+	if c.held == nil {
+		c.held = map[string]struct{}{}
+	}
+	c.held[id] = struct{}{}
+	return true
+}
+
+// release 归还一行认领。deliver 的每条返回路径都必须调用，否则该行
+// 在本进程内永久不可投（账本租约到期也没用）。
+func (c *rowClaims) release(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.held, id)
 }
 
 // webhookThrottle 是发送期同文节流的 process-local 状态（webhook 与
@@ -456,6 +492,8 @@ func (d *Dispatcher) DispatchUserFailure(ctx context.Context, failure corenotify
 // 不在租约内的行不会重复发送；崩溃丢失终态的行最迟一个租约后重投。
 // 认领后、发送前的瞬时读错误会在返回前释放租约（ReleaseClaim），
 // 该行下一轮即可重试。
+// 进程内再叠一道行认领（rowClaims）：同一行同时只归一个投递者，
+// 两轮重叠或账本端口认领不排他时也只投一次、只记一次观测。
 func (d *Dispatcher) SendDue(ctx context.Context) error {
 	rows, err := d.ledger.ClaimDueForSend(ctx, d.clock.Now(), deliveryBatch, deliveryLease)
 	if err != nil {
@@ -463,9 +501,13 @@ func (d *Dispatcher) SendDue(ctx context.Context) error {
 	}
 	var firstErr error
 	for _, row := range rows {
-		if err := d.deliver(ctx, row); err != nil {
-			recordError(&firstErr, err)
+		if !d.claims.acquire(row.ID) {
+			// 同一行已被另一投递者持有：本轮不碰它，账本租约与终态都归他。
+			continue
 		}
+		err := d.deliver(ctx, row)
+		d.claims.release(row.ID)
+		recordError(&firstErr, err)
 	}
 	return firstErr
 }
