@@ -194,11 +194,16 @@ func TestSendDueKeepsPerRecipientOrder(t *testing.T) {
 	}
 }
 
-// 千行假投递：并发 8 的墙钟必须显著小于串行估时（<1/4），
-// 且在途数有界（≤8）且确实并行（>1）。
+// 千行假投递：并发 8 的墙钟必须低于阈值，且在途数有界（≤8）且确实并行（>1）。
+//
+// 墙钟阈值按余量设定，不按贴边的并发期望卡：并发期望约 250ms
+// （1000×2ms÷8），阈值取 1s = 期望的 4 倍余量，同时是串行基线 2s 的一半。
+// 负载抖动（CI 并行跑包时实测 537.6ms）留出余量；串行实现
+// （SetLimit=1 实测 2.30-2.34s）仍判红，判别力保留。
 func TestSendDueConcurrentWallClock(t *testing.T) {
 	const rows = 1000
 	const perSend = 2 * time.Millisecond
+	const wallLimit = 1000 * time.Millisecond
 	store := newFakeStore()
 	clk := newManualClock()
 	sender := newProbeSender()
@@ -226,9 +231,9 @@ func TestSendDueConcurrentWallClock(t *testing.T) {
 	if got := sender.calls(); got != rows {
 		t.Fatalf("端口调用 = %d, want %d", got, rows)
 	}
-	serial := time.Duration(rows) * perSend
-	if elapsed >= serial/4 {
-		t.Fatalf("墙钟 %s 未低于串行估时的 1/4（%s）", elapsed, serial/4)
+	if elapsed >= wallLimit {
+		t.Fatalf("墙钟 %s 未低于阈值 %s（串行基线 %s）",
+			elapsed, wallLimit, time.Duration(rows)*perSend)
 	}
 	if peak := sender.peakGlobal(); peak > 8 {
 		t.Fatalf("全局在途峰值 = %d, want ≤8（有界并发）", peak)

@@ -93,7 +93,9 @@ func TestSendDueConcurrentRoundsDeliverRowOnce(t *testing.T) {
 	select {
 	case <-secondDone:
 	case <-time.After(time.Second):
-		// 认领失效时第二轮也会停在复核上：先放行再判双投。
+		// 只是活性兜底，不是断言：认领失效时第二轮也会停在复核上，
+		// 这里放行以免挂死。正常实现下第二轮在认领表处微秒级返回，
+		// 走不到这个分支；断言的判据始终是下面的端口调用数。
 	}
 	close(audience.gate)
 	wg.Wait()
