@@ -25,7 +25,7 @@ package notify
 // 多实例调度用 claimed_until 租约 + SKIP LOCKED 认领到期行：并发实例
 // 拿到不相交的行，崩溃而没记终态的行最迟一个租约（15 分钟）后重投。
 // 一轮内按收件人分组并发（在途组上限 8）：组内按认领顺序串行，
-// 同一收件人的多条行保持既有先后，不同收件人互不等待；
+// 同一收件人的多条行在轮内保持既有先后，不同收件人互不等待；
 // 同一行另有进程内在途认领，两轮重叠也只投一次。
 // 租约挡住并发与崩溃后的短期重发，但挡不住「发送已成功、MarkSent 前崩溃」：
 // 这种重复外发由至少一次语义接受，账本唯一键不覆盖它。
@@ -84,15 +84,17 @@ const (
 	// deliveryBatch 是单轮扫描的到期行上限。
 	deliveryBatch = 50
 	// deliveryConcurrency 是一轮内在途投递的收件人组上限。
-	// 组内串行保住同一收件人的顺序，组间并行把单轮最坏耗时从
-	// 50×10s = 500s 压到 ceil(50/8)×10s ≈ 70s；吞吐上限仍由单轮 50 行
-	// 决定，并发保证的是单轮不被发送超时拖成小时级。webhook 行另受
-	// 额度串行约束（见 deliveryLease 的算账）。
+	// 组内串行保住同一收件人的顺序；组间并行只在组数够多时才摊薄墙钟：
+	// 均衡分布约 ceil(50/8)×10s ≈ 70s，单收件人偏斜（50 行同 UserID）
+	// 仍是单组串行 50×10s = 500s。吞吐上界由单轮 50 行决定，
+	// 并发保证的是均衡分布下单轮不被发送超时拖成小时级。
+	// webhook 行另受额度串行约束（见 deliveryLease 的算账）。
 	deliveryConcurrency = 8
 	// deliveryLease 是认领到期行的租约。
-	// 算账：单轮 50 行、8 组在途、单封 10s 超时 = 最坏约 ceil(50/8)×10s ≈ 70s；
-	// webhook 行整段串行，全 webhook 的极端轮仍 ≤ 50×10s = 500s。
-	// 15 分钟（900s）覆盖一轮；崩溃而没记终态的行最迟一个租约后重新可见，
+	// 算账（单封 10s 超时）：均衡分布约 ceil(50/8)×10s ≈ 70s；
+	// 最坏是单收件人偏斜（50 行同 UserID 单组串行）或全 webhook 轮，
+	// 两者都是 50×10s = 500s。15 分钟（900s）覆盖最坏一轮；
+	// 崩溃而没记终态的行最迟一个租约后重新可见，
 	// 故投递是至少一次——发送成功后、MarkSent 前崩溃造成的重复外发
 	// 同样由该语义接受。
 	deliveryLease = 15 * time.Minute
@@ -512,8 +514,10 @@ func (d *Dispatcher) DispatchUserFailure(ctx context.Context, failure corenotify
 // 该行下一轮即可重试。
 // 进程内再叠一道行认领（rowClaims）：同一行同时只归一个投递者，
 // 两轮重叠或账本端口认领不排他时也只投一次、只记一次观测。
-// 一行内的并发按收件人分组：组间并行（上限 deliveryConcurrency），
-// 组内按认领顺序串行——同一收件人的多条行保持既有先后，互不重叠。
+// 一轮内的并发按收件人分组：组间并行（上限 deliveryConcurrency），
+// 组内按认领顺序串行——同一收件人的多条行在轮内保持既有先后，互不重叠。
+// 跨轮重叠时两轮的行互不相同，先后不由本分组保证（Start 单协程顺序跑轮，
+// 进程内不存在重叠轮）。
 func (d *Dispatcher) SendDue(ctx context.Context) error {
 	rows, err := d.ledger.ClaimDueForSend(ctx, d.clock.Now(), deliveryBatch, deliveryLease)
 	if err != nil {
