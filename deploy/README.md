@@ -686,6 +686,59 @@ exit 0
 rejections）是累计值，cron 里做窗口差分才精确——简单场景可以先只对
 「持续增长」的 `queue_due`/`queue_retrying` 告警，其余留给人工看板。
 
+### 6.4 多出口（手工配置，默认单出口）
+
+本栈的「多出口」是**逻辑分桶**：`egresses` 每行一个逻辑出口，账号首次执行时
+粘性绑定到其中一行（`account_egress`），此后不迁移；限速器按出口 ID 各建一个
+GCRA 桶，`YIBAN_EGRESS_RATE` 是**每个出口**的速率。默认部署为零行或一行，
+行为与单出口完全相同。
+
+**边界（启用前必读）。**
+
+- 本仓库的 Go 栈**不实现代理/网络出口接线**：`egresses.identity` 只是标签
+  （`core/egress.Identity` 归一为 `scheme://host[:port]` 并去掉 userinfo），
+  签到请求仍从进程所在主机的同一条网络路径发出。插多行只做限速/健康的分桶，
+  **不会**产生多个出口 IP。
+- 要让多出口有物理意义，必须由部署侧另行接线真实出口（后续 adapter 或人工
+  方案）。**未接线时不要插入多行**：容量会按行数放大，而真实出口仍是一条。
+- 合规前置：启用前必须完成人工合规评估（平台条款、风控、法务）。本功能是静态
+  人工配置：无轮换、无自适应线程/速率，不属裁决 2026-11-07 §6.4 的对抗侧形态。
+  账号粘性绑定是故障隔离边界，不是「故障即换 IP」。
+
+**录入出口（无 CRUD API）。** 本版没有出口管理端点，直接 SQL：
+
+```sh
+psql "$YIBAN_DATABASE_URL" -c \
+  "INSERT INTO egresses (identity) VALUES ('eg-a'), ('eg-b');"
+psql "$YIBAN_DATABASE_URL" -c \
+  "SELECT id, identity, enabled FROM egresses ORDER BY id;"
+```
+
+- `identity` 唯一；同一出口的多种写法先归一，避免同一出口占两行。
+- 新账号在首次执行时按账号 ID 确定性取模落到**启用且健康**的行；已有绑定不迁移。
+- 停用：`UPDATE egresses SET enabled=false WHERE identity='eg-a';`
+  只影响新分配；已绑定账号仍走该行（粘性优先）。要彻底停用该出口，需另行决定
+  是否解绑（解绑即迁移，属风控信号，必须人工评估）。
+
+**容量口径。**
+
+- 计划期容量/缺口/建议：`window × min(workers/avg, rate × N) × util`，
+  `N` = 启用的 `egresses` 行数；每次预览/建计划现读，增删行无需重启。
+- 执行面限速：每行一个桶，各自 `YIBAN_EGRESS_RATE`。
+- 停用行不计数；已绑定停用行的账号仍在该桶内执行，此边界下容量偏保守。
+  零行按 1 计（与单出口一致；此时执行面本就没有出口可分配，任务全部等待）。
+- 启动日志的容量报告在连库前打印，仍按单出口速率，仅作静态参考。
+- 容量不足时构建按可用容量截断，超出部分落 `skipped(capacity_released)`；
+  计划几何（每 5 分钟片槽数）随 `N` 同步放大，避免窗口尾堆叠。
+- `/metrics`：`yiban_egress_rate_rejections_total{egress="<行 ID>"}` 按行分标签。
+
+**启用后核查。**
+
+- `yiban-cli doctor` 的 `db.egress` 项：表非空。
+- 预览一次计划，确认 `capacity` 与 `N × YIBAN_EGRESS_RATE` 相符、`shortfall=0`。
+- 观察 `egress_rate_rejections_total` 与签到结论；拒绝持续偏高时先降
+  `YIBAN_EGRESS_RATE`，不要靠继续加行。
+
 ## 7. 排障
 
 | 现象 | 先查 |

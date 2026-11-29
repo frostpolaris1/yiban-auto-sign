@@ -345,7 +345,7 @@ Canonical runtime files:
 | `YIBAN_ATTEMPT_BUDGET_SEC` | no | `0` | total deadline in seconds for one attempt (discovery + submit, 0..3600). `0` means derive `0.8 × YIBAN_TASK_LEASE_SEC` (96 s at the default lease); a value above the lease is rejected at startup; at run time the budget is further capped by the remaining lease. An exhausted budget settles as one `transient` attempt with reason `attempt_budget_exceeded`. If preceding stages already consumed the lease, the row is requeued without any platform request and without spending an attempt (reason `wait_lease_spent`). |
 | `YIBAN_WORKERS` | no | `4` | execution concurrency (1..64). The same number is the claim batch size, the capacity channel count and the in-batch parallelism. |
 | `YIBAN_AVG_ATTEMPT_SEC` | no | `3` | average duration of one account attempt in seconds (1..300); a capacity input. |
-| `YIBAN_EGRESS_RATE` | no | `1.0` | target attempts per second per egress (0.2..4.0). It caps the capacity formula and sets the execution rate gate: both read this one field. |
+| `YIBAN_EGRESS_RATE` | no | `1.0` | target attempts per second **per egress** (0.2..4.0). Each enabled row in `egresses` is an independent GCRA bucket; plan capacity uses the sum `egress_rate × enabled_egress_count`, while the execution gate enforces this rate on each bucket separately. |
 
 When human verification is active (`log` or `on`), the Content-Security-Policy
 also allows `https://challenges.cloudflare.com` for scripts, frames and
@@ -375,12 +375,18 @@ concurrent streams. The 11th connection gets 429 `rate_limited` with
 `Retry-After`; a slot is released as soon as any stream ends.
 
 Daily capacity is
-`sign window × min(workers / avg_attempt, egress_rate) × util`, with
-`util = 0.8`. The default window is 06:30–07:50 (80 minutes = 4,800 seconds),
+`sign window × min(workers / avg_attempt, egress_rate × enabled_egress_count) × util`,
+with `util = 0.8`. Every enabled row in `egresses` is an independent GCRA
+bucket, so the aggregate egress throughput is the sum of the per-egress rates;
+with zero rows the count is treated as one and the formula is byte-for-byte
+the previous single-egress one. The count is read on every preview and plan
+build, so adding or disabling rows takes effect on the next build without a
+restart. The default window is 06:30–07:50 (80 minutes = 4,800 seconds),
 not 24 hours: attempts can only run inside it. The default edge buffers give
 back 60 seconds at each end, so capacity is computed over the effective
 4,680 seconds. A window override stored in the DB changes the effective
-capacity for that plan; the startup report always uses the default parameters.
+capacity for that plan; the startup report always uses the default parameters
+and the single-egress rate (it runs before the database is open).
 The default configuration carries 3,744 attempts in that window, so 10,000
 needs either 10 workers at rate 3.0 or 9 workers at rate 2.7:
 
@@ -399,8 +405,8 @@ run more instances instead.
 
 A plan build does not refuse a capacity shortfall. When the demand exceeds
 what the window can carry at the configured concurrency, average duration and
-egress rate, the build degrades: it persists only the rows that fit and the
-request succeeds. The response and the preview keep the true numbers
+aggregate egress rate, the build degrades: it persists only the rows that fit
+and the request succeeds. The response and the preview keep the true numbers
 (`demand`, `capacity`, `shortfall`), and the shortfall publishes
 `capacity.changed` plus an administrator `capacity_rejected` notification
 that names the gap and, when raising concurrency within the 64-channel cap
