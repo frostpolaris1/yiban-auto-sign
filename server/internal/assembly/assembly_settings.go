@@ -324,3 +324,18 @@ func scheduleSignDistOf(value appsettings.SignDist) appschedule.SignDist {
 	}
 	return appschedule.SignDistFront
 }
+
+// buildSettingsSurface 装配通知订阅、站内信、公告、设置名册与审计只读列表。
+// 外呼端口与测试冷却都已在基础设施阶段就位。
+func (s *buildState) buildSettingsSurface() error {
+	cfg := s.cfg
+	notifyLib, systemLib, auditLib, settingsSvc, err := buildSettings(s.db, s.audits, s.clk, s.logger,
+		s.mailer, s.mailTestThrottle, s.webhookSender, s.webhookTestThrottle,
+		s.settingsRepo, s.settingsRepo, s.settingsResolver,
+		scheduleEnvFromConfig(cfg, config.Env{}), s.mailResolver, s.cipher, cfg.AuditAnchorFile, s.authz)
+	if err != nil {
+		return err
+	}
+	s.notifyLib, s.systemLib, s.auditLib, s.settingsSvc = notifyLib, systemLib, auditLib, settingsSvc
+	return nil
+}

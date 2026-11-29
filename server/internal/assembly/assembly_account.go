@@ -2,8 +2,11 @@ package assembly
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	appaccount "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/account"
+	appuser "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/user"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/signing/contract"
 )
 
@@ -49,4 +52,69 @@ func (r accountDeviceReader) DeviceState(ctx context.Context, accountID string, 
 		Code:       state.Code,
 		PhoneModel: state.PhoneModel,
 	}, nil
+}
+
+// buildAccount 构造账号用例；设备读回与认证共用同一 gated provider。
+// 用户仓储在此定型：账号用例的属主活跃校验与用户用例共用同一实例。
+func (s *buildState) buildAccount() error {
+	logger, clk, db, audits := s.logger, s.clk, s.db, s.audits
+	gated := s.gated
+	schoolRepo, schoolSvc := s.schoolRepo, s.schoolSvc
+	settingsRepo, settingsResolver := s.settingsRepo, s.settingsResolver
+	cipher, notificationDispatcher := s.cipher, s.notificationDispatcher
+	// 用户仓储先于账号服务构造：账号用例的属主活跃校验复用同一实例
+	//（仓储无状态）。Sessions 是会话撤销原语：重置口令与软删后立即
+	// 失效全部会话。OwnerAccounts 用同一份用户仓储：名下账号计数是
+	// 它的一条只读 SQL。
+	userRepo := pg.NewUserRepo(db)
+	s.userRepo = userRepo
+	accountSvc, err := appaccount.NewService(appaccount.Deps{
+		Accounts:         pg.NewAccountRepo(db),
+		Schools:          schoolRepo,
+		Audit:            audits,
+		Tx:               db,
+		Clock:            clk,
+		Cipher:           cipher,
+		Owner:            userRepo,
+		Device:           accountDeviceReader{provider: gated},
+		Settings:         settingsRepo,
+		Identity:         gated,
+		SchoolProjection: schoolSvc,
+		Quota:            settingsResolver,
+		ReviewAlerts:     notificationDispatcher,
+		Logger:           logger,
+	})
+	if err != nil {
+		return fmt.Errorf("assembly: account service: %w", err)
+	}
+	s.accountSvc = accountSvc
+	// 关闭顺序：先取消并等待在飞自动核验，再关池。
+	s.pushClose(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
+		accountSvc.Shutdown(ctx)
+		cancel()
+	})
+	return nil
+}
+
+// buildUser 构造用户用例；KDF 闸与认证用例共用同一进程级实例。
+func (s *buildState) buildUser() error {
+	userRepo, audits, clk := s.userRepo, s.audits, s.clk
+	db := s.db
+	settingsResolver, issuer, kdf := s.settingsResolver, s.issuer, s.kdf
+	userSvc, err := appuser.NewService(appuser.Deps{
+		Users:         userRepo,
+		Audit:         audits,
+		Tx:            db,
+		Clock:         clk,
+		KDF:           kdf,
+		Quota:         settingsResolver,
+		Sessions:      issuer,
+		OwnerAccounts: userRepo,
+	})
+	if err != nil {
+		return fmt.Errorf("assembly: user service: %w", err)
+	}
+	s.userSvc = userSvc
+	return nil
 }

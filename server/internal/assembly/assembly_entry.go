@@ -3,6 +3,7 @@ package assembly
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -11,7 +12,15 @@ import (
 	turnstileadapter "github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/turnstile"
 	appauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/auth"
 	appsettings "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/settings"
+	accounthttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/account"
+	adminhttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/admin"
+	locationhttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/location"
+	photoshttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/photos"
 	ratelimit "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/ratelimit"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/router"
+	schoolhttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/school"
+	signinghttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/signing"
+	userhttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/user"
 )
 
 // 入口面的配置派生：入站限流、测试冷却与人机验证。
@@ -105,4 +114,84 @@ func newHumanVerifier(cfg *config.Config) (appauth.HumanVerifier, string, error)
 		return nil, "", err
 	}
 	return verifier, cfg.TurnstileSiteKey, nil
+}
+
+// buildHandlers 装配四组业务端点与签到处理器。
+// 二次口令只注入危险操作面：handler 只见 authSvc 的 Reauthenticate。
+func (s *buildState) buildHandlers() {
+	schoolSvc, adminSvc, authSvc := s.schoolSvc, s.adminSvc, s.authSvc
+	accountSvc, userSvc, guard := s.accountSvc, s.userSvc, s.guard
+	gated := s.gated
+	schools := schoolhttp.NewHandler(schoolSvc, adminSvc)
+	admins := adminhttp.NewHandler(adminSvc, adminSvc).WithReauth(authSvc)
+	// 二次口令用例注入三个危险操作面：改角色/删用户/重置口令/恢复/新建、
+	// 凭据编辑/删号/自助删号/设备刷新/恢复、学校管理员绑定/解绑。
+	// 用例是 authSvc 的窄接口，handler 只见 Reauthenticate。
+	accounts := accounthttp.NewHandler(accountSvc, adminSvc, guard).WithReauth(authSvc)
+	users := userhttp.NewHandler(userSvc, adminSvc).WithReauth(authSvc)
+	// 姓名揭示审计与凭据读取是同一个账号用例实例：揭示行由它追加。
+	// verifier 用交互面 gated provider：person-name 与 verify 同过急停/出口闸。
+	signing := signinghttp.NewHandler(accountSvc, adminSvc, gated).WithRevealAudit(accountSvc)
+	s.schools, s.admins, s.accounts, s.users, s.signing = schools, admins, accounts, users, signing
+}
+
+// wireSigningAndLibraries 补齐签到处理器的执行面与图片/定位库处理器。
+// worker 必须先装配：手动签到入口引用执行循环用例。
+func (s *buildState) wireSigningAndLibraries() {
+	workerSvc, accountSvc, guard := s.workerSvc, s.accountSvc, s.guard
+	photoSvc, locationSvc, adminSvc := s.photoSvc, s.locationSvc, s.adminSvc
+	signing := s.signing
+	signing.WithManual(workerSvc)
+	// 手动签到的可见面判据：user 只能签自己的账号，
+	// admin 只能签绑定学校的账号（跨校回 404）。
+	signing.WithAccess(accountSvc)
+	// 批量签到的账号键限流：与单条端点共用同一 Guard，
+	// 逐项判定，命中项回 rate_limited 不拖垮整批。
+	signing.WithAccountLimiter(guard)
+
+	s.photoLib = photoshttp.NewHandler(photoSvc, adminSvc)
+	s.locLib = locationhttp.NewHandler(locationSvc, adminSvc)
+}
+
+// buildEngine 装配路由；/metrics 走 http.Handler，entry 不 import prometheus。
+func (s *buildState) buildEngine() (http.Handler, error) {
+	cfg, logger, clk, mx := s.cfg, s.logger, s.clk, s.mx
+	issuer, authSvc, authz := s.issuer, s.authSvc, s.authz
+	engine, err := router.New(router.Options{
+		Sessions:        issuer,
+		Auth:            authSvc,
+		Authorizer:      authz,
+		Clock:           clk,
+		Logger:          logger,
+		InsecureCookies: cfg.InsecureCookies,
+		Schools:         s.schools,
+		Admins:          s.admins,
+		Accounts:        s.accounts,
+		Users:           s.users,
+		Signing:         s.signing,
+		Schedule:        s.planning,
+		Tasks:           s.taskLib,
+		Engine:          s.engineLib,
+		Photos:          s.photoLib,
+		Locations:       s.locLib,
+		Events:          s.eventLib,
+		Calendar:        s.calendarLib,
+		Notify:          s.notifyLib,
+		System:          s.systemLib,
+		Audit:           s.auditLib,
+		RateLimit:       s.guard,
+		LoginOrigin:     publicOrigin(cfg.PublicBaseURL),
+		TrustedProxies:  s.trustedProxies,
+		UIDir:           cfg.UIDir,
+		DocsDir:         cfg.DocsDir,
+		// 人机验证只随认证用例存在：allow-no-db 时没有用例，也就不能放开 CSP。
+		Turnstile: s.humanOn && authSvc != nil,
+		// /metrics 是运维端点，不进契约：entry 只接 http.Handler，
+		// 不 import prometheus（守卫测试钉住导入面）。
+		Metrics: mx.Handler(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return engine, nil
 }

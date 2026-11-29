@@ -263,3 +263,7 @@ func reportConfiguredCapacity(log *slog.Logger, cfg *config.Config) {
 		}
 	}
 }
+
+// shutdownBudget 是优雅关闭的总预算：停执行循环与停 HTTP 并行，
+// 各自在预算内收尾，超时不再等。
+const shutdownBudget = 10 * time.Second

@@ -3,22 +3,18 @@ package assembly
 // 交互面 gated provider 的装配接线守卫（批 abs R1 / F2，规则 7）。
 //
 // 只测 gatedProvider 本体不够：把四处消费点改回裸 provider，
-// 单元测试仍全绿，急停/出口闸会静默失守。本文件读 assembly.go 源，
-// 钉住四个消费点持 gated、worker 仍收裸 provider（避免双重排队）。
+// 单元测试仍全绿，急停/出口闸会静默失守。本文件读本包全部装配源
+// （assembly*.go，不含测试文件），钉住四个消费点持 gated、
+// worker 仍收裸 provider（避免双重排队）。
 // 这是静态接线门；端到端另由 cmd/server 的 paused×detect 用例咬住。
 
 import (
-	"os"
 	"regexp"
 	"testing"
 )
 
 func TestAssemblyWiresGatedProvider(t *testing.T) {
-	raw, err := os.ReadFile("assembly.go")
-	if err != nil {
-		t.Fatalf("read assembly.go: %v", err)
-	}
-	src := string(raw)
+	src := readAssemblySources(t)
 
 	wants := []struct {
 		name    string
