@@ -45,6 +45,17 @@ func (r *EgressRepo) ListEnabled(ctx context.Context) ([]coreegress.Record, erro
 	return out, mapError(rows.Err())
 }
 
+// CountEnabled 返回启用出口数（容量口径：每出口独立 GCRA 桶）。
+// 只计数不取值：计划容量只需要 N，不需要 identity。
+func (r *EgressRepo) CountEnabled(ctx context.Context) (int, error) {
+	var n int
+	if err := r.db.q(ctx).QueryRow(ctx,
+		`SELECT count(*) FROM egresses WHERE enabled`).Scan(&n); err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
+}
+
 // GetAssignment 返回账号已绑定的出口 ID；无绑定返回 errs.ErrNotFound。
 func (r *EgressRepo) GetAssignment(ctx context.Context, accountID string) (string, error) {
 	var id string
