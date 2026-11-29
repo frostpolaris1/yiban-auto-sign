@@ -2,7 +2,8 @@ package schedule_test
 
 // 多出口容量口径（批 7）。
 //
-// 每个出口是独立 GCRA 桶：N 个启用出口的合计吞吐是 N×每出口速率。
+// 每个出口是独立 GCRA 桶：N 个「已绑定且启用」出口（可用出口）的合计
+// 吞吐是 N×每出口速率。
 // 判据落在 buildRows（Preview 与 Build 的唯一构建函数）上：
 // 容量/缺口/建议与容量截断都必须按合计值算；仍按单出口算时，
 // 本可执行的账号会被落 skipped(capacity_released)。
@@ -16,7 +17,7 @@ import (
 	appschedule "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/schedule"
 )
 
-// newServiceWithEgressCount 注入启用出口计数端口。
+// newServiceWithEgressCount 注入可用出口计数端口。
 func newServiceWithEgressCount(t *testing.T, w *fakeWindowStore, p *fakePlanStore,
 	a fakeAccounts, d *fakeDiscover, count func(context.Context) (int, error)) *appschedule.Service {
 	t.Helper()
@@ -168,7 +169,7 @@ func TestEgressCountErrorFailsPreviewAndBuild(t *testing.T) {
 	svc := newServiceWithEgressCount(t,
 		&fakeWindowStore{task: enabledTask()}, &fakePlanStore{}, notifyAccounts(10), d, count)
 	if _, err := svc.Preview(context.Background(), in); err == nil ||
-		!errors.Is(err, boom) || !strings.Contains(err.Error(), "count enabled egresses") {
+		!errors.Is(err, boom) || !strings.Contains(err.Error(), "count usable egresses") {
 		t.Fatalf("Preview err = %v, want wrapped %v", err, boom)
 	}
 	if _, err := svc.Build(context.Background(), in); err == nil || !errors.Is(err, boom) {

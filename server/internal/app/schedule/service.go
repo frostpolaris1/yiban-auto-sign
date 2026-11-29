@@ -1263,8 +1263,9 @@ func (s *Service) buildRows(ctx context.Context, in Input, eff corewindow.Window
 	if err != nil {
 		return Preview{}, err
 	}
-	// 出口是独立 GCRA 桶：N 个启用出口的合计吞吐是 N×每出口速率。
-	// 容量、缺口、建议与容量截断都用合计值；单出口时与 in.Rate 逐位相同。
+	// 出口是独立 GCRA 桶：已绑定且启用的出口（可用出口）合计吞吐是
+	// N×每出口速率。容量、缺口、建议与容量截断都用合计值；
+	// 单出口时与 in.Rate 逐位相同。
 	rate := in.Rate * float64(egresses)
 	// 每 5 分钟片的槽数同样按合计吞吐重算：否则容量放行了需求，
 	// 铺点仍按单出口的片容量截断，多出的账号会在窗口尾堆叠。
@@ -1313,8 +1314,8 @@ func (s *Service) buildRows(ctx context.Context, in Input, eff corewindow.Window
 }
 
 // egressCount 返回本进程可用的逻辑出口数（≥1）。
-// 未接端口或库里没有启用的出口行时按 1：执行面的 Assign 会在无出口时
-// 报容量错、任务全部等待，计划面不应先于它改变容量口径。
+// 未接端口或库里没有可用出口行（已绑定且启用）时按 1：执行面的 Assign
+// 会在无出口时报容量错、任务全部等待，计划面不应先于它改变容量口径。
 // 计数失败上抛：低估容量会把本可执行的行截成 capacity_released。
 func (s *Service) egressCount(ctx context.Context) (int, error) {
 	if s.deps.EgressCount == nil {
@@ -1322,7 +1323,7 @@ func (s *Service) egressCount(ctx context.Context) (int, error) {
 	}
 	n, err := s.deps.EgressCount(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("schedule: count enabled egresses: %w", err)
+		return 0, fmt.Errorf("schedule: count usable egresses: %w", err)
 	}
 	if n < 1 {
 		return 1, nil

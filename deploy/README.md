@@ -735,7 +735,9 @@ psql "$YIBAN_DATABASE_URL" -c \
 - 残余乐观偏差（已知口径边界）：轻绑定出口（如仅 2 个账号）仍按整条 `rate`
   计。挂起态接受；精确口径 `Σ min(rate×窗口, 绑定数)` 留待真实启用日再定。
 - 启动日志的容量报告在连库前打印，仍按单出口速率，仅作静态参考。
-- 容量不足时构建按可用容量截断，超出部分落 `skipped(capacity_released)`；
+- 容量不足时：重建/已有 pending 行超出部分落 `skipped(capacity_released)`；
+  首建时超容账号**不落行**（pending 只铺容量内部分），绑定形成后的下一次构建
+  自动补插（三态 e2e 第 1 态：`released=0`、`pending=120`）。
   计划几何（每 5 分钟片槽数）随 `N` 同步放大，避免窗口尾堆叠。
 - `/metrics`：`yiban_egress_rate_rejections_total{egress="<行 ID>"}` 按行分标签。
 
