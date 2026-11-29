@@ -636,10 +636,22 @@ func (d *Dispatcher) observeDelivery(channel corenotify.Channel, result string, 
 	d.delivery.ObserveDelivery(string(channel), result, dur)
 }
 
+// observeSkipped 只在 pending→skipped 真发生转移时记一笔 skipped。
+//
+// 重复事件命中唯一键返回既有行：行已 skipped（或已终态）时
+// MarkSkipped 的 WHERE status='pending' 是空操作，指标不得再 +1——
+// 否则 skipped 计数会高于账本。判定只看行当前状态，不看原因词。
+func (d *Dispatcher) observeSkipped(channel corenotify.Channel, status string) {
+	if status != corenotify.DeliveryStatusPending {
+		return
+	}
+	d.observeDelivery(channel, deliveryResultSkipped, 0)
+}
+
 // skipDelivery = skipped 观测 + markSkipped：账本结果与指标结果同源，
 // 两处不会漂移。观测先于写账：写失败时指标仍如实记录「未发起发送」。
 func (d *Dispatcher) skipDelivery(ctx context.Context, row corenotify.DueDelivery, reason string) error {
-	d.observeDelivery(row.Channel, deliveryResultSkipped, 0)
+	d.observeSkipped(row.Channel, row.Status)
 	return d.markSkipped(ctx, row.ID, reason)
 }
 
@@ -761,8 +773,9 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 		if d.mail != nil {
 			return false, nil
 		}
-		// 端口未配置的跳过发生在入账时（非 SendDue），观测与账本同源。
-		d.observeDelivery(channel, deliveryResultSkipped, 0)
+		// 端口未配置的跳过发生在入账时（非 SendDue），观测与账本同源；
+		// 重复事件拿到的是既有行，状态判定挡住重复计数。
+		d.observeSkipped(channel, result.Delivery.Status)
 		if err := d.markSkipped(ctx, result.Delivery.ID, skipReasonSMTPNotConfigured); err != nil {
 			return false, err
 		}
@@ -770,7 +783,7 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 		if d.webhook != nil {
 			return false, nil
 		}
-		d.observeDelivery(channel, deliveryResultSkipped, 0)
+		d.observeSkipped(channel, result.Delivery.Status)
 		if err := d.markSkipped(ctx, result.Delivery.ID, skipReasonWebhookNotConfigured); err != nil {
 			return false, err
 		}
@@ -783,7 +796,7 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 // skipInactive 把一条到期行记为 recipient_inactive。
 // 日志只记 user_id 与原因：邮箱不进日志。
 func (d *Dispatcher) skipInactive(ctx context.Context, row corenotify.DueDelivery) error {
-	d.observeDelivery(row.Channel, deliveryResultSkipped, 0)
+	d.observeSkipped(row.Channel, row.Status)
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
 	defer cancel()
 	if err := d.markSkipped(writeCtx, row.ID, skipReasonRecipientInactive); err != nil {

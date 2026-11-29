@@ -173,6 +173,40 @@ func TestDeliveryObserverSkipsWithLedger(t *testing.T) {
 	}
 }
 
+// 重复事件不重复计数：第二次 Dispatch 命中唯一键拿回既有 skipped 行，
+// MarkSkipped 的 WHERE status='pending' 是空操作，指标不得再 +1。
+func TestDeliveryObserverNoDoubleCountOnDuplicate(t *testing.T) {
+	store := newFakeStore()
+	clk := newManualClock()
+	store.emails["master-1"] = "master-1@example.com"
+	var rec recordingDelivery
+	// Mail 为 nil：每次入账都走 pending→skipped 的直达路径。
+	dispatcher, err := appnotify.NewDispatcher(appnotify.DispatcherDeps{
+		Notes: store, Ledger: store, Audience: emailAudience(),
+		Clock: clk, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Delivery: &rec,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	if err := dispatcher.Dispatch(context.Background(), reviewEvent()); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if len(rec.results) != 1 || rec.results[0] != corenotify.DeliveryStatusSkipped {
+		t.Fatalf("首次观测 = %v, want [skipped]", rec.results)
+	}
+	// 重放同一事件：账本行已 skipped，重复的 markSkipped 是空操作。
+	if err := dispatcher.Dispatch(context.Background(), reviewEvent()); err != nil {
+		t.Fatalf("Dispatch 2: %v", err)
+	}
+	if len(rec.results) != 1 {
+		t.Fatalf("重复事件重复计数: %v, want 仍为 1 笔", rec.results)
+	}
+	if rows := store.deliveryList(); len(rows) != 1 || rows[0].Status != corenotify.DeliveryStatusSkipped {
+		t.Fatalf("账本 = %+v, want 单行 skipped", rows)
+	}
+}
+
 // 收件人失效的 skipInactive 同样记账（b8 接线点），结果词同为 skipped。
 func TestDeliveryObserverInactiveRecipient(t *testing.T) {
 	store := newFakeStore()

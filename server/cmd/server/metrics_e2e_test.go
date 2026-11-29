@@ -9,6 +9,7 @@ package main
 // 端口→业务路径的接线由 app 层单测与 assembly 镜像判据分别钉住。
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	coreclock "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
+	corenotify "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/notify"
 	corestatus "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/status"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/signing/contract"
 )
 
 // denyOnce 是恒拒令牌桶替身：只为在真 registry 上产一条拒绝样本。
@@ -30,8 +33,8 @@ func TestMetricsEndpointServesFourFamilies(t *testing.T) {
 	// 钉死时区：装配队列查询的日界与 seed 行必须同判据。
 	// 主机 LoadLocation("") 解析为 UTC 时，不钉就会差一天。
 	env := newAuthEnvWith(t, func(cfg *config.Config) {
-		// 原始串：时区词的字面量属主是 core/clock（canonical clock.tz 门）。
-		cfg.Timezone = `Asia/Shanghai`
+		// 取配置缺省常量，不写字面量：时区词的属主是 core/clock。
+		cfg.Timezone = config.DefaultTimezone
 	}, nil)
 	mx := env.stack.Metrics
 	if mx == nil {
@@ -39,10 +42,11 @@ func TestMetricsEndpointServesFourFamilies(t *testing.T) {
 	}
 
 	// 结算与投递：与生产同源的观测句柄，各驱动一笔不同维度。
-	mx.Settle().ObserveSettle(`success`, 3*time.Second)
-	mx.Settle().ObserveSettle(`challenge`, time.Second)
-	mx.Delivery().ObserveDelivery("email", "sent", 2*time.Second)
-	mx.Delivery().ObserveDelivery("webhook", `skipped`, 0)
+	// 词值全取常量：状态词的字面量属主是 core/status 与 contract。
+	mx.Settle().ObserveSettle(string(contract.OutcomeSuccess), 3*time.Second)
+	mx.Settle().ObserveSettle(string(contract.OutcomeChallenge), time.Second)
+	mx.Delivery().ObserveDelivery(string(corenotify.ChannelEmail), corenotify.DeliveryStatusSent, 2*time.Second)
+	mx.Delivery().ObserveDelivery(string(corenotify.ChannelWebhook), corenotify.DeliveryStatusSkipped, 0)
 	gate := mx.WrapRate(denyOnce{})
 	if gate.Admit("eg-e2e", coreclock.System{}.Now()) {
 		t.Fatal("恒拒桶不该放行")
@@ -85,8 +89,8 @@ func TestMetricsEndpointServesFourFamilies(t *testing.T) {
 	seed("mt-retry", string(corestatus.TaskPending), ``, 2, 2*time.Hour, 0)
 	// running 且租约未过期 → inflight。
 	seed("mt-run", string(corestatus.TaskRunning), ``, 1, -time.Minute, 10*time.Minute)
-	// 当日终态 → today_final（result 用原始串绕开状态词面量门）。
-	seed("mt-final", string(corestatus.TaskSuccess), `success`, 1, -time.Hour, 0)
+	// 当日终态 → today_final。result 取结论词常量，账本与指标同词。
+	seed("mt-final", string(corestatus.TaskSuccess), string(contract.OutcomeSuccess), 1, -time.Hour, 0)
 
 	resp, raw := env.do(http.MethodGet, "/metrics", nil, nil)
 	body := string(raw)
@@ -97,18 +101,22 @@ func TestMetricsEndpointServesFourFamilies(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
 		t.Fatalf("Content-Type = %q, want text/plain 前缀", ct)
 	}
-	for _, want := range []string{
-		`yiban_worker_settle_total{outcome="success"} 1`,
-		`yiban_worker_settle_total{outcome="challenge"} 1`,
-		`yiban_worker_settle_duration_seconds_count{outcome="success"} 1`,
+	// 期望行由常量拼装：状态词不出现在本文件的字面量里。
+	wants := []string{
+		fmt.Sprintf(`yiban_worker_settle_total{outcome=%q} 1`, contract.OutcomeSuccess),
+		fmt.Sprintf(`yiban_worker_settle_total{outcome=%q} 1`, contract.OutcomeChallenge),
+		fmt.Sprintf(`yiban_worker_settle_duration_seconds_count{outcome=%q} 1`, contract.OutcomeSuccess),
 		`yiban_egress_rate_rejections_total{egress="eg-e2e"} 1`,
-		`yiban_notify_delivery_total{channel="email",result="sent"} 1`,
-		`yiban_notify_delivery_total{channel="webhook",result="skipped"} 1`,
+		fmt.Sprintf(`yiban_notify_delivery_total{channel=%q,result=%q} 1`,
+			corenotify.ChannelEmail, corenotify.DeliveryStatusSent),
+		fmt.Sprintf(`yiban_notify_delivery_total{channel=%q,result=%q} 1`,
+			corenotify.ChannelWebhook, corenotify.DeliveryStatusSkipped),
 		`yiban_queue_inflight 1`,
 		`yiban_queue_due 1`,
 		`yiban_queue_today_final 1`,
 		`yiban_queue_retrying 1`,
-	} {
+	}
+	for _, want := range wants {
 		if !strings.Contains(body, want) {
 			t.Errorf("抓取缺行 %q", want)
 		}
