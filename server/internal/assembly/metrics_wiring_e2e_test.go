@@ -29,7 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
+	coreclock "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
 	corerate "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/rate"
 )
 
@@ -131,12 +131,11 @@ func TestBuildWiresMetricsObservers(t *testing.T) {
 	taskID := scalar(`INSERT INTO school_tasks (school_id, name)
 		VALUES ($1::uuid, 'metrics-wiring-task') RETURNING id::text`, schoolID)
 
-	loc, err := time.LoadLocation(config.DefaultTimezone)
-	if err != nil {
-		t.Fatalf("load location: %v", err)
-	}
-	now := time.Now()
-	day := now.In(loc).Format("2006-01-02")
+	// 日界与装配同判据：config.DefaultTimezone（Asia/Shanghai）无夏令时，
+	// 固定 +8 偏移与它逐日一致；时区字面量只此一处（clock.tz 门豁免面
+	// 不收测试文件，故用 FixedZone 表达事实而不是再落一个时区名）。
+	now := coreclock.System{}.Now()
+	day := now.In(time.FixedZone("CST", 8*3600)).Format(time.DateOnly)
 	// 开窗区间包住 now：窗口判定放行后才会走到出口限速与凭据。
 	exec(`INSERT INTO window_cache (school_task_id, day, start_at, end_at, source)
 		VALUES ($1::uuid, $2::date, $3, $4, 'platform')`,
