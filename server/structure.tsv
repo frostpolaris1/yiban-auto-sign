@@ -12,7 +12,7 @@ root	server,ui,docs,deploy,tests,scripts,.github,?work,?data,?out	top level
 server/internal	core,app,adapters,entry,signing,assembly,buildinfo,configdata	layers + build-time metadata
 server/cmd	server,cli,bench,probe-login	process entrypoints
 server/migrations	postgres	SQL migrations
-server/internal/core	auth,user,school,account,schedule,photo,audit,mail,webhook,diagnostic,clock,status,errs,mask,logfield,retry,egress,plan,capacity,image,scope,window,rate,location,fsperm,notify	pure domain packages
+server/internal/core	auth,user,school,account,schedule,photo,audit,mail,webhook,diagnostic,clock,status,errs,mask,logfield,retry,egress,plan,capacity,image,scope,window,rate,location,fsperm,notify,edge	pure domain packages
 server/internal/app	auth,user,school,account,schooladmin,schedule,timepref,calendar,stats,photos,location,audit,diagnostic,egress,worker,events,retention,selfcheck,notify,settings	use cases
 server/internal/adapters	pg,session,config,mail,webhook,storage,anchor,legacy,turnstile	infrastructure packages
 server/internal/entry/http	router,respond,oapi,user,school,account,admin,schedule,signing,photos,location,events,calendar,ratelimit,notify,system,audit	http handlers

@@ -87,6 +87,80 @@ func TestLoadFromOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadFromEdgeMode(t *testing.T) {
+	src := productionSource()
+	cfg, err := LoadFrom(src)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if cfg.EdgeMode != "auto" {
+		t.Fatalf("缺省 EdgeMode = %q, want auto", cfg.EdgeMode)
+	}
+
+	src["YIBAN_EDGE_MODE"] = " Proxy-TLS "
+	cfg, err = LoadFrom(src)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if cfg.EdgeMode != "proxy-tls" {
+		t.Fatalf("EdgeMode = %q, want proxy-tls", cfg.EdgeMode)
+	}
+
+	src["YIBAN_EDGE_MODE"] = "trust-me"
+	if _, err := LoadFrom(src); err == nil || !strings.Contains(err.Error(), "YIBAN_EDGE_MODE must be one of") {
+		t.Fatalf("未知形态必须拒绝, got %v", err)
+	}
+}
+
+// TestEdgeModeRefusesPublicPlaintext 钉住启动期 fail-closed：
+// 非回环监听未声明前置形态即拒绝；回环监听不受形态限制。
+func TestEdgeModeRefusesPublicPlaintext(t *testing.T) {
+	cases := []struct {
+		name    string
+		env     string
+		addr    string
+		mode    string
+		wantErr bool
+	}{
+		{"loopback-auto", "production", "127.0.0.1:47183", "", false},
+		{"loopback-plain-production", "production", "127.0.0.1:47183", "plain-http-dev", false},
+		{"public-auto", "production", "0.0.0.0:8080", "auto", true},
+		{"public-undeclared", "development", "0.0.0.0:8080", "", true},
+		{"public-proxy-tls", "production", "0.0.0.0:8080", "proxy-tls", false},
+		{"public-tunnel", "production", "0.0.0.0:8080", "tunnel", false},
+		{"public-vpn", "production", "0.0.0.0:8080", "vpn", false},
+		{"public-plain-development", "development", "0.0.0.0:8080", "plain-http-dev", false},
+		{"public-plain-test", "test", "0.0.0.0:8080", "plain-http-dev", false},
+		{"public-plain-production", "production", "0.0.0.0:8080", "plain-http-dev", true},
+		{"public-plain-staging", "staging", "0.0.0.0:8080", "plain-http-dev", true},
+		{"public-mode-loopback", "production", "0.0.0.0:8080", "loopback", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := baseSource()
+			src["YIBAN_ENV"] = tc.env
+			src["YIBAN_HTTP_ADDR"] = tc.addr
+			if tc.mode != "" {
+				src["YIBAN_EDGE_MODE"] = tc.mode
+			}
+			if tc.env == "production" {
+				src["YIBAN_DATABASE_URL"] = "postgres://yiban@127.0.0.1:5432/yiban"
+				delete(src, "YIBAN_ALLOW_NO_DB")
+			}
+			_, err := LoadFrom(src)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "YIBAN_EDGE_MODE") {
+					t.Fatalf("want refusal naming YIBAN_EDGE_MODE, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("want accept, got %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadFromAttemptBudgetMustBeLessThanLease(t *testing.T) {
 	src := baseSource()
 	src["YIBAN_TASK_LEASE_SEC"] = "120"

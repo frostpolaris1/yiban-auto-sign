@@ -78,6 +78,15 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_EDGE_MODE": {
+    "type": "enum",
+    "domain": ["auto", "loopback", "proxy-tls", "tunnel", "vpn", "plain-http-dev"],
+    "default": "auto",
+    "group": ["部署"],
+    "doc": "部署形态：auto=未声明（非回环监听即拒绝启动）；loopback=只绑本机回环；proxy-tls=前置 TLS 反向代理；tunnel=前置隧道（源站隐藏）；vpn=前置 VPN/内网；plain-http-dev=仅 development/test 允许明文。回环监听不受本键限制",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_EGRESS_RATE": {
     "type": "float",
     "domain": [0.2, 4.0],

@@ -256,8 +256,9 @@ func TestStructureRowsPinned(t *testing.T) {
 	// admin-search-06：ui/src/features 增 search（顶栏全局搜索面板）。
 	// user-app：ui/src/features 增 me（我的区），components/shell 增 UserAppShell。
 	// turnstile：adapters 增 turnstile（公开注册的 siteverify 出口）。
+	// edge：core 增 edge（部署形态与公网明文判据）。
 	// 2026-11-27 PR2：旧线目录已删，root 行同步移除对应 token。
-	const want = "1c3f49fb036516468cbeabf0d7e2e468260149532d4fa334cc871d96c8725eed"
+	const want = "24c78122ebe364e7c287e217a06dcce3987924b36e7e2aeb3f71dec4c5c3af67"
 	if got != want {
 		t.Fatalf("structure 内容变了（hash %s）；确认改动后更新 TestStructureRowsPinned 的哈希", got)
 	}
