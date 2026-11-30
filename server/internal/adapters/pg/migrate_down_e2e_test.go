@@ -305,6 +305,39 @@ var migrationDownCases = map[int64]migrationDownCase{
 			}
 		},
 	},
+	35: {
+		name: "terms_versions",
+		seed: func(m *migrationDownEnv) {
+			// 行在 Up 后带版本，在 Down 后只剩用户本体：
+			// 列的消失不得牵连任何 users 行。
+			m.exec(`INSERT INTO users (email, password_hash, terms_version, privacy_version, terms_accepted_at)
+			        VALUES ('mig-down-35@example.com', 'argon2id$test', 1, 1, now())`)
+		},
+		wantDown: func(m *migrationDownEnv) {
+			for _, column := range []string{"terms_version", "privacy_version", "terms_accepted_at"} {
+				m.wantColumn("users", column, false)
+			}
+			if got := m.scalarInt("SELECT count(*) FROM users"); got != 1 {
+				m.t.Fatalf("users rows after Down = %d, want the seed row kept", got)
+			}
+		},
+		wantUp: func(m *migrationDownEnv) {
+			for _, column := range []string{"terms_version", "privacy_version", "terms_accepted_at"} {
+				m.wantColumn("users", column, true)
+			}
+			// 重新 Up 后存量行按列默认落位：0/0/NULL 即「未接受」。
+			if got := m.scalarInt(
+				"SELECT terms_version FROM users WHERE email = 'mig-down-35@example.com'"); got != 0 {
+				m.t.Fatalf("terms_version after re-Up = %d, want default 0", got)
+			}
+			if got := m.scalarInt(
+				`SELECT count(*) FROM users
+                 WHERE email = 'mig-down-35@example.com'
+                   AND privacy_version = 0 AND terms_accepted_at IS NULL`); got != 1 {
+				m.t.Fatalf("privacy_version/terms_accepted_at after re-Up not 0/NULL: %d", got)
+			}
+		},
+	},
 }
 
 // TestMigrationDownIsExecutable 在真库上执行每个已登记的 Down。
