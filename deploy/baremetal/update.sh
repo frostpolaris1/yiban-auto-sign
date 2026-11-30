@@ -72,9 +72,10 @@
 #     sha256 对账，--allow-unsigned 是操作员显式信任的逃生口）只读跑一遍
 #     selfcheck，只取 config.edge_mode 一行：FAIL → exit 2，
 #     此时未备份、未停服、未写安装位（语义与主门一致）。
-#   - 该行 SKIP/未知状态同样拒绝（跳过 ≠ 绿）；新件报告无该行（早于边缘
-#     判据的发布件）→ WARN 放行；未给 --cli-bin 无新件可跑 → WARN 并要求
-#     首次升级先手工给 server.env 补 YIBAN_EDGE_MODE（README §5.1）。
+#   - 该行 SKIP/未知状态/报告截断（TRUNCATED，半行不可判）同样拒绝（跳过 ≠ 绿）；
+#     新件 stderr 非空或退出码非 0 又给不出合法报告 → 拒绝；确无该行但报告
+#     合法（早于边缘判据）→ WARN 放行；未给 --cli-bin 无新件可跑 → WARN 并
+#     要求首次升级先手工给 server.env 补 YIBAN_EDGE_MODE（README §5.1）。
 #   - 新件报告的其余行（db.migrations_pending 等）只看不改判：pending 主门
 #     按旧件判，才如实反映「升级前健康」。
 #
@@ -962,9 +963,13 @@ run_selfcheck_gate() {
 }
 
 # selfcheck_edge_row <report>：从 --json 报告里取 config.edge_mode 一行。
-# MarshalIndent 固定缩进：name 行后依次是 status、detail、（FAIL 才有）hint。
-# 输出 TAB 分隔的 "STATUS<TAB>detail<TAB>hint"；无该行输出空。
+# MarshalIndent 固定缩进：name 行后依次是 status、detail、（FAIL 才有）hint，
+# 行序由 selfcheck 包的 TestJSONEdgeRowLineOrder 钉死，与本解析器同源。
+# 输出 TAB 分隔的 "STATUS<TAB>detail<TAB>hint"；确认无该行才输出空。
 # hint 里可能含 `|`（proxy-tls|tunnel|vpn），故分隔符用 TAB 不用竖线。
+# 报告截断时不得输出空——空会被 run_edge_gate 当成「早于边缘判据」WARN 放行。
+# 完整行有两个收尾信号：FAIL 行的 hint 行、PASS 行的收尾 `}`，见到即输出；
+# END 仍无收尾信号 = 半行（截到 status/detail 行），输出 TRUNCATED 按失败处理。
 selfcheck_edge_row() {
     awk -F'\t' '
         function val(line) {
@@ -975,17 +980,29 @@ selfcheck_edge_row() {
         found && status != "" && detail == "" && /"detail":/ { detail = val($0); next }
         found && detail != "" {
             if ($0 ~ /"hint":/) hint = val($0)
+            emitted = 1
             printf "%s\t%s\t%s\n", status, detail, hint; exit
+        }
+        END {
+            # 走到这里还没 emitted = 文件在该行读完前截断（缺 detail 行或收尾），
+            # 半行不可信：TRUNCATED 按失败处理，不得退回空输出被 WARN 放行。
+            if (found && !emitted) {
+                printf "TRUNCATED\t报告在 config.edge_mode 行截断（status/detail 未读全）\t\n"
+            }
         }
     ' "$1"
 }
 
 # run_edge_gate <report-path>：边缘形态门。返回 0 = 新件放行；2 = 拒绝。
 # 判据本体在 core/edge（新 CLI 的 selfcheck 里），这里只做接线与 fail-closed：
-#   FAIL/SKIP/未知状态 → 2；无该行（早于边缘判据）→ WARN 放行；
+#   stderr 非空（--json 只应写 stdout）→ 2，回显 stderr；
+#   报告里有 edge 行 → 按行判：非 PASS（FAIL/SKIP/TRUNCATED）→ 2；
+#   无 edge 行但报告是合法 schema_version=1 JSON → WARN 放行（早于边缘判据）；
+#   rc=0 且 stdout/stderr 皆空 → WARN 放行并明说「判不了 ≠ 绿」；
+#   其余（rc≠0 又给不出合法报告 = 崩溃或没有 selfcheck 子命令）→ 2；
 #   未给 --cli-bin → 无新件可跑：WARN 放行（主门语义不变），README 要求补键。
-# 退出码不参与判据：新件跑全量 selfcheck 本就会因待执行迁移回非 0，
-# 与主门同口径——按报告内容判，报告不可读才按退出码 fail-closed。
+# 退出码不单独参与 edge 行判读：新件跑全量 selfcheck 本就会因待执行迁移
+# 回非 0——有行按行判，无行才按 rc/stderr 分「旧件 / 故障」。
 run_edge_gate() {
     local report="$1" line status detail hint rc=0
     if [ -z "$SNAP_CLI" ]; then
@@ -994,29 +1011,35 @@ run_edge_gate() {
         return 0
     fi
     "$SNAP_CLI" selfcheck --json --backup-dir "$BACKUP_ROOT" >"$report" 2>"$report.err" || rc=$?
-    if ! grep -q '"schema_version": 1' "$report" 2>/dev/null; then
-        if [ -s "$report.err" ]; then
-            sed 's/^/update: edge gate: /' "$report.err" >&2
-        fi
-        echo "update: selfcheck FAILED — staged yiban-cli selfcheck exit=$rc and the report is not schema_version=1 JSON; nothing was changed" >&2
+    if [ -s "$report.err" ]; then
+        sed 's/^/update: edge gate: /' "$report.err" >&2
+        echo "update: edge gate FAILED — staged yiban-cli wrote to stderr during --json (exit $rc); the report cannot be trusted; nothing was changed" >&2
         return 2
     fi
     line="$(selfcheck_edge_row "$report")"
-    if [ -z "$line" ]; then
+    if [ -n "$line" ]; then
+        status="$(printf '%s' "$line" | cut -f1)"
+        detail="$(printf '%s' "$line" | cut -f2)"
+        hint="$(printf '%s' "$line" | cut -f3)"
+        if [ "$status" = "PASS" ]; then
+            return 0
+        fi
+        echo "update: edge gate FAILED — $detail" >&2
+        if [ -n "$hint" ]; then
+            echo "update: 修复: $hint" >&2
+        fi
+        echo "update: 新二进制在该配置下拒绝启动（config.edge_mode=$status）；未停服、未备份、未写安装位" >&2
+        return 2
+    fi
+    if grep -q '"schema_version": 1' "$report" 2>/dev/null; then
         echo "update: WARN: staged yiban-cli has no config.edge_mode row (pre-edge release); edge gate skipped" >&2
         return 0
     fi
-    status="$(printf '%s' "$line" | cut -f1)"
-    detail="$(printf '%s' "$line" | cut -f2)"
-    hint="$(printf '%s' "$line" | cut -f3)"
-    if [ "$status" = "PASS" ]; then
+    if [ "$rc" -eq 0 ] && [ ! -s "$report" ]; then
+        echo "update: WARN: staged yiban-cli selfcheck produced no report at all; edge gate cannot judge (skipped, NOT green)" >&2
         return 0
     fi
-    echo "update: edge gate FAILED — $detail" >&2
-    if [ -n "$hint" ]; then
-        echo "update: 修复: $hint" >&2
-    fi
-    echo "update: 新二进制在该配置下拒绝启动（config.edge_mode=$status）；未停服、未备份、未写安装位" >&2
+    echo "update: edge gate FAILED — staged yiban-cli selfcheck exit=$rc and the report is not schema_version=1 JSON; nothing was changed" >&2
     return 2
 }
 
