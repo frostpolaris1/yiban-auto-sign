@@ -26,6 +26,9 @@ func TestJudgeBranches(t *testing.T) {
 		{"loopback-localhost", "localhost:47183", ModeAuto, "production", true, ReasonLoopback},
 		{"loopback-whole-127-8", "127.9.9.9:47183", ModePlainHTTPDev, "production", true, ReasonLoopback},
 		{"loopback-mapped-v4", "[::ffff:127.0.0.1]:47183", ModeAuto, "production", true, ReasonLoopback},
+		// 通配不算回环：`*.localhost` 可被解析到公网，字面判据不放行。
+		{"sub-localhost-not-loopback", "evil.localhost:8080", ModeAuto, "production", false, ReasonUndeclared},
+		{"sub-localhost-declared", "sub.localhost:8080", ModeProxyTLS, "production", true, ReasonDeclaredFront},
 		{"public-proxy-tls", "0.0.0.0:8080", ModeProxyTLS, "production", true, ReasonDeclaredFront},
 		{"public-tunnel", "10.0.0.5:8080", ModeTunnel, "production", true, ReasonDeclaredFront},
 		{"public-vpn", "192.0.2.10:8080", ModeVPN, "production", true, ReasonDeclaredFront},

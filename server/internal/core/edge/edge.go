@@ -175,13 +175,15 @@ func IsLoopbackAddr(addr string) bool {
 }
 
 // IsLoopbackHost 报告主机名是否本机回环。
-// 接受 localhost（RFC 6761）、127.0.0.0/8 与 ::1；IPv4-mapped 地址也按回环处理。
+// 只认字面 localhost（含尾点）、127.0.0.0/8、::1 与 v4-mapped 字面量。
+// **不**认 `*.localhost`：监听地址按字面判，通配会把可公网解析的
+// `evil.localhost` 当回环放行（理论 fail-open）。
 func IsLoopbackHost(host string) bool {
 	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if name == "" {
 		return false
 	}
-	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+	if name == "localhost" {
 		return true
 	}
 	// IPv6 zone（::1%lo）不参与回环判定，去掉再解析。
