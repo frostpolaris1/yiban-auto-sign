@@ -187,6 +187,14 @@
     "sensitive": true,
     "scope": "server"
   },
+  "YIBAN_OFFICIAL_DOMAINS": {
+    "type": "string",
+    "default": "",
+    "group": ["部署"],
+    "doc": "官方站点域名表（逗号分隔，可空）。公开声明端点回显此表，重置/通知邮件页脚附官方站点行；空=声明端点回空列表、页脚省略该行，启动留一条 WARN。展示值：不做 DNS 校验，也不参与任何鉴权判定",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_PHOTO_CROP_ENABLE": {
     "type": "bool",
     "default": false,
@@ -269,6 +277,22 @@
     "default": false,
     "group": ["发布"],
     "doc": "Go 侧 SMTP 投递总开关（名称是历史遗留）：口令重置、测试邮件、通知与每日摘要邮件都受它控制。开启时须给发件凭据与非回环的 YIBAN_PUBLIC_BASE_URL",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_REPORT_CONTACT": {
+    "type": "string",
+    "default": "",
+    "group": ["部署"],
+    "doc": "举报联系方式文本（可空）。公开声明端点原样回显；只放对外联系渠道，不放凭据。空=端点回空串，表示未提供举报渠道",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_SERVICE_FREE": {
+    "type": "bool",
+    "default": true,
+    "group": ["部署"],
+    "doc": "服务免费声明。公开声明端点的 free 字段取本值；邮件页脚与公告的防诈文案（永久免费、不会索要密码）是固定文本，不随本值改写",
     "sensitive": false,
     "scope": "server"
   },

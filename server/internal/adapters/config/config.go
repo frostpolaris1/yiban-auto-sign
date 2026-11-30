@@ -137,6 +137,18 @@ type Config struct {
 	// 空表示未提供文档：更新日志与协议页回退到内置文案，不报错。
 	DocsDir string
 
+	// OfficialDomains 是官方站点域名表（逗号分隔，可空）。
+	// 用途是公开声明与防钓鱼展示：空时声明端点回空列表、邮件页脚省略
+	// 官方站点行，并在启动日志留一条 WARN。展示值，不做 DNS 校验。
+	OfficialDomains []string
+	// ReportContact 是举报联系方式文本（可空）。
+	// 随公开声明端点回显；运营联系渠道，不得放凭据。
+	ReportContact string
+	// ServiceFree 是免费声明开关（缺省为真）。
+	// 只决定声明端点的 free 字段；邮件与公告的防诈文案是固定文本，
+	// 不随本值改写——关掉它不等于允许收费。
+	ServiceFree bool
+
 	// 入站限流面。默认开启；阈值与域见嵌入名册。
 	RateLimitEnabled  bool
 	RateIPPerMin      int
@@ -385,6 +397,12 @@ var (
 	keyMailTLSMode      = enumKey{"YIBAN_MAIL_TLS_MODE", "auto", mailTLSModes}
 	keyPublicBaseURL    = stringKey{"YIBAN_PUBLIC_BASE_URL", DefaultPublicBaseURL}
 
+	// 公开声明面三键：域名表与联系方式可空（空是合法部署形态，只留 WARN），
+	// 免费声明缺省为真。全部是非敏感的公开值。
+	keyOfficialDomains = stringKey{"YIBAN_OFFICIAL_DOMAINS", ""}
+	keyReportContact   = stringKey{"YIBAN_REPORT_CONTACT", ""}
+	keyServiceFree     = boolKey{"YIBAN_SERVICE_FREE", true}
+
 	// webhook 推送（serverchan/custom）五键：旧线 YIBAN_NOTIFY_* 不迁移。
 	keyWebhookEnable      = boolKey{"YIBAN_WEBHOOK_ENABLE", false}
 	keyWebhookType        = enumKey{"YIBAN_WEBHOOK_TYPE", "serverchan", webhookTypes}
@@ -441,6 +459,9 @@ func configSpecs() []keySpec {
 		keyMailFrom.spec(),
 		keyMailTLSMode.spec(),
 		keyPublicBaseURL.spec(),
+		keyOfficialDomains.spec(),
+		keyReportContact.spec(),
+		keyServiceFree.spec(),
 		keyWebhookEnable.spec(),
 		keyWebhookType.spec(),
 		keyWebhookSecret.spec(),
@@ -700,11 +721,29 @@ func LoadFrom(src Source) (*Config, error) {
 				problem, base)
 		}
 	}
+	// 公开声明面：三键都可空/取缺省，形状错误没有——域名表只归一化。
+	cfg.OfficialDomains = splitDomains(keyOfficialDomains.read(src))
+	cfg.ReportContact = strings.TrimSpace(keyReportContact.read(src))
+	if cfg.ServiceFree, err = keyServiceFree.read(src); err != nil {
+		return nil, err
+	}
 	// 无库启动必须显式。放在最后：键形状错误先报，修复顺序与 doctor 的清单一致。
 	if err := checkDatabasePresence(env, cfg.DatabaseURL, src); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// splitDomains 解析逗号分隔的域名表：逐项去首尾空白，丢弃空项。
+// 顺序原样保留；不做去重与形状校验——这是展示值，判错只会误伤运营。
+func splitDomains(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if domain := strings.TrimSpace(item); domain != "" {
+			out = append(out, domain)
+		}
+	}
+	return out
 }
 
 // resolveTurnstileMode 把输入档位（含 auto）定型成 off/log/on。
