@@ -2265,6 +2265,48 @@ func TestUpdateShRejectsMissingUIChecksums(t *testing.T) {
 	assertUIPageUntouched(t, root, sysctlLog)
 }
 
+// fakeEdgeAwareCLI 按脚本实际传入的 YIBAN_EDGE_MODE/--http-addr 判 edge 行：
+// proxy-tls → PASS，其余 FAIL；并把收到的值写进 $EDGE_SEEN，钉 install.sh
+// 的 server.env 解析与 update.sh load_env_file 同源（剥引号、重复键取最后）。
+func fakeEdgeAwareCLI(t *testing.T, dir, name string) string {
+	t.Helper()
+	return fakeBin(t, dir, name, `case "$1" in
+  selfcheck)
+    prev=""
+    seen=""
+    for a in "$@"; do
+      if [ "$prev" = "--http-addr" ]; then seen="$a"; fi
+      prev="$a"
+    done
+    printf 'addr=%s\nmode=%s\n' "$seen" "$YIBAN_EDGE_MODE" > "$EDGE_SEEN"
+    if [ "$YIBAN_EDGE_MODE" = "proxy-tls" ]; then
+      STATUS=PASS
+      DETAIL="形态 proxy-tls"
+    else
+      STATUS=FAIL
+      DETAIL="未声明形态"
+    fi
+    cat <<JSON
+{
+  "schema_version": 1,
+  "checks": [
+    {
+      "name": "config.edge_mode",
+      "status": "$STATUS",
+      "detail": "$DETAIL",
+      "hint": "声明 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn"
+    }
+  ],
+  "summary": {"pass": 0, "fail": 1, "skip": 0, "exit_code": 1}
+}
+JSON
+    exit 0 ;;
+  version) printf 'version: 0.0.0-test\ncommit: test\nbuild_time: test\n' ;;
+esac
+exit 0
+`)
+}
+
 // TestInstallShEdgePrecheckFailsBeforeRestart 钉重装路径 fail-fast：
 // 存量 server.env 非回环且无 YIBAN_EDGE_MODE 时，刚落位的 yiban-cli 报
 // config.edge_mode 非 PASS ⇒ 安装必须在写 systemd 单元与 systemctl 之前
@@ -2332,11 +2374,13 @@ func TestInstallShEdgePrecheckFailsBeforeRestart(t *testing.T) {
 		t.Fatalf("PASS 件不得触发告警或拦截：%s", out)
 	}
 
-	// 3) 早于边缘判据的件（无 edge 行）：WARN 放行，安装照常完成。
+	// 3) 早于边缘判据的件（报告合法但无 edge 行）：WARN 放行，安装照常完成。
+	//    注意桩必须产出 schema_version=1 报告——真实旧件会；空输出属于预检
+	//    故障（场景 4），不再是旧件特征。
 	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
 		t.Fatalf("rewrite server.env: %v", err)
 	}
-	oldCLI := fakeBin(t, binDir, "yiban-cli-old", "exit 0\n")
+	oldCLI := fakePreEdgeCLI(t, binDir, "yiban-cli-old")
 	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
 		"--server-bin", serverBin, "--cli-bin", oldCLI)
 	if rc != 0 {
@@ -2344,5 +2388,73 @@ func TestInstallShEdgePrecheckFailsBeforeRestart(t *testing.T) {
 	}
 	if !strings.Contains(out, "edge precheck skipped") {
 		t.Fatalf("必须 WARN 说明跳过原因：%s", out)
+	}
+
+	// 4) 预检本身故障（stderr 非空、无合法报告）：exit 1 并回显 stderr，
+	//    不得伪装成「旧件」WARN 放行。日志按场景清零，只判本轮是否碰 systemctl。
+	if err := os.WriteFile(sysctlLog, nil, 0o644); err != nil {
+		t.Fatalf("truncate sysctl log: %v", err)
+	}
+	crashCLI := fakeBin(t, binDir, "yiban-cli-crash", "echo 'panic: selfcheck exploded' >&2\nexit 2\n")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", crashCLI)
+	if rc == 0 {
+		t.Fatalf("预检故障必须拦安装：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "wrote to stderr during --json") {
+		t.Fatalf("必须点名预检故障而非旧件：%s", out)
+	}
+	if !strings.Contains(out, "panic: selfcheck exploded") {
+		t.Fatalf("必须回显 CLI stderr：%s", out)
+	}
+	if b, err := os.ReadFile(sysctlLog); err == nil && strings.Contains(string(b), "restart") {
+		t.Fatalf("预检故障不得碰 systemctl：\n%s", b)
+	}
+
+	// 5) server.env 解析与 update.sh load_env_file 同源：带引号值
+	//    YIBAN_EDGE_MODE="proxy-tls" 是合法 shell 写法，必须剥引号后放行，
+	//    且 --http-addr 同样剥引号（旧 sed|head 实现会把引号原样传入）。
+	seenPath := filepath.Join(t.TempDir(), "edge-seen")
+	envSeen := make(map[string]string, len(env)+1)
+	for k, v := range env {
+		envSeen[k] = v
+	}
+	envSeen["EDGE_SEEN"] = seenPath
+	if err := os.WriteFile(envPath, []byte(envBody+"YIBAN_HTTP_ADDR=\"0.0.0.0:8080\"\nYIBAN_EDGE_MODE=\"proxy-tls\"\n"), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	awareCLI := fakeEdgeAwareCLI(t, binDir, "yiban-cli-aware")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), envSeen,
+		"--server-bin", serverBin, "--cli-bin", awareCLI)
+	if rc != 0 {
+		t.Fatalf("引号值必须被剥引号后放行：rc=%d out=%s", rc, out)
+	}
+	seen, err := os.ReadFile(seenPath)
+	if err != nil {
+		t.Fatalf("read edge-seen: %v", err)
+	}
+	if want := "addr=0.0.0.0:8080\nmode=proxy-tls\n"; string(seen) != want {
+		t.Fatalf("解析值必须剥引号且重复键取最后，got %q want %q", string(seen), want)
+	}
+
+	// 6) 重复键取最后一次（source 语义）：好值后被空值覆盖 ⇒ 仍是未声明，
+	//    必须拦下。旧 sed|head -n1 取第一次会反向假绿。
+	if err := os.WriteFile(envPath, []byte(envBody+"YIBAN_EDGE_MODE=proxy-tls\nYIBAN_EDGE_MODE=\n"), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	out, rc = runScript(t, scriptPath(t, "install.sh"), envSeen,
+		"--server-bin", serverBin, "--cli-bin", awareCLI)
+	if rc == 0 {
+		t.Fatalf("重复键后写的空值必须按最后生效拦下：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "refusing to (re)start") {
+		t.Fatalf("必须打印拒绝与修复指令：%s", out)
+	}
+	seen, err = os.ReadFile(seenPath)
+	if err != nil {
+		t.Fatalf("read edge-seen: %v", err)
+	}
+	if !strings.Contains(string(seen), "mode=\n") {
+		t.Fatalf("必须把后写的空值传给 CLI，got %q", string(seen))
 	}
 }

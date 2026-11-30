@@ -354,51 +354,104 @@ if [ "$GENERATED" -eq 1 ]; then
     fi
 fi
 
+# read_env_value <file> <key>：取 env 文件里某键的生效值。与 update.sh 的
+# load_env_file 同源实现：剥行尾 CR、去值首尾成对引号、重复键取最后一次
+# （source 语义；先前的 sed|head -n1 取第一次且不去引号，会把 "proxy-tls"
+# 误拒、也会让「后写的坏值」被先写的好值掩盖而假绿）。
+read_env_value() {
+    local file="$1" want="$2" line key value=""
+    [ -f "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        case "$line" in
+            ''|'#'*) continue ;;
+            *=*) ;;
+            *) continue ;;
+        esac
+        key="${line%%=*}"
+        [ "$key" = "$want" ] || continue
+        value="${line#*=}"
+        case "$value" in
+            \"*\") value="${value:1:${#value}-2}" ;;
+            \'*\') value="${value:1:${#value}-2}" ;;
+        esac
+    done < "$file"
+    printf '%s' "$value"
+}
+
 # 3c) 边缘形态预检（重装 fail-fast）：新二进制拒绝「非回环监听＋
 # 未声明形态」。若等 systemctl restart 才发现，页面已经先停了一轮。用刚落位
 # 的 yiban-cli 只读跑 selfcheck，只看 config.edge_mode 一行：
-#   非 PASS（FAIL/SKIP）→ 写单元与重启之前就 exit 1，并打印修复指令；
-#   行缺失或报告不可读 = 所装件早于边缘判据：WARN 放行（旧件不因该键拒启）；
+#   有 edge 行：非 PASS（FAIL/SKIP/TRUNCATED）→ 写单元与重启之前就 exit 1，
+#     并打印修复指令；
+#   无 edge 行但报告是合法 schema_version=1 JSON = 所装件早于边缘判据：
+#     WARN 放行（旧件不因该键拒启；其余行 FAIL 与否不归这道预检管）；
+#   stderr 非空、或 rc≠0 又给不出合法报告 = 预检本身故障（--json 只应写
+#     stdout；没有 selfcheck 子命令的旧件走 usage+rc≠0 也是故障形态）：
+#     exit 1 并回显 stderr——故障不得伪装成旧件放行；
+#   rc=0 且 stdout/stderr 全空 = 判不了：WARN 放行并明说不是绿；
 #   ENV_FILE 不可读或 CLI 缺失：无法判读，WARN 放行（服务端启动判据仍兜底）。
+#   退出码不单独参与 edge 行判读（有 FAIL 行即非 0），与 update.sh 边缘门同口径。
 CLI_PATH="$(dest /usr/local/bin/yiban-cli)"
 if [ ! -r "$ENV_FILE" ]; then
     echo "install: WARN: cannot read $ENV_FILE; edge precheck skipped (server-side startup check still applies)" >&2
 elif [ ! -x "$CLI_PATH" ]; then
     echo "install: WARN: $CLI_PATH not executable; edge precheck skipped" >&2
 else
-    EDGE_ADDR="$(sed -n 's/^YIBAN_HTTP_ADDR=//p' "$ENV_FILE" | head -n1)"
+    EDGE_ADDR="$(read_env_value "$ENV_FILE" YIBAN_HTTP_ADDR)"
     EDGE_ADDR="${EDGE_ADDR:-127.0.0.1:47183}"
-    EDGE_MODE="$(sed -n 's/^YIBAN_EDGE_MODE=//p' "$ENV_FILE" | head -n1)"
-    EDGE_ENV="$(sed -n 's/^YIBAN_ENV=//p' "$ENV_FILE" | head -n1)"
+    EDGE_MODE="$(read_env_value "$ENV_FILE" YIBAN_EDGE_MODE)"
+    EDGE_ENV="$(read_env_value "$ENV_FILE" YIBAN_ENV)"
     EDGE_REPORT="$(mktemp)" || { echo "install: cannot create a temporary edge report" >&2; exit 1; }
+    EDGE_ERR="$(mktemp)" || { echo "install: cannot create a temporary edge stderr" >&2; rm -f -- "$EDGE_REPORT"; exit 1; }
+    EDGE_RC=0
     YIBAN_ENV="$EDGE_ENV" YIBAN_EDGE_MODE="$EDGE_MODE" \
-        "$CLI_PATH" selfcheck --json --http-addr "$EDGE_ADDR" >"$EDGE_REPORT" 2>/dev/null || true
+        "$CLI_PATH" selfcheck --json --http-addr "$EDGE_ADDR" >"$EDGE_REPORT" 2>"$EDGE_ERR" || EDGE_RC=$?
+    if [ -s "$EDGE_ERR" ]; then
+        sed 's/^/install: edge precheck: /' "$EDGE_ERR" >&2
+        rm -f -- "$EDGE_REPORT" "$EDGE_ERR"
+        echo "install: edge precheck FAILED: yiban-cli wrote to stderr during --json (rc=$EDGE_RC); the report cannot be trusted, refusing to (re)start" >&2
+        exit 1
+    fi
+    rm -f -- "$EDGE_ERR"
     EDGE_STATUS=""
     EDGE_DETAIL=""
-    if grep -q '"schema_version": 1' "$EDGE_REPORT" 2>/dev/null; then
-        read -r EDGE_STATUS EDGE_DETAIL <<EOF || true
+    # 与 update.sh selfcheck_edge_row 同源：hint 行或收尾大括号才算行读全，
+    # 截断的半行输出 TRUNCATED 按失败处理，不许落回空输出被当成旧件 WARN。
+    read -r EDGE_STATUS EDGE_DETAIL <<EOF || true
 $(awk '
     index($0, "\"name\": \"config.edge_mode\"") { found = 1; next }
     found && status == "" && /"status":/ {
         sub(/^[^:]*: "/, "", $0); sub(/",?[[:space:]]*$/, "", $0); status = $0; next
     }
-    found && status != "" && /"detail":/ {
-        sub(/^[^:]*: "/, "", $0); sub(/",?[[:space:]]*$/, "", $0); print status "\t" $0; exit
+    found && status != "" && detail == "" && /"detail":/ {
+        sub(/^[^:]*: "/, "", $0); sub(/",?[[:space:]]*$/, "", $0); detail = $0; next
     }
+    found && detail != "" { emitted = 1; print status "\t" detail; exit }
+    END { if (found && !emitted) print "TRUNCATED\t报告在 config.edge_mode 行截断（status/detail 未读全）" }
 ' "$EDGE_REPORT")
 EOF
-    fi
-    rm -f -- "$EDGE_REPORT"
     case "$EDGE_STATUS" in
         PASS) : ;;
-        "") echo "install: WARN: no config.edge_mode row (installed CLI before the edge check); edge precheck skipped" >&2 ;;
+        "")
+            if grep -q '"schema_version": 1' "$EDGE_REPORT" 2>/dev/null; then
+                echo "install: WARN: config.edge_mode row absent in a valid schema_version=1 report (installed release predates the edge check); edge precheck skipped" >&2
+            elif [ "$EDGE_RC" -eq 0 ] && [ ! -s "$EDGE_REPORT" ]; then
+                echo "install: WARN: yiban-cli selfcheck produced no report at all (silent exit); edge precheck cannot judge — skipped, NOT green" >&2
+            else
+                echo "install: edge precheck FAILED: yiban-cli selfcheck rc=$EDGE_RC emitted no schema_version=1 JSON report; refusing to (re)start" >&2
+                rm -f -- "$EDGE_REPORT"
+                exit 1
+            fi ;;
         *)
             echo "install: refusing to (re)start: $EDGE_DETAIL" >&2
             echo "install: 修 $ENV_FILE：改 YIBAN_HTTP_ADDR=127.0.0.1:47183 交本机反代，" >&2
             echo "install:   或声明 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn（前方必须有 TLS/VPN 终结）" >&2
             echo "install:   —— 新二进制在该配置下会拒绝启动；未写单元、未重启服务" >&2
+            rm -f -- "$EDGE_REPORT"
             exit 1 ;;
     esac
+    rm -f -- "$EDGE_REPORT"
 fi
 
 # 4) systemd 单元。TimeoutStopSec 覆盖优雅停机预算（先停 worker 领取，
