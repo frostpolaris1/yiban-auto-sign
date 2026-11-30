@@ -2264,3 +2264,85 @@ func TestUpdateShRejectsMissingUIChecksums(t *testing.T) {
 	}
 	assertUIPageUntouched(t, root, sysctlLog)
 }
+
+// TestInstallShEdgePrecheckFailsBeforeRestart 钉重装路径 fail-fast：
+// 存量 server.env 非回环且无 YIBAN_EDGE_MODE 时，刚落位的 yiban-cli 报
+// config.edge_mode 非 PASS ⇒ 安装必须在写 systemd 单元与 systemctl 之前
+// 退出并打印修复指令（不许以 restart 失败收场）。edge-PASS 件正常装完；
+// 无 edge 行的早于判据的件 WARN 放行（钉不误伤）。
+func TestInstallShEdgePrecheckFailsBeforeRestart(t *testing.T) {
+	requireBash(t)
+	root := t.TempDir()
+	binDir := t.TempDir()
+	sysctlLog := filepath.Join(t.TempDir(), "systemctl.log")
+	serverBin := fakeBin(t, binDir, "yiban-server", "while :; do sleep 1; done")
+	systemctl := fakeBin(t, binDir, "systemctl",
+		"echo \"systemctl $*\" >> \""+sysctlLog+"\"\nexit 0\n")
+	envDir := filepath.Join(root, "etc/yiban")
+	if err := os.MkdirAll(envDir, 0o755); err != nil {
+		t.Fatalf("mkdir env dir: %v", err)
+	}
+	envPath := filepath.Join(envDir, "server.env")
+	envBody := "YIBAN_ENV=production\n" +
+		"YIBAN_DATABASE_URL=postgres://yiban:pw@127.0.0.1:5432/yiban?sslmode=disable\n" +
+		"YIBAN_HTTP_ADDR=0.0.0.0:8080\n"
+	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
+		t.Fatalf("write server.env: %v", err)
+	}
+	env := map[string]string{
+		"YIBAN_INSTALL_ROOT": root,
+		"SYSTEMCTL":          systemctl,
+		"YIBAN_DATABASE_URL": "postgres://yiban:pw@127.0.0.1:5432/yiban?sslmode=disable",
+		"PATH":               binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
+
+	// 1) edge FAIL 件：exit≠0，点名修复指令，单元未写、systemctl 未被调用。
+	failCLI := fakeEdgeCLI(t, binDir, "yiban-cli-edge-fail", "FAIL",
+		"监听 0.0.0.0:8080（非回环），但未声明 YIBAN_EDGE_MODE（auto）",
+		"改 YIBAN_HTTP_ADDR=127.0.0.1:47183，或声明 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn")
+	out, rc := runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", failCLI)
+	if rc == 0 {
+		t.Fatalf("edge FAIL 必须让安装在 restart 前退出：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "refusing to (re)start") ||
+		!strings.Contains(out, "YIBAN_EDGE_MODE=proxy-tls") {
+		t.Fatalf("必须点名边缘判据与修复指令：%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/systemd/system/yiban.service")); err == nil {
+		t.Fatal("edge 预检失败不得写 systemd 单元")
+	}
+	if b, err := os.ReadFile(sysctlLog); err == nil &&
+		(strings.Contains(string(b), "daemon-reload") || strings.Contains(string(b), "restart")) {
+		t.Fatalf("边缘预检失败不得碰 systemctl：\n%s", b)
+	}
+
+	// 2) edge PASS 件 + 补键：安装正常走完。
+	if err := os.WriteFile(envPath, []byte(envBody+"YIBAN_EDGE_MODE=proxy-tls\n"), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	passCLI := fakeEdgeCLI(t, binDir, "yiban-cli-edge-pass", "PASS",
+		"监听 0.0.0.0:8080（非回环），形态 proxy-tls；WARN 前面必须有 TLS/VPN 终结", "")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", passCLI)
+	if rc != 0 {
+		t.Fatalf("edge PASS 后安装应完成：rc=%d out=%s", rc, out)
+	}
+	if strings.Contains(out, "edge precheck skipped") || strings.Contains(out, "refusing") {
+		t.Fatalf("PASS 件不得触发告警或拦截：%s", out)
+	}
+
+	// 3) 早于边缘判据的件（无 edge 行）：WARN 放行，安装照常完成。
+	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	oldCLI := fakeBin(t, binDir, "yiban-cli-old", "exit 0\n")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", oldCLI)
+	if rc != 0 {
+		t.Fatalf("pre-edge 件不得误拦安装：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "edge precheck skipped") {
+		t.Fatalf("必须 WARN 说明跳过原因：%s", out)
+	}
+}

@@ -354,6 +354,53 @@ if [ "$GENERATED" -eq 1 ]; then
     fi
 fi
 
+# 3c) 边缘形态预检（重装 fail-fast）：新二进制拒绝「非回环监听＋
+# 未声明形态」。若等 systemctl restart 才发现，页面已经先停了一轮。用刚落位
+# 的 yiban-cli 只读跑 selfcheck，只看 config.edge_mode 一行：
+#   非 PASS（FAIL/SKIP）→ 写单元与重启之前就 exit 1，并打印修复指令；
+#   行缺失或报告不可读 = 所装件早于边缘判据：WARN 放行（旧件不因该键拒启）；
+#   ENV_FILE 不可读或 CLI 缺失：无法判读，WARN 放行（服务端启动判据仍兜底）。
+CLI_PATH="$(dest /usr/local/bin/yiban-cli)"
+if [ ! -r "$ENV_FILE" ]; then
+    echo "install: WARN: cannot read $ENV_FILE; edge precheck skipped (server-side startup check still applies)" >&2
+elif [ ! -x "$CLI_PATH" ]; then
+    echo "install: WARN: $CLI_PATH not executable; edge precheck skipped" >&2
+else
+    EDGE_ADDR="$(sed -n 's/^YIBAN_HTTP_ADDR=//p' "$ENV_FILE" | head -n1)"
+    EDGE_ADDR="${EDGE_ADDR:-127.0.0.1:47183}"
+    EDGE_MODE="$(sed -n 's/^YIBAN_EDGE_MODE=//p' "$ENV_FILE" | head -n1)"
+    EDGE_ENV="$(sed -n 's/^YIBAN_ENV=//p' "$ENV_FILE" | head -n1)"
+    EDGE_REPORT="$(mktemp)" || { echo "install: cannot create a temporary edge report" >&2; exit 1; }
+    YIBAN_ENV="$EDGE_ENV" YIBAN_EDGE_MODE="$EDGE_MODE" \
+        "$CLI_PATH" selfcheck --json --http-addr "$EDGE_ADDR" >"$EDGE_REPORT" 2>/dev/null || true
+    EDGE_STATUS=""
+    EDGE_DETAIL=""
+    if grep -q '"schema_version": 1' "$EDGE_REPORT" 2>/dev/null; then
+        read -r EDGE_STATUS EDGE_DETAIL <<EOF || true
+$(awk '
+    index($0, "\"name\": \"config.edge_mode\"") { found = 1; next }
+    found && status == "" && /"status":/ {
+        sub(/^[^:]*: "/, "", $0); sub(/",?[[:space:]]*$/, "", $0); status = $0; next
+    }
+    found && status != "" && /"detail":/ {
+        sub(/^[^:]*: "/, "", $0); sub(/",?[[:space:]]*$/, "", $0); print status "\t" $0; exit
+    }
+' "$EDGE_REPORT")
+EOF
+    fi
+    rm -f -- "$EDGE_REPORT"
+    case "$EDGE_STATUS" in
+        PASS) : ;;
+        "") echo "install: WARN: no config.edge_mode row (installed CLI before the edge check); edge precheck skipped" >&2 ;;
+        *)
+            echo "install: refusing to (re)start: $EDGE_DETAIL" >&2
+            echo "install: 修 $ENV_FILE：改 YIBAN_HTTP_ADDR=127.0.0.1:47183 交本机反代，" >&2
+            echo "install:   或声明 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn（前方必须有 TLS/VPN 终结）" >&2
+            echo "install:   —— 新二进制在该配置下会拒绝启动；未写单元、未重启服务" >&2
+            exit 1 ;;
+    esac
+fi
+
 # 4) systemd 单元。TimeoutStopSec 覆盖优雅停机预算（先停 worker 领取，
 #    再等在飞结算，10s 上限）并留出余量。
 # 单元内容里的路径永远是真实运行路径：干跑只改文件的落位，
