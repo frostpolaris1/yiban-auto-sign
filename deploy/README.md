@@ -163,6 +163,28 @@ curl -fsS http://127.0.0.1:8080/healthz
 保留策略由宿主负责：按需删除旧时间戳目录。不要删除仍被
 `update.sh`/人工回退引用的备份。
 
+### 3.2 镜像升级（先补边缘形态键）
+
+拉新镜像或 `--build` 之前，先确认 `deploy/container/compose.env` 里有
+`YIBAN_EDGE_MODE=proxy-tls`（§3 首次部署的 compose.env 模板已带；存量部署
+往往没有）。容器内监听 `0.0.0.0:8080` 是常规，宿主只发布 `127.0.0.1:8080`，
+TLS 由宿主反代终结——这正是 `proxy-tls` 声明的含义。
+
+不加这个键就升级的后果：新二进制的启动边缘判据拒绝「非回环监听＋未声明
+形态」，容器起不来；`restart: unless-stopped` 会把进程变成长期重启循环，
+而 `docker compose up -d` **仍返回 0**（拉起成功 ≠ 服务活着）。升级后必须验：
+
+```bash
+docker compose --env-file deploy/container/compose.env \
+  -f deploy/container/docker-compose.yml ps          # app 不得是 Restarting
+docker compose --env-file deploy/container/compose.env \
+  -f deploy/container/docker-compose.yml logs --tail 20 app
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+日志出现 `refusing plaintext edge exposure` 就是缺键：补
+`YIBAN_EDGE_MODE=proxy-tls` 后重新 `up -d` 即可，无需回滚镜像。
+
 ## 4. 裸机部署（systemd）
 
 前提：宿主机已装 PostgreSQL 18，并能用 DSN 连上。
@@ -489,7 +511,7 @@ sudo systemctl restart yiban.service
 
 判据在启动、`yiban-cli selfcheck` 与 `yiban-cli doctor` 三处同源（`core/edge`）：
 
-- 监听回环（`127.0.0.1`/`::1`）→ 放行，形态任意。
+- 监听回环（`127.0.0.1`/`::1`）→ 放行，形态闭集内任意（未知形态即使回环也 FAIL）。
 - 非回环 ＋ `proxy-tls`/`tunnel`/`vpn` → 放行并 WARN：前面必须有 TLS/VPN。
 - 非回环 ＋ `auto`（未声明）→ 拒绝启动；selfcheck 报 FAIL。
 - 非回环 ＋ `plain-http-dev` → 仅 `development`/`test` 放行；production 拒绝。
@@ -498,7 +520,10 @@ sudo systemctl restart yiban.service
 `0.0.0.0:8080` 这类监听必须说清前面是谁终结 TLS，否则服务拒绝启动。
 `plain-http-dev` 不是上线形态，只给本地联调。
 容器模板监听 `0.0.0.0:8080`，因此固定声明 `proxy-tls`；宿主仍只发布 `127.0.0.1:8080`。
-升级前 `update.sh` 的 selfcheck 门会先拦住未声明形态的部署，不进入安装阶段。
+升级前 `update.sh` 会用**暂存的新 CLI** 再跑一道「边缘形态门」（§4.3 的标准命令含
+`--cli-bin`）：新件判「公网明文＋未声明形态」即 exit 2，不停服、不写安装位——
+已装旧 CLI 没有 edge 行，首升级不再假绿。未给 `--cli-bin` 或新件早于边缘判据时
+门只 WARN：这种情况首次升级先按上表给 `server.env` 补 `YIBAN_EDGE_MODE`。
 
 ## 6. 关键配置
 

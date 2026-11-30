@@ -44,6 +44,7 @@ server/
 ├── internal/core/image        the only image preprocessing
 ├── internal/core/photo        photo value types and retention predicates
 ├── internal/core/location     geofence geometry predicates
+├── internal/core/edge         the only deployment-edge mode and plaintext-exposure judgment
 ├── internal/core/schedule     calendar, engine and stats read models
 ├── internal/core/mail         mail sender port and failure classes
 ├── internal/core/webhook      webhook push port and failure classes
