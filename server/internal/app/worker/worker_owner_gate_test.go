@@ -1,8 +1,8 @@
 package worker_test
 
-// 手动入队的属主前置门：停用用户名下账号不再产生新行。
-// 认领 SQL（pg.ScheduleRepo.ClaimDue）已按同一属主谓词过滤，入队若放行
-// 只会留下一条永不执行的 pending 行。本文件钉住入队面的两条结论。
+// 手动入队的属主前置门：判据与认领 SQL（pg.ScheduleRepo.ClaimDue）的
+// 属主谓词同形。入队若放行，只留下一条停用期间领不到的 pending 行，
+// 操作者拿到的 202 是空头承诺。本文件钉住入队面的两条结论。
 
 import (
 	"context"
@@ -17,8 +17,10 @@ import (
 // TestRequestRejectsInactiveOwner 钉住属主停用的结论与副作用为零：
 // 返回 conflict 类错误，且不解析任务、不建行。
 //
-// 把门条件写成 !ownerActive || err != nil（故障读成放行）时本用例红；
-// 把门挪到 resolveTask 之后时 dayTasksCalls 断言红。
+// 把整个门去掉、或把条件取反成 ownerActive 时本用例红（停用属主拿到
+// 入队 ID 与 pending 行）；把门挪到 resolveTask 之后时 dayTasksCalls 红。
+// 「故障读成放行」与「故障读成停用」两种写法本用例分不出来，
+// 由 TestRequestOwnerQueryErrorPropagates 杀。
 func TestRequestRejectsInactiveOwner(t *testing.T) {
 	ctx := context.Background()
 	actor := appaudit.Actor{UserID: "u1"}

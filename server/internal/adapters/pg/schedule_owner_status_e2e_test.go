@@ -20,7 +20,7 @@ import (
 // 重新启用后：两行回到可认领面，ActiveAccounts 恢复三行。
 // 本用例钉住 ClaimDue 的 SQL 谓词：worker.Service.Step 经此取行，但用例
 // 不直接驱动 Step。手动签到入队另有属主前置门（worker.Request 先查
-// ScheduleRepo.AccountOwnerActive），停用属主不再产生新的 pending 行；
+// ScheduleRepo.AccountOwnerActive），拒绝停用属主的入队请求；
 // 会话解析也拦停用用户，本人无法调用任何签到端点。
 func TestDisabledOwnerStopsClaimAndPlan(t *testing.T) {
 	e := newEnv(t)

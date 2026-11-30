@@ -40,8 +40,8 @@ var (
 	// 线缆 code 沿用 capacity_exceeded，入口层映射 503。
 	ErrPaused = coreerrs.NewPaused()
 	// ErrOwnerInactive 表示账号属主已停用或已软删：手动签到不再入队。
-	// 认领面已按同一属主谓词过滤（pg.ScheduleRepo.ClaimDue），入队只会
-	// 留下一条永不执行的 pending 行，还给操作者一个 202 的假承诺。
+	// 认领面已按同一属主谓词过滤（pg.ScheduleRepo.ClaimDue），入队若放行
+	// 只留下一条停用期间领不到的 pending 行，还给操作者一个 202 的空头承诺。
 	// 用通用 conflict 码：入口层映射 409，与「账号非 active」同形。
 	ErrOwnerInactive = coreerrs.New(coreerrs.CodeConflict, "account owner is not active")
 )
@@ -964,7 +964,7 @@ func (s *Service) authScene(ctx context.Context, task corescheduleTask, dur time
 //
 // 结论语义（与入口层错误码一一对应）：
 //   - 急停 → ErrPaused；属主停用或已软删 → ErrOwnerInactive（conflict，
-//     先于任务解析与建行，不留 pending 死行）；
+//     先于任务解析与建行）；
 //   - 关窗 → ErrWindowClosed；
 //   - 已成功 → ErrAlreadySigned（同账号同日任一任务 success 即拦下，
 //     先于 resolveTask，不为兄弟任务建行）；
@@ -987,8 +987,10 @@ func (s *Service) Request(ctx context.Context, accountID string, actor appaudit.
 	if paused {
 		return "", ErrPaused
 	}
-	// 属主门先于一切读写：停用用户名下账号不再入队。判据与认领 SQL 的属主
-	// 谓词同形（users.status='active' 且未软删）。查询故障上抛，不读成「属主有效」。
+	// 属主门先于任务解析与建行：判据与认领 SQL 的属主谓词同形
+	// （users.status='active' 且未软删）。查询故障上抛，不读成「属主有效」。
+	// 门是独立 SELECT：停用提交落在门与 EnsureTask 之间时仍可能建行，
+	// 该行由 ClaimDue 的同一谓词拦住，直到属主重新启用（与认领侧窄窗同形）。
 	ownerActive, err := s.deps.Store.AccountOwnerActive(ctx, accountID)
 	if err != nil {
 		return "", err

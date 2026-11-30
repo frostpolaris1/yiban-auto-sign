@@ -407,8 +407,9 @@ func (r *ScheduleRepo) SkipStalePending(ctx context.Context, beforeDay, result s
 
 // ActiveAccounts 返回某校的活跃账号及其所有者，按手机号升序
 // （稳定顺序即铺点行序号）。只取 active 且未软删、属主用户也 active 未删的行：
-// 暂停/待审账号不占计划位；停用用户的账号不再铺新行。
-// 属主门只作用在未认领面：已铺出去的 pending 行由 ClaimDue 的同一谓词拦住，
+// 暂停/待审账号不占计划位；停用用户的账号从下一次铺点起退出选号面。
+// 本查询与铺点写入不是同一事务：停用提交落在两者之间时，本轮仍可能插入
+// pending 行。该行由 ClaimDue 的同一属主谓词拦住，直到属主重新启用；
 // 已在途的 running 行会跑到终态（无取消路径）。
 // 学校 disabled 时返回空：禁校不铺新号（D5 挡新）。
 func (r *ScheduleRepo) ActiveAccounts(ctx context.Context, schoolID string) ([]coreschedule.AccountRef, error) {
