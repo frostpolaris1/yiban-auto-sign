@@ -34,6 +34,7 @@ import (
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	coreaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/audit"
 	coreclock "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
+	coreedge "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/edge"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/fsperm"
 	corestatus "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/status"
 )
@@ -262,6 +263,7 @@ var checks = []check{
 	{"env.tz_set", "YIBAN_TZ 显式设置", checkTZSet},
 	{"env.tz_name", "YIBAN_TZ 是合法时区名", checkTZName},
 	{"env.unknown_keys", "YIBAN_* 键全部登记在名册", checkUnknownKeys},
+	{"env.edge_mode", "边缘明文暴露判别", checkEdgeMode},
 	{"db.dsn", "数据库可连接", checkDSN},
 	{"db.schema_version", "schema 版本与二进制一致", checkSchemaVersion},
 	{"db.tables", "schema 表齐全", checkTables},
@@ -331,6 +333,9 @@ func checkEnvConfig(_ context.Context, p *probe) checkRow {
 	case strings.Contains(msg, "YIBAN_INSECURE_COOKIES"):
 		return checkRow{fail: true, detail: msg,
 			fix: `删除 YIBAN_INSECURE_COOKIES 或设为 false（production 拒绝不安全 cookie）`}
+	case strings.Contains(msg, "YIBAN_EDGE_MODE"):
+		return checkRow{fail: true, detail: msg,
+			fix: `改 YIBAN_HTTP_ADDR=127.0.0.1:47183 由本机反代转发，或显式设 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn（前方必须有 TLS/VPN）`}
 	case strings.Contains(msg, "YIBAN_ALLOW_NO_DB is not allowed"):
 		return checkRow{fail: true, detail: msg,
 			fix: `删除 YIBAN_ALLOW_NO_DB，并在 /etc/yiban/server.env 写 YIBAN_DATABASE_URL（production 必须连库）`}
@@ -427,6 +432,23 @@ func checkUnknownKeys(_ context.Context, p *probe) checkRow {
 			fix: "从 /etc/yiban/server.env（容器：deploy/container/compose.env）删除上述键：Go 服务端不读它们"}
 	}
 	return checkRow{detail: "环境里的 YIBAN_* 键全部登记"}
+}
+
+// checkEdgeMode 判定非回环监听是否声明了前置 TLS/Tunnel/VPN。
+// 判据与 selfcheck 同源（core/edge）；监听地址缺省取本机回环。
+func checkEdgeMode(_ context.Context, p *probe) checkRow {
+	addr, ok := lookupStr(p.src, "YIBAN_HTTP_ADDR")
+	if !ok || addr == "" {
+		addr = config.DefaultHTTPAddr
+	}
+	mode, _ := lookupStr(p.src, "YIBAN_EDGE_MODE")
+	env, _ := lookupStr(p.src, "YIBAN_ENV")
+	verdict := coreedge.Judge(addr, mode, env)
+	detail, hint := coreedge.Explain(verdict, addr, env)
+	if verdict.Allowed {
+		return checkRow{detail: detail}
+	}
+	return checkRow{fail: true, detail: detail, fix: hint}
 }
 
 // openDBOrSkip 打开数据库探针；失败返回 SKIP 行并点名前置 db.dsn。

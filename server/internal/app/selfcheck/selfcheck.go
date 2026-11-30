@@ -184,6 +184,11 @@ type Options struct {
 	DSN string
 	// HTTPAddr 是服务监听地址。
 	HTTPAddr string
+	// Env 是 YIBAN_ENV 原文，只服务边缘暴露判定：
+	// plain-http-dev 仅在 development/test 下放行。
+	Env string
+	// EdgeMode 是 YIBAN_EDGE_MODE 原文；空按 auto。闭集见 core/edge。
+	EdgeMode string
 	// UIDir 是前端产物目录；空表示仅 API。
 	UIDir string
 	// PhotoDir 是照片根目录。
@@ -232,6 +237,7 @@ func Run(ctx context.Context, deps Deps, opts Options) (Report, error) {
 	rep.Checks = append(rep.Checks,
 		checkConfigDSN(opts),
 		checkConfigHTTPAddr(opts),
+		checkConfigEdgeMode(opts),
 		checkConfigUIDir(deps, opts),
 		checkConfigPhotoDir(deps, opts),
 	)
@@ -259,6 +265,8 @@ func normalizeOptions(opts Options) Options {
 	}
 	opts.DSN = strings.TrimSpace(opts.DSN)
 	opts.HTTPAddr = strings.TrimSpace(opts.HTTPAddr)
+	opts.Env = strings.TrimSpace(opts.Env)
+	opts.EdgeMode = strings.TrimSpace(opts.EdgeMode)
 	opts.UIDir = strings.TrimSpace(opts.UIDir)
 	opts.PhotoDir = strings.TrimSpace(opts.PhotoDir)
 	opts.CredentialKey = strings.TrimSpace(opts.CredentialKey)

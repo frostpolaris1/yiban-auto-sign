@@ -179,6 +179,8 @@ func newFixture() *fixture {
 		opts: Options{
 			DSN:           testDSN,
 			HTTPAddr:      "127.0.0.1:47183",
+			Env:           "production",
+			EdgeMode:      "auto",
 			UIDir:         "/srv/ui",
 			PhotoDir:      "/var/lib/yiban/photos",
 			CredentialKey: testCredentialKey,
