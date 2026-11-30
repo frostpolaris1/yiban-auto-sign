@@ -83,10 +83,24 @@ func TestRegisterCreatesUserAndSession(t *testing.T) {
 	if len(h.sessions.issued) != 1 {
 		t.Fatalf("sessions issued = %d, want 1", len(h.sessions.issued))
 	}
+	// 协议版本与同意时刻必须随同一 Create 调用传给仓储（迁移 00035）；
+	// 落库三列的真库形状由 cmd/server 的 e2e 负责。
+	if in := h.users.lastNew; in.TermsVersion != appauth.TermsVersion || in.PrivacyVersion != appauth.PrivacyVersion {
+		t.Fatalf("create input versions = %d/%d, want %d/%d",
+			in.TermsVersion, in.PrivacyVersion, appauth.TermsVersion, appauth.PrivacyVersion)
+	}
+	if at := h.users.lastNew.TermsAcceptedAt; at == nil || !at.Equal(testClock.T) {
+		t.Fatalf("create input terms_accepted_at = %v, want %v", at, testClock.T)
+	}
 	found := false
-	for _, action := range h.audits.actions {
-		if action == coreaudit.ActionAuthRegister {
-			found = true
+	for _, entry := range h.audits.entries {
+		if entry.Action != coreaudit.ActionAuthRegister {
+			continue
+		}
+		found = true
+		if entry.Detail["terms_version"] != appauth.TermsVersion ||
+			entry.Detail["privacy_version"] != appauth.PrivacyVersion {
+			t.Fatalf("register audit detail = %v, want current versions", entry.Detail)
 		}
 	}
 	if !found {
