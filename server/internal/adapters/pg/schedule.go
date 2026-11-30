@@ -406,12 +406,16 @@ func (r *ScheduleRepo) SkipStalePending(ctx context.Context, beforeDay, result s
 }
 
 // ActiveAccounts 返回某校的活跃账号及其所有者，按手机号升序
-// （稳定顺序即铺点行序号）。只取 active 且未软删的行：
-// 暂停/待审账号不占计划位。学校 disabled 时返回空：禁校不铺新号（D5 挡新）。
+// （稳定顺序即铺点行序号）。只取 active 且未软删、属主用户也 active 未删的行：
+// 暂停/待审账号不占计划位；停用用户的全部账号立即退出铺点面。
+// 停用必须立刻止损：不逐号 pause，漏号与并发窗口都会留下可签账号。
+// 学校 disabled 时返回空：禁校不铺新号（D5 挡新）。
 func (r *ScheduleRepo) ActiveAccounts(ctx context.Context, schoolID string) ([]coreschedule.AccountRef, error) {
 	rows, err := r.db.q(ctx).Query(ctx,
 		`SELECT a.id::text, a.owner_user_id::text FROM accounts a
 		 WHERE a.school_id = $1::uuid AND a.status = 'active' AND a.deleted_at IS NULL
+		   AND EXISTS (SELECT 1 FROM users u
+		               WHERE u.id = a.owner_user_id AND u.status = 'active' AND u.deleted_at IS NULL)
 		   AND EXISTS (SELECT 1 FROM schools sc WHERE sc.id = a.school_id AND sc.status = 'active')
 		 ORDER BY a.phone, a.id`,
 		schoolID)
@@ -518,8 +522,11 @@ func (r *ScheduleRepo) Task(ctx context.Context, taskID string) (coreschedule.Ta
 // ClaimDue 认领到期任务：单条 UPDATE 批量领取。
 // 统计新鲜度由日切 BuildToday 在 built>0 后 ANALYZE sign_tasks 保证（P2-11），
 // 认领发生在窗口内，不另跑 ANALYZE。
-// 判据全在 SQL：pending、run_at 已到、day >= 当前业务日、账号活跃未删、
-// 任务启用、同账号当前无 running（I-7 的查询面，库层唯一索引仍是最终兜底）。
+// 判据全在 SQL：pending、run_at 已到、day >= 当前业务日、账号活跃未删且
+// 属主用户 active 未删、任务启用、同账号当前无 running（I-7 的查询面，
+// 库层唯一索引仍是最终兜底）。
+// 属主谓词是停用用户的止损点：停用只改 users.status，不逐号 pause；
+// 认领层实时判属主，已铺的 pending 行在停用后也不再执行。
 // 同账号同业务日已有 success 的也不再认领（决策 2A：任一任务成功即视为
 // 今日已签到，兄弟任务不该再打一次平台）。只判 state='success'：
 // skipped/failed 不算成功，不拦兄弟任务。
@@ -545,7 +552,10 @@ func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, 
 		       WHERE d.account_id = s.account_id AND d.day = s.day AND d.state = 'success')
 		     AND EXISTS (
 		       SELECT 1 FROM accounts a
-		       WHERE a.id = s.account_id AND a.status = 'active' AND a.deleted_at IS NULL)
+		       WHERE a.id = s.account_id AND a.status = 'active' AND a.deleted_at IS NULL
+		         AND EXISTS (
+		           SELECT 1 FROM users u
+		           WHERE u.id = a.owner_user_id AND u.status = 'active' AND u.deleted_at IS NULL))
 		     AND EXISTS (
 		       SELECT 1 FROM school_tasks st
 		       WHERE st.id = s.school_task_id AND st.enabled)
