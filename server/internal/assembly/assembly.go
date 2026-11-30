@@ -1101,6 +1101,10 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 		DocsDir:         cfg.DocsDir,
 		// 人机验证只随认证用例存在：allow-no-db 时没有用例，也就不能放开 CSP。
 		Turnstile: humanOn && authSvc != nil,
+		// 公开声明面：三键原样进路由；空域名表由 router.New 留 WARN。
+		OfficialDomains: cfg.OfficialDomains,
+		ReportContact:   cfg.ReportContact,
+		ServiceFree:     cfg.ServiceFree,
 	})
 	if err != nil {
 		closeFn()

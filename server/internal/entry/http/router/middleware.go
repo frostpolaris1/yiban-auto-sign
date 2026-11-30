@@ -59,6 +59,7 @@ var publicPaths = map[string]struct{}{
 	"/terms":                    {},
 	"/privacy":                  {},
 	"/robots.txt":               {},
+	"/site-meta":                {},
 }
 
 // csrfExemptPaths 要么建立会话，要么不携带会话权限。
