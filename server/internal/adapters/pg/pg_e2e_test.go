@@ -434,6 +434,30 @@ func TestRevokeAllSessionsRevokesEveryUserAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// 时钟竞态：会话在调用方取钟之后提交，created_at 晚于传入的 now。
+// 裸写 revoked_at=$1 会撞 ck_sessions_revoked 整笔失败；钳制后必须成功。
+func TestRevokeAllSessionsClampsTimestampBehindCreatedAt(t *testing.T) {
+	e := newEnv(t)
+	alice := e.createUser("clamp-alice@example.com")
+	now := time.Now().UTC()
+	e.newSession(alice.ID, "clamp-alice-1", now.Add(time.Second))
+
+	revoked, err := e.ses.RevokeAllSessions(e.ctx, now)
+	mustNotError(t, err, "revoke across a lagging clock")
+	if revoked != 1 {
+		t.Fatalf("revoked %d sessions, want 1", revoked)
+	}
+	if bad := e.scalarInt(`SELECT count(*) FROM sessions WHERE revoked_at < created_at`); bad != 0 {
+		t.Fatalf("rows with revoked_at earlier than created_at: %d", bad)
+	}
+	if off := e.scalarInt(`SELECT count(*) FROM sessions WHERE revoked_at IS NOT NULL AND revoked_at <> created_at`); off != 0 {
+		t.Fatalf("revoked_at not clamped to created_at: %d rows off", off)
+	}
+	if _, err := e.ses.Resolve(e.ctx, tokenHash("clamp-alice-1"), now.Add(2*time.Minute), 30*time.Minute); codeOf(t, err) != errs.CodeNotFound {
+		t.Fatalf("clamped session still resolves: %v", err)
+	}
+}
+
 func TestSessionExpiryAndRevocationAreNotResolvable(t *testing.T) {
 	e := newEnv(t)
 	user := e.createUser("session@example.com")
