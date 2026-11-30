@@ -54,8 +54,10 @@ func TestSessionsRevokeAllE2E(t *testing.T) {
 	insertCLISession(t, db, ctx, aliceID, "all-alice-token")
 	insertCLISession(t, db, ctx, bobID, "all-bob-token")
 
-	out, code := runCLI(t, []string{"sessions", "revoke-all",
-		"--reason", "incident drill", "--dsn", dsn, "--pepper", cliTestPepper})
+	t.Setenv("YIBAN_DATABASE_URL", dsn)
+	t.Setenv("YIBAN_HASH_PEPPER", cliTestPepper)
+
+	out, code := runCLI(t, []string{"sessions", "revoke-all", "--reason", "incident drill"})
 	if code != 0 {
 		t.Fatalf("revoke-all code = %d, out=%s", code, out)
 	}
@@ -87,7 +89,7 @@ func TestSessionsRevokeAllE2E(t *testing.T) {
 	}
 
 	// 幂等：第二次 0 条，仍留一行 count=0 的审计。
-	out, code = runCLI(t, []string{"sessions", "revoke-all", "--dsn", dsn, "--pepper", cliTestPepper})
+	out, code = runCLI(t, []string{"sessions", "revoke-all"})
 	if code != 0 {
 		t.Fatalf("second revoke-all code = %d, out=%s", code, out)
 	}
@@ -105,7 +107,7 @@ func TestSessionsRevokeAllE2E(t *testing.T) {
 	// 负向：reason 含邮箱形状会被审计拒绝；吊销必须整笔回滚。
 	insertCLISession(t, db, ctx, aliceID, "all-alice-token-2")
 	out, code = runCLI(t, []string{"sessions", "revoke-all",
-		"--reason", "contact all-alice@example.com", "--dsn", dsn, "--pepper", cliTestPepper})
+		"--reason", "contact all-alice@example.com"})
 	if code != 1 {
 		t.Fatalf("PII reason code = %d, want 1; out=%s", code, out)
 	}
@@ -122,5 +124,27 @@ func TestSessionsRevokeAllE2E(t *testing.T) {
 	}
 	if audits != 2 {
 		t.Fatalf("audit rows after rejected audit = %d, want 2", audits)
+	}
+}
+
+// 用法与配置错误退出码 2，且发生在连库之前。
+func TestSessionsRevokeAllUsageCodes(t *testing.T) {
+	for _, args := range [][]string{{"sessions"}, {"sessions", "revoke"}} {
+		if _, code := runCLI(t, args); code != 2 {
+			t.Fatalf("%v code = %d, want 2", args, code)
+		}
+	}
+	if _, code := runCLI(t, []string{"sessions", "revoke-all", "--nope"}); code != 2 {
+		t.Fatalf("unknown flag code = %d, want 2", code)
+	}
+	t.Setenv("YIBAN_DATABASE_URL", "")
+	t.Setenv("YIBAN_HASH_PEPPER", cliTestPepper)
+	if _, code := runCLI(t, []string{"sessions", "revoke-all"}); code != 2 {
+		t.Fatalf("missing dsn code = %d, want 2", code)
+	}
+	t.Setenv("YIBAN_DATABASE_URL", "postgres://x:y@127.0.0.1:1/none?sslmode=disable")
+	t.Setenv("YIBAN_HASH_PEPPER", "short")
+	if _, code := runCLI(t, []string{"sessions", "revoke-all"}); code != 2 {
+		t.Fatalf("short pepper code = %d, want 2", code)
 	}
 }

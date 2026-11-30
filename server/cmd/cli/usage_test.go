@@ -20,8 +20,9 @@ func TestUsageListsEverySubcommand(t *testing.T) {
 	usage(&b)
 	out := b.String()
 	for _, name := range []string{
-		"server", "migrate", "doctor", "selfcheck", "version", "healthcheck",
-		"backup", "restore", "user", "help", "backfill-time-prefs",
+		"server", "migrate", "migrate-legacy", "doctor", "selfcheck", "version",
+		"healthcheck", "backup", "restore", "user", "audit", "sessions",
+		"help", "backfill-time-prefs",
 	} {
 		re := regexp.MustCompile(`(?m)^\s{2}` + regexp.QuoteMeta(name) + `\b`)
 		if !re.MatchString(out) {

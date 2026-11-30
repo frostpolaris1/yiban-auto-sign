@@ -14,7 +14,8 @@
 // 吊销与审计同事务：审计校验失败时整笔回滚，会话保持原状。
 // 幂等：第二次运行命中 0 行，仍追加一行 count=0 的审计。
 // --reason 可选，进 detail.reason；含手机号或邮箱的形状会被审计拒绝。
-// DSN 与 pepper 优先取 flag，缺省读 YIBAN_DATABASE_URL / YIBAN_HASH_PEPPER。
+// DSN 与 pepper 只从环境读（YIBAN_DATABASE_URL / YIBAN_HASH_PEPPER）：
+// 事故现场的 shell history 会记下 argv，凭据不进命令行参数（与 audit 子命令同口径）。
 package main
 
 import (
@@ -25,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	coreaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/audit"
 	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
@@ -35,9 +35,9 @@ import (
 // runSessions 处理 sessions 子命令。当前只有 revoke-all。
 func runSessions(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "revoke-all" {
-		_, _ = fmt.Fprintln(stderr, `用法: yiban-cli sessions revoke-all [--reason 文本] [--dsn <串>] [--pepper <串>]
+		_, _ = fmt.Fprintln(stderr, `用法: yiban-cli sessions revoke-all [--reason 文本]
 吊销全部用户的有效会话，并在同一事务内写 session.revoke_all 审计。
-DSN 与 pepper 缺省读 YIBAN_DATABASE_URL / YIBAN_HASH_PEPPER。
+DSN 与 pepper 只从环境读：YIBAN_DATABASE_URL / YIBAN_HASH_PEPPER。
 --reason 是可选的运维说明，进审计 detail.reason（最多 200 字符，不得含手机号或邮箱）。
 幂等：没有有效会话时输出 revoked=0，退出码仍为 0。`)
 		return 2
@@ -45,25 +45,15 @@ DSN 与 pepper 缺省读 YIBAN_DATABASE_URL / YIBAN_HASH_PEPPER。
 	fs := flag.NewFlagSet("sessions revoke-all", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	reason := fs.String("reason", "", "运维说明，写入审计 detail.reason（可选）")
-	dsn := fs.String("dsn", "", "覆盖 YIBAN_DATABASE_URL")
-	pepper := fs.String("pepper", "", "覆盖 YIBAN_HASH_PEPPER（至少 16 字符）")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	url := strings.TrimSpace(*dsn)
+	url := strings.TrimSpace(envValue("YIBAN_DATABASE_URL"))
 	if url == "" {
-		v, _ := config.Env{}.Lookup("YIBAN_DATABASE_URL")
-		url = strings.TrimSpace(v)
-	}
-	if url == "" {
-		_, _ = fmt.Fprintln(stderr, "sessions revoke-all: YIBAN_DATABASE_URL 未设置（或用 --dsn 传入）")
+		_, _ = fmt.Fprintln(stderr, "sessions revoke-all: YIBAN_DATABASE_URL 未设置")
 		return 2
 	}
-	pep := strings.TrimSpace(*pepper)
-	if pep == "" {
-		v, _ := config.Env{}.Lookup("YIBAN_HASH_PEPPER")
-		pep = strings.TrimSpace(v)
-	}
+	pep := strings.TrimSpace(envValue("YIBAN_HASH_PEPPER"))
 	if len(pep) < 16 {
 		_, _ = fmt.Fprintln(stderr, "sessions revoke-all: YIBAN_HASH_PEPPER 未设置或不足 16 字符（审计链钥由它派生）")
 		return 2
