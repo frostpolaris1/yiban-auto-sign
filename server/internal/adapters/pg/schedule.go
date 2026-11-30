@@ -407,8 +407,9 @@ func (r *ScheduleRepo) SkipStalePending(ctx context.Context, beforeDay, result s
 
 // ActiveAccounts 返回某校的活跃账号及其所有者，按手机号升序
 // （稳定顺序即铺点行序号）。只取 active 且未软删、属主用户也 active 未删的行：
-// 暂停/待审账号不占计划位；停用用户的全部账号立即退出铺点面。
-// 停用必须立刻止损：不逐号 pause，漏号与并发窗口都会留下可签账号。
+// 暂停/待审账号不占计划位；停用用户的账号不再铺新行。
+// 属主门只作用在未认领面：已铺出去的 pending 行由 ClaimDue 的同一谓词拦住，
+// 已在途的 running 行会跑到终态（无取消路径）。
 // 学校 disabled 时返回空：禁校不铺新号（D5 挡新）。
 func (r *ScheduleRepo) ActiveAccounts(ctx context.Context, schoolID string) ([]coreschedule.AccountRef, error) {
 	rows, err := r.db.q(ctx).Query(ctx,
@@ -525,8 +526,9 @@ func (r *ScheduleRepo) Task(ctx context.Context, taskID string) (coreschedule.Ta
 // 判据全在 SQL：pending、run_at 已到、day >= 当前业务日、账号活跃未删且
 // 属主用户 active 未删、任务启用、同账号当前无 running（I-7 的查询面，
 // 库层唯一索引仍是最终兜底）。
-// 属主谓词是停用用户的止损点：停用只改 users.status，不逐号 pause；
-// 认领层实时判属主，已铺的 pending 行在停用后也不再执行。
+// 属主谓词只挡未认领行：停用只改 users.status，已铺的 pending 行不再被领。
+// 已在途的 running 行会跑完（认领后没有取消路径）；停用事务提交晚于本轮
+// picked 快照时还剩一个执行窗，这是单语句认领的固有边界。
 // 同账号同业务日已有 success 的也不再认领（决策 2A：任一任务成功即视为
 // 今日已签到，兄弟任务不该再打一次平台）。只判 state='success'：
 // skipped/failed 不算成功，不拦兄弟任务。
@@ -859,6 +861,24 @@ func (r *ScheduleRepo) ActiveAccountByOwner(ctx context.Context, userID string) 
 		return coreschedule.SelfAccount{}, mapError(err)
 	}
 	return acct, nil
+}
+
+// AccountOwnerActive 报告账号属主是否为活跃未删用户。
+// 形状与 ClaimDue/ActiveAccounts 的属主谓词一致：users.status='active'
+// 且 deleted_at IS NULL。账号自身的 active 判据不在这里——入口层
+// 已按账号状态回 409，本查询只管属主。账号不存在同样回 false。
+func (r *ScheduleRepo) AccountOwnerActive(ctx context.Context, accountID string) (bool, error) {
+	var ok bool
+	err := r.db.q(ctx).QueryRow(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM accounts a
+		      JOIN users u ON u.id = a.owner_user_id
+		     WHERE a.id = $1::uuid AND u.status = 'active' AND u.deleted_at IS NULL)`,
+		accountID).Scan(&ok)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return ok, nil
 }
 
 // DayTaskRows 返回账号当日已有任务行的启用任务与台账计划时刻。

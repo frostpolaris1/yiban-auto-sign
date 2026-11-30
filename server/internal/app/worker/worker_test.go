@@ -88,6 +88,11 @@ type fakeStore struct {
 	hasSuccess      bool
 	hasSuccessErr   error
 	hasSuccessCalls []string
+	// ownerActive 注入 AccountOwnerActive 的答复；nil 时回 true（既有
+	// 用例的属主一律活跃）。ownerActiveErr 注入查询故障，必须上抛。
+	ownerActive      *bool
+	ownerActiveErr   error
+	ownerActiveCalls int
 	// 手动签到解析面的调用计数：成功已被拦下时，三者都必须为零。
 	dayTasksCalls    int
 	enabledTaskCalls int
@@ -370,6 +375,21 @@ func (f *fakeStore) HasSuccessOn(_ context.Context, accountID, day string) (bool
 		}
 	}
 	return false, nil
+}
+
+// AccountOwnerActive 回注入的属主答复；未注入时按「属主活跃」处理，
+// 既有用例不受入队门影响。ownerActiveCalls 记录调用次数，供顺序断言。
+func (f *fakeStore) AccountOwnerActive(context.Context, string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ownerActiveCalls++
+	if f.ownerActiveErr != nil {
+		return false, f.ownerActiveErr
+	}
+	if f.ownerActive != nil {
+		return *f.ownerActive, nil
+	}
+	return true, nil
 }
 
 // signHistory 是放弃行现场用的历史切片。
