@@ -615,22 +615,23 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 				logfield.KeyReason, cfg.TurnstileMode)
 		}
 		authSvc, err = appauth.NewService(appauth.Deps{
-			Users:         pg.NewUserRepo(db),
-			Sessions:      issuer,
-			OtherSessions: sessionRepo,
-			Resets:        pg.NewPasswordResetRepo(db),
-			Registrations: settingsRepo,
-			Audits:        audits,
-			Tx:            db,
-			Clock:         clk,
-			Quota:         settingsResolver,
-			KDF:           kdf,
-			Mail:          mailer,
-			MailBaseURL:   cfg.PublicBaseURL,
-			Human:         human,
-			HumanSiteKey:  humanSiteKey,
-			HumanEnforce:  cfg.TurnstileMode == config.TurnstileModeOn,
-			Logger:        logger,
+			Users:           pg.NewUserRepo(db),
+			Sessions:        issuer,
+			OtherSessions:   sessionRepo,
+			Resets:          pg.NewPasswordResetRepo(db),
+			Registrations:   settingsRepo,
+			Audits:          audits,
+			Tx:              db,
+			Clock:           clk,
+			Quota:           settingsResolver,
+			KDF:             kdf,
+			Mail:            mailer,
+			MailBaseURL:     cfg.PublicBaseURL,
+			OfficialDomains: cfg.OfficialDomains,
+			Human:           human,
+			HumanSiteKey:    humanSiteKey,
+			HumanEnforce:    cfg.TurnstileMode == config.TurnstileModeOn,
+			Logger:          logger,
 		})
 		if err != nil {
 			closeFn()
@@ -687,6 +688,7 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			Logger:          logger,
 			DigestSource:    digestRepo,
 			DigestAudience:  digestRepo,
+			OfficialDomains: cfg.OfficialDomains,
 		})
 		if err != nil {
 			closeFn()

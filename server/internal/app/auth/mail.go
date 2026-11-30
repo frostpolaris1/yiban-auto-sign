@@ -122,8 +122,14 @@ func resetTTLText(ttl time.Duration) string {
 
 // resetMailText 返回重置邮件的正文。
 // ttl 必须与写入令牌的有效期同源，否则正文说法与实际过期时间不一致。
-func resetMailText(link string, ttl time.Duration) string {
-	return fmt.Sprintf(resetMailBodyFmt, resetTTLText(ttl), link)
+// footer 是官方站点与免费声明页脚（见 core/mail ServiceFooter）；
+// 非空时以空行分隔追加在正文尾部。空只出现在手装 Service 的测试里。
+func resetMailText(link string, ttl time.Duration, footer string) string {
+	body := fmt.Sprintf(resetMailBodyFmt, resetTTLText(ttl), link)
+	if footer != "" {
+		body += "\n" + footer + "\n"
+	}
+	return body
 }
 
 // deliverReset 把重置链接交给邮件端口。
@@ -142,7 +148,7 @@ func (s *Service) deliverReset(to, token string) {
 	msg := coremail.Message{
 		To:      to,
 		Subject: resetMailSubject,
-		Text:    resetMailText(s.resetLink(token), ResetTokenTTL),
+		Text:    resetMailText(s.resetLink(token), ResetTokenTTL, s.serviceFooter),
 	}
 	select {
 	case s.mailSlots <- struct{}{}:

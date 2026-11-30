@@ -57,7 +57,7 @@ func TestResetTTLTextFollowsTokenTTL(t *testing.T) {
 		if got := resetTTLText(tc.ttl); got != tc.want {
 			t.Fatalf("resetTTLText(%v) = %q, want %q", tc.ttl, got, tc.want)
 		}
-		body := resetMailText("https://app.example.test/reset-password?token=x", tc.ttl)
+		body := resetMailText("https://app.example.test/reset-password?token=x", tc.ttl, "")
 		if !strings.Contains(body, tc.want) {
 			t.Fatalf("正文没有含 %q（ttl=%v）：\n%s", tc.want, tc.ttl, body)
 		}
@@ -66,8 +66,28 @@ func TestResetTTLTextFollowsTokenTTL(t *testing.T) {
 		}
 	}
 	// 当前令牌有效期落在整小时档，正文说法必须与它一致。
-	if got := resetTTLText(ResetTokenTTL); !strings.Contains(resetMailText("L", ResetTokenTTL), got) {
+	if got := resetTTLText(ResetTokenTTL); !strings.Contains(resetMailText("L", ResetTokenTTL, ""), got) {
 		t.Fatalf("正文与 ResetTokenTTL=%v 的说法不一致：%q", ResetTokenTTL, got)
+	}
+}
+
+// 重置邮件尾部必须带官方站点与免费声明页脚（防钓鱼文案与通知邮件同源）。
+func TestResetMailCarriesServiceFooter(t *testing.T) {
+	footer := coremail.ServiceFooter([]string{"one.example.test", "two.example.test"})
+	body := resetMailText("https://app.example.test/reset-password?token=x", ResetTokenTTL, footer)
+	if !strings.Contains(body, "官方站点：one.example.test、two.example.test") {
+		t.Fatalf("正文缺官方站点行：\n%s", body)
+	}
+	if !strings.Contains(body, "本服务永久免费，不会索要密码") {
+		t.Fatalf("正文缺免费声明行：\n%s", body)
+	}
+	if !strings.HasSuffix(body, footer+"\n") {
+		t.Fatalf("页脚必须是正文收尾：\n%s", body)
+	}
+	// 无域名时仍保留免费声明行——缺配置不得静默删掉防诈提示。
+	noDomains := coremail.ServiceFooter(nil)
+	if !strings.Contains(noDomains, "本服务永久免费") || strings.Contains(noDomains, "官方站点") {
+		t.Fatalf("空域名表页脚形状不符：%q", noDomains)
 	}
 }
 

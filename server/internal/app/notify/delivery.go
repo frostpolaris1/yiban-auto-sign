@@ -195,6 +195,9 @@ type DispatcherDeps struct {
 	Logger          *slog.Logger
 	DigestSource    DigestSource
 	DigestAudience  DigestAudience
+	// OfficialDomains 是官方站点域名表（已归一化），编入邮件页脚。
+	// 可空：页脚退化为只留免费声明行。
+	OfficialDomains []string
 }
 
 // Dispatcher 是通知投递用例服务。
@@ -214,6 +217,9 @@ type Dispatcher struct {
 	digestAudience  DigestAudience
 	webhookThrottle webhookThrottle
 	mailThrottle    webhookThrottle
+	// serviceFooter 是邮件尾部的官方站点与免费声明（见 core/mail）。
+	// 与重置邮件同源；webhook 载荷不带页脚。
+	serviceFooter string
 }
 
 // webhookThrottle 是发送期同文节流的 process-local 状态（webhook 与
@@ -287,6 +293,7 @@ func NewDispatcher(deps DispatcherDeps) (*Dispatcher, error) {
 		log:             log,
 		digestSource:    deps.DigestSource,
 		digestAudience:  deps.DigestAudience,
+		serviceFooter:   coremail.ServiceFooter(deps.OfficialDomains),
 	}, nil
 }
 
@@ -636,7 +643,7 @@ func (d *Dispatcher) send(ctx context.Context, row corenotify.DueDelivery) (kind
 	if sendErr := d.mail.Send(sendCtx, coremail.Message{
 		To:      row.Email,
 		Subject: mailSubjectPrefix + row.Title,
-		Text:    row.Body + "\n\n" + mailFooter + "\n",
+		Text:    row.Body + "\n\n" + mailFooter + "\n" + d.serviceFooter + "\n",
 	}); sendErr != nil {
 		kind, retryable = coremail.Classify(sendErr)
 		return kind, retryable, sendErr
