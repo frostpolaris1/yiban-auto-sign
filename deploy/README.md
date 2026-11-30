@@ -477,6 +477,29 @@ sudo systemctl restart yiban.service
 
 判据：带 `Origin: https://<你的域名>` 与 `X-Forwarded-Proto: https` 的登录请求不得回 403。
 
+### 5.1 部署形态与公网明文拒绝
+
+三种上线形态都由 `YIBAN_EDGE_MODE` 声明：
+
+| 形态 | 典型拓扑 | 配置 |
+|---|---|---|
+| A 有域名＋Cloudflare | 回环反向代理或 Tunnel | 回环反代：`YIBAN_EDGE_MODE=loopback`；Tunnel：`tunnel` |
+| B 无域名 | TLS 反向代理，或 VPN/内网 | 回环反代：`loopback`；只在内网暴露：`vpn`；非回环监听必须 `proxy-tls` 或 `vpn` |
+| C 源站隐藏 | Cloudflare Tunnel | 回环回源：`YIBAN_EDGE_MODE=tunnel` |
+
+判据在启动、`yiban-cli selfcheck` 与 `yiban-cli doctor` 三处同源（`core/edge`）：
+
+- 监听回环（`127.0.0.1`/`::1`）→ 放行，形态任意。
+- 非回环 ＋ `proxy-tls`/`tunnel`/`vpn` → 放行并 WARN：前面必须有 TLS/VPN。
+- 非回环 ＋ `auto`（未声明）→ 拒绝启动；selfcheck 报 FAIL。
+- 非回环 ＋ `plain-http-dev` → 仅 `development`/`test` 放行；production 拒绝。
+
+缺省拒绝公网明文：回环是唯一无需声明的安全形态。
+`0.0.0.0:8080` 这类监听必须说清前面是谁终结 TLS，否则服务拒绝启动。
+`plain-http-dev` 不是上线形态，只给本地联调。
+容器模板监听 `0.0.0.0:8080`，因此固定声明 `proxy-tls`；宿主仍只发布 `127.0.0.1:8080`。
+升级前 `update.sh` 的 selfcheck 门会先拦住未声明形态的部署，不进入安装阶段。
+
 ## 6. 关键配置
 
 | 键 | 作用 | 缺省 |
@@ -485,6 +508,7 @@ sudo systemctl restart yiban.service
 | `YIBAN_HASH_PEPPER` | 摘要与审计链密钥 | 必填 |
 | `YIBAN_CREDENTIAL_KEY` | 凭据加密钥（32 字节） | 必填 |
 | `YIBAN_HTTP_ADDR` | 监听地址 | `127.0.0.1:47183` |
+| `YIBAN_EDGE_MODE` | 部署形态（`auto`/`loopback`/`proxy-tls`/`tunnel`/`vpn`/`plain-http-dev`）；非回环监听必须声明前置 TLS/VPN，否则拒绝启动 | `auto`：非回环即拒绝 |
 | `YIBAN_UI_DIR` | 前端产物目录（含 `index.html`） | 空：只提供 API |
 | `YIBAN_DOCS_DIR` | 合规文档目录（`CHANGELOG.md`、`USER_AGREEMENT.md`、`PRIVACY_POLICY.md`） | 空或文件缺失：`/api/changelog` 回「暂无更新日志」，`/terms` 与 `/privacy` 回占位页 |
 | `YIBAN_TRUSTED_PROXIES` | 可信代理 IP/CIDR，逗号分隔 | 空：不信任转发头（compose 默认 `172.16.0.0/12,127.0.0.1`） |
@@ -635,6 +659,7 @@ sudo systemctl restart yiban.service
 | 注册页没有验证控件 | 是否两把密钥成对配置；`GET /api/auth/registration` 的 `turnstile_site_key` 是否为空（空＝按设计整块不渲染） |
 | 注册回 `human verification failed` | 令牌是否 300 秒内、未重复使用；secret 与站点是否配对；`log` 档可先在日志看 outcome/codes |
 | 进程起不来 | `YIBAN_UI_DIR` 指向的目录缺 `index.html` 时服务端**拒绝启动**。这是有意行为 |
+| 进程起不来，日志点名 `YIBAN_EDGE_MODE` | 监听非回环但形态是 `auto`：改回 `127.0.0.1`，或显式声明 `proxy-tls`/`tunnel`/`vpn`（见 §5.1） |
 | 上传/读取照片失败（裸机） | `server.env` 的 `YIBAN_PHOTO_DIR` 是否等于单元里 `ReadWritePaths` 的路径；改目录后重跑 `install.sh` 再 `systemctl restart` |
 
 ### 7.1 00032/00033 索引失败处理
