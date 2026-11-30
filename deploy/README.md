@@ -625,6 +625,30 @@ sudo systemctl restart yiban.service
 5. 轮换：在 Cloudflare 侧 roll secret，改文件、重启即可，无需重新构建——
    密钥不编译进二进制，也不进镜像、CI 或前端产物。
 
+### 6.3 公开声明面（官方域名 / 举报 / 免费声明）
+
+三键都在运行配置里（裸机 `/etc/yiban/server.env`，容器 `compose.env`），
+改后重启生效——声明是启动期定型的，不做运行期热改。
+
+- `YIBAN_OFFICIAL_DOMAINS`：官方站点域名表，逗号分隔，可空。
+  用途有两个：`GET /site-meta` 原样回显；重置/通知邮件页脚追加
+  「官方站点：…」行。**留空合法**：端点回空列表、页脚省略该行，
+  启动日志留一条 WARN——但空表意味着用户没有任何可信渠道核对域名，
+  正式部署应填写实际对外的域名。展示值：不做 DNS 校验，也不参与鉴权。
+- `YIBAN_REPORT_CONTACT`：举报联系方式文本，可空。`GET /site-meta`
+  原样回显；只放对外联系渠道（邮箱、表单地址等），不放凭据。
+- `YIBAN_SERVICE_FREE`：免费声明开关，缺省 `true`，只决定
+  `/site-meta` 的 `free` 字段。邮件页脚与 `notice` 的防诈文案
+  （永久免费、收费即诈骗、不会索要密码）是**固定文本**，不随本值改写：
+  关掉它不等于允许收费，只是否掉对外承诺字段。
+
+`GET /site-meta` 是**无需登录的公开路由**（同 `/terms`、`/robots.txt`，
+不进 OpenAPI 契约）。为什么必须公开：读者正是没登录的人——钓鱼短信
+到达时受害者手里没有会话，「哪个域名是官方的、收费均为诈骗、去哪举报」
+必须在站外可查。响应形状 `{official_domains: [], free: true,
+report_contact: "", notice: "…"}`；`official_domains` 空时回 `[]` 不回
+`null`，页面与脚本无需为缺配置写分支。
+
 ## 7. 排障
 
 | 现象 | 先查 |
