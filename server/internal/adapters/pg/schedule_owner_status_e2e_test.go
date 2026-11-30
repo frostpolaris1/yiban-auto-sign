@@ -30,9 +30,9 @@ func TestDisabledOwnerStopsClaimAndPlan(t *testing.T) {
 
 	disabledOwner := e.createUser("owner-off-a@example.com")
 	activeOwner := e.createUser("owner-off-b@example.com")
-	mutedA := e.createAccount(school.ID, disabledOwner.ID, "13800031001")
-	mutedB := e.createAccount(school.ID, disabledOwner.ID, "13800031002")
-	control := e.createAccount(school.ID, activeOwner.ID, "13800031003")
+	mutedA := e.createAccount(school.ID, disabledOwner.ID, "13700137003")
+	mutedB := e.createAccount(school.ID, disabledOwner.ID, "13700137004")
+	control := e.createAccount(school.ID, activeOwner.ID, "13700137005")
 	for _, id := range []string{mutedA.ID, mutedB.ID, control.ID} {
 		e.activateAccount(id)
 	}
@@ -106,7 +106,7 @@ func TestAccountOwnerActiveGate(t *testing.T) {
 	e := newEnv(t)
 	school := e.createSchool("owner-gate")
 	owner := e.createUser("owner-gate-a@example.com")
-	account := e.createAccount(school.ID, owner.ID, "13800031101")
+	account := e.createAccount(school.ID, owner.ID, "13400134002")
 	e.activateAccount(account.ID)
 	at := time.Date(2026, 10, 29, 7, 0, 0, 0, time.UTC)
 

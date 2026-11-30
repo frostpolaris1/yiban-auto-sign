@@ -14,7 +14,7 @@ package main
 // p4BatchDo 批量 helper。属主状态改由 pg.UserRepo.SetStatus 直接落库。
 //
 // # 口径
-// 缺 DSN 时整包跳过并打可见横幅，跳过不是绿。手机号取 138 合成号段；
+// 缺 DSN 时整包跳过并打可见横幅，跳过不是绿。手机号取登记表合成值；
 // 窗口由 PutWindow 预置，不发平台请求。成功项只入队（202），不驱动执行。
 
 import (
@@ -48,9 +48,9 @@ func TestSignDisabledOwnerGate(t *testing.T) {
 
 	// 属主是普通用户，账号本身 active：被拦的只能是属主状态。
 	owner := e.user("owner-gate-user@example.com", coreauth.RoleUser)
-	gated := e.account(school.ID, owner.ID, "13800009711")
+	gated := e.account(school.ID, owner.ID, "13600138001")
 	e.activateAccount(gated)
-	control := e.account(school.ID, master.ID, "13800009712")
+	control := e.account(school.ID, master.ID, "13600138002")
 	e.activateAccount(control)
 
 	rows := func(accountID string) int64 {
