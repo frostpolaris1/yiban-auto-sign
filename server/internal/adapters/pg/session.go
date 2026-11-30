@@ -139,6 +139,19 @@ func (r *SessionRepo) RevokeAllForUser(ctx context.Context, userID string, now t
 	return tag.RowsAffected(), nil
 }
 
+// RevokeAllSessions 撤销全部有效会话，并报告变更行数。
+// 事故止损用：一次 UPDATE 覆盖所有用户，不做分批。
+// 幂等：第二次调用命中 0 行。
+func (r *SessionRepo) RevokeAllSessions(ctx context.Context, now time.Time) (int64, error) {
+	tag, err := r.db.q(ctx).Exec(ctx, `
+		UPDATE sessions SET revoked_at = $1
+		 WHERE revoked_at IS NULL`, now)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // RevokeOthers 撤销 userID 除 keep 之外的全部有效会话。
 //
 // keep 是当前请求携带的会话摘要，**必须保留**。

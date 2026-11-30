@@ -64,10 +64,13 @@ const (
 	ActionAuthPasswordChange Action = "auth.password_change"
 	// 公开注册：建号、会话与审计同事务。detail 只记协议版本，不含邮箱。
 	ActionAuthRegister Action = "auth.register"
-	ActionUserCreate   Action = "user.create"
-	ActionUserDisable  Action = "user.disable"
-	ActionUserEnable   Action = "user.enable"
-	ActionUserDelete   Action = "user.delete"
+	// 全局会话吊销（事故止损）：一次 CLI 调用恰一行，detail 只含 count
+	// 与可选 reason，**绝无会话令牌、用户标识或邮箱**。
+	ActionSessionRevokeAll Action = "session.revoke_all"
+	ActionUserCreate       Action = "user.create"
+	ActionUserDisable      Action = "user.disable"
+	ActionUserEnable       Action = "user.enable"
+	ActionUserDelete       Action = "user.delete"
 	// UX-1 用户管理动作。role_change 记角色迁移；
 	// password_reset 记重置但**绝无口令值**；restore 记软删恢复。
 	ActionUserRoleChange    Action = "user.role_change"

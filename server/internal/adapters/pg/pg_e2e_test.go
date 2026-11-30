@@ -406,6 +406,34 @@ func TestRevokeAllForUserRevokesOnlyThatUser(t *testing.T) {
 	}
 }
 
+func TestRevokeAllSessionsRevokesEveryUserAndIsIdempotent(t *testing.T) {
+	e := newEnv(t)
+	alice := e.createUser("all-alice@example.com")
+	bob := e.createUser("all-bob@example.com")
+	now := time.Now().UTC()
+
+	e.newSession(alice.ID, "all-alice-1", now)
+	e.newSession(bob.ID, "all-bob-1", now)
+
+	revoked, err := e.ses.RevokeAllSessions(e.ctx, now.Add(time.Minute))
+	mustNotError(t, err, "revoke all sessions")
+	if revoked != 2 {
+		t.Fatalf("revoked %d sessions, want 2", revoked)
+	}
+
+	for _, token := range []string{"all-alice-1", "all-bob-1"} {
+		if _, err := e.ses.Resolve(e.ctx, tokenHash(token), now.Add(2*time.Minute), 30*time.Minute); codeOf(t, err) != errs.CodeNotFound {
+			t.Fatalf("%s still resolves after RevokeAllSessions: %v", token, err)
+		}
+	}
+
+	again, err := e.ses.RevokeAllSessions(e.ctx, now.Add(2*time.Minute))
+	mustNotError(t, err, "repeat revoke all sessions")
+	if again != 0 {
+		t.Fatalf("second revoke changed %d sessions, want 0", again)
+	}
+}
+
 func TestSessionExpiryAndRevocationAreNotResolvable(t *testing.T) {
 	e := newEnv(t)
 	user := e.createUser("session@example.com")
