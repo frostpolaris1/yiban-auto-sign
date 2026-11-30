@@ -113,14 +113,18 @@ func (r *UserRepo) Create(ctx context.Context, in coreuser.New, limit int) (core
 	if _, err := q.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", UserCapacityLock); err != nil {
 		return coreuser.Record{}, mapError(err)
 	}
+	// 协议列（迁移 00035）：注册用例传入版本与同意时刻；
+	// 其余建号路径传零值，落库即 0/0/NULL＝未接受。
 	row := q.QueryRow(ctx, `
 		WITH live AS (SELECT count(*) AS n FROM users WHERE deleted_at IS NULL)
-		INSERT INTO users (id, email, password_hash, role, must_change_password)
-		SELECT $1::uuid, $2, $3, $4::user_role, $5
+		INSERT INTO users (id, email, password_hash, role, must_change_password,
+			terms_version, privacy_version, terms_accepted_at)
+		SELECT $1::uuid, $2, $3, $4::user_role, $5, $6::smallint, $7::smallint, $8::timestamptz
 		  FROM live
-		 WHERE ($6 = 0 OR live.n < $6)
+		 WHERE ($9 = 0 OR live.n < $9)
 		RETURNING `+userColumns,
-		id, email, in.PasswordHash, string(role), in.MustChangePassword, limit)
+		id, email, in.PasswordHash, string(role), in.MustChangePassword,
+		in.TermsVersion, in.PrivacyVersion, in.TermsAcceptedAt, limit)
 	record, err := scanUser(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return coreuser.Record{}, capacityError()

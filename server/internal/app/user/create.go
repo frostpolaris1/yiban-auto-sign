@@ -136,6 +136,9 @@ func (s *Service) Create(ctx context.Context, scope corescope.Scope, in CreateIn
 			Email:        email,
 			PasswordHash: hash,
 			Role:         in.Role,
+			// 协议列留零值：terms_version/privacy_version=0、accepted_at=NULL，
+			// 即「未接受」——master/admin 建号不经注册同意门（迁移 00035）。
+			// Phase 2 登录强制重接受时处理这类行：版本落后一律要求补接受。
 		}, limit)
 		if err != nil {
 			return err

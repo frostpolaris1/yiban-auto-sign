@@ -102,4 +102,10 @@ type New struct {
 	PasswordHash       string
 	Role               coreauth.Role
 	MustChangePassword bool
+	// 协议同意落库（迁移 00035，Phase 1）。公开注册写当前版本常量与
+	// 同意时刻；master/admin 建号不经协议门，留零值 0/0/nil 即「未接受」。
+	// Phase 2 登录强制重接受时按这两列判断版本落后（契约改动单独批次）。
+	TermsVersion    int
+	PrivacyVersion  int
+	TermsAcceptedAt *time.Time
 }
