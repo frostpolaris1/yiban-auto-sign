@@ -129,16 +129,24 @@ func TestSessionsRevokeAllE2E(t *testing.T) {
 
 // 用法与配置错误退出码 2，且发生在连库之前。
 func TestSessionsRevokeAllUsageCodes(t *testing.T) {
+	// 凭据不进 argv 的回归门：--dsn/--pepper 若被加回，--dsn x 会
+	// 带着合法 pepper 走到连库步失败退 1，本用例即红。
+	t.Setenv("YIBAN_DATABASE_URL", "")
+	t.Setenv("YIBAN_HASH_PEPPER", cliTestPepper)
 	for _, args := range [][]string{{"sessions"}, {"sessions", "revoke"}} {
 		if _, code := runCLI(t, args); code != 2 {
 			t.Fatalf("%v code = %d, want 2", args, code)
 		}
 	}
-	if _, code := runCLI(t, []string{"sessions", "revoke-all", "--nope"}); code != 2 {
-		t.Fatalf("unknown flag code = %d, want 2", code)
+	for _, args := range [][]string{
+		{"sessions", "revoke-all", "--nope"},
+		{"sessions", "revoke-all", "--dsn", "x"},
+		{"sessions", "revoke-all", "--pepper", "x"},
+	} {
+		if _, code := runCLI(t, args); code != 2 {
+			t.Fatalf("%v code = %d, want 2", args, code)
+		}
 	}
-	t.Setenv("YIBAN_DATABASE_URL", "")
-	t.Setenv("YIBAN_HASH_PEPPER", cliTestPepper)
 	if _, code := runCLI(t, []string{"sessions", "revoke-all"}); code != 2 {
 		t.Fatalf("missing dsn code = %d, want 2", code)
 	}
