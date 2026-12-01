@@ -74,6 +74,33 @@ func TestListMasksActorFilter(t *testing.T) {
 	}
 }
 
+// actor_user_id 过滤统一小写后下传；形状不符直接 400，不下发查询。
+func TestListActorUserIDFilter(t *testing.T) {
+	const want = "aa11bb22-cc33-4455-6677-889900aabbcc"
+	lister := &fakeLister{}
+	if _, err := newReader(t, lister).List(context.Background(), appaudit.ListFilter{
+		Scope: corescope.Master(), ActorUserID: " " + strings.ToUpper(want) + " ",
+	}); err != nil {
+		t.Fatalf("List(valid uuid): %v", err)
+	}
+	if lister.query.ActorUserID != want || lister.countQ.ActorUserID != want {
+		t.Fatalf("query id = %q / count id = %q, want %q", lister.query.ActorUserID, lister.countQ.ActorUserID, want)
+	}
+	for _, bad := range []string{"nope", want[:len(want)-1], "13800138000"} {
+		lister := &fakeLister{}
+		_, err := newReader(t, lister).List(context.Background(), appaudit.ListFilter{
+			Scope: corescope.Master(), ActorUserID: bad,
+		})
+		var appErr *errs.Error
+		if !errors.As(err, &appErr) || appErr.Code != errs.CodeValidation {
+			t.Fatalf("List(%q) err = %v, want validation", bad, err)
+		}
+		if lister.called != 0 || lister.countCalled != 0 {
+			t.Fatalf("List(%q) must not reach the repo", bad)
+		}
+	}
+}
+
 // detail 出口过掩码：手机号与邮箱不得原样回给客户端。
 func TestListMasksDetail(t *testing.T) {
 	lister := &fakeLister{rows: []coreaudit.LogRow{{
