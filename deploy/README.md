@@ -527,13 +527,15 @@ sudo systemctl restart yiban.service
 
 ### 5.2 边缘诊断（doctor）
 
-`yiban-cli doctor` 的边缘诊断面看 `edge.diagnosis` 行（判据与启动同源 `core/edge`，
-只做只读配置诊断，不做网络探测）：
+`yiban-cli doctor` 的边缘诊断面看 `edge.diagnosis` 行（形态判据与启动同源
+`core/edge`，可信代理表解析与启动同源 `ratelimit.ParseTrustedProxies`——
+启动会拒绝的坏值这里同判 FAIL；只做只读配置诊断，不做网络探测）：
 
 | 组合 | 判定 | 含义 |
 |---|---|---|
 | `proxy-tls`/`tunnel` ＋ `YIBAN_TRUSTED_PROXIES` 为空 | **FAIL** | 转发头一律不采信：客户端 IP 退化为代理对端，限流与审计全记同一来源 |
-| `loopback` ＋ 代理表含非回环条目 | WARN | 回环监听收不到这类对端，反代声明与形态不符（同机反代填 `127.0.0.1` 是裸机正确形态，不 WARN） |
+| 代理表含解析不了的值（如 `127.0.0.1/33`） | **FAIL** | 启动装配同款解析器会拒绝启动：体检与启动同口径，不留「体检绿、启动炸」缝 |
+| `loopback` ＋ 代理表含覆盖非回环地址的条目（`10.0.0.0/8`、`127.0.0.0/7` 均算） | WARN | 回环监听收不到这类对端，反代声明与形态不符（同机反代填 `127.0.0.1` 是裸机正确形态，不 WARN） |
 | `proxy-tls` ＋ 代理表已配 | OK＋提示 | 确认源站只允许可信段直达：防火墙只放行 CF 段，或源站启 mTLS；否则绕过声明直连源站仍是明文 |
 | 形态与监听不一致（含 `auto`×非回环） | FAIL | 即 §5.1 启动拒绝的情形，与 `env.edge_mode` 行同判据 |
 
