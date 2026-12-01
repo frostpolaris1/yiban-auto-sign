@@ -53,7 +53,7 @@ type checkRow struct {
 	title  string
 	fail   bool
 	skip   bool
-	warn   bool   // 不拦退出码：形态可疑但可用。WARN 渲染与 #436 同形，合并时以其为基
+	warn   bool   // 不拦退出码：形态可疑但可用。WARN 渲染与 #436 同形
 	detail string // 事实与数字；SKIP 时是跳过原因
 	fix    string // 修复命令；FAIL 必填，WARN 时是建议
 }
