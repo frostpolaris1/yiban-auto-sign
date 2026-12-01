@@ -402,8 +402,11 @@ func TestDoctorRegistrationGuardCombinations(t *testing.T) {
 			[]string{"人机验证关闭", "YIBAN_TURNSTILE_MODE=on"}},
 		{"off×代理基址公网", base(map[string]string{"YIBAN_PUBLIC_BASE_URL": "https://yiban.example.com"}), true, true, false,
 			[]string{"可公网访问"}},
-		{"off×回环", base(nil), true, false, false,
-			[]string{"回环监听"}},
+		{"off×回环→fail-closed 告警", base(nil), true, true, false,
+			[]string{"回环监听", "Tunnel"}},
+		{"off×回环+显式回环基址→仍告警", base(map[string]string{
+			"YIBAN_PUBLIC_BASE_URL": "http://127.0.0.1:47183",
+		}), true, true, false, []string{"无法排除"}},
 		{"off×私网", base(map[string]string{"YIBAN_HTTP_ADDR": "10.8.0.5:8080"}), true, false, false,
 			[]string{"私网"}},
 		{"on×公网", base(map[string]string{

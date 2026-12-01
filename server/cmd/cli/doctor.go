@@ -781,11 +781,14 @@ const (
 )
 
 // checkRegistrationGuard 是咨询级检查（永不 FAIL，不改注册强制逻辑）：
-// 公开注册开启 + 人机验证 off + 公网可达形态 ⇒ WARN「公开注册却无人机验证」。
-// 回环与私网/链路本地绑定（形态 B：本机、VPN、内网）不告警或仅提示。
-// 底本尚无 core/edge 形态键，公网可达由双信号推断：绑定地址与声明基址。
-// 反向代理/隧道形态监听常在回环后，只有 YIBAN_PUBLIC_BASE_URL 能看出来；
-// 两侧取「或」。形态键进主干后应收编为 coreedge.Judge，不留双判据。
+// 公开注册开启 + 人机验证 off ⇒ WARN「公开注册却无人机验证」。
+// 可公网（绑定或声明基址）直接告警；回环双信号因无法排除 Tunnel/反代
+// 前置，按 fail-closed 也告警——形态区分要等 #433 合并后收编为
+// coreedge.Judge（后置单 D-17），不留双判据。
+// 私网/链路本地绑定（VPN、内网）仅提示，不告警。
+// 底本尚无 core/edge 形态键，公网可达由双信号推断：绑定地址与声明基址；
+// 反向代理/隧道形态监听常在回环后，只有 YIBAN_PUBLIC_BASE_URL 能看出来，
+// 两侧取「或」。
 func checkRegistrationGuard(ctx context.Context, p *probe) checkRow {
 	// 先过 db.dsn 前置：db.* 检查在库不可达时必须点名 db.dsn 再 SKIP。
 	h, skip := openDBOrSkip(ctx, p)
@@ -821,7 +824,12 @@ func checkRegistrationGuard(ctx context.Context, p *probe) checkRow {
 	if bind == reachPrivate || base == reachPrivate {
 		return checkRow{detail: "回环外仅私网/链路本地（VPN 或内网形态），公网不可达：仅提示，可酌情开人机验证"}
 	}
-	return checkRow{detail: "回环监听（形态 B）：公开注册不暴露公网"}
+	// 纯回环且未声明对外基址：本机形态与「Tunnel/反代前置」在配置面上
+	// 不可区分（隧道连接器同样绑回环）。不确定即告警（fail-closed）。
+	return checkRow{warn: true,
+		detail: "回环监听且未声明对外基址：无法排除 Tunnel/反代前置，不能确认公网不可达（fail-closed 告警）",
+		fix: "有公网前置：配 YIBAN_PUBLIC_BASE_URL 指向对外源并建议开 YIBAN_TURNSTILE_MODE=on；" +
+			"纯本机使用：忽略本告警（不影响退出码），或在管理端关闭公开注册"}
 }
 
 // reachClass 是主机在「是否可被公网访问」维度上的分类。
