@@ -535,9 +535,9 @@ sudo systemctl restart yiban.service
 容器形态例外在监听不在形态：容器内监听 `0.0.0.0:8080`，形态缺省声明
 `proxy-tls`（前置＝宿主反代终结 TLS），宿主只发布 `127.0.0.1:8080`，
 `YIBAN_TRUSTED_PROXIES` 用模板缺省 `172.16.0.0/12,127.0.0.1`（§3）。宿主侧改按
-方案一回源时该键换成 `tunnel`，按方案三换成 `vpn`——**容器监听保持 `0.0.0.0`
-不动，改回回环端口发布会直接失效**。下文监听与取值写法是裸机形态；
-容器部署时三个方案都配在宿主侧。
+方案一回源时把 `YIBAN_EDGE_MODE` 换成 `tunnel`，按方案三换成 `vpn`——
+**容器监听保持 `0.0.0.0` 不动，改回回环端口发布会直接失效**。下文监听与
+取值写法是裸机形态；容器部署时三个方案都配在宿主侧。
 
 #### 方案一：Cloudflare Tunnel（首选，零入站端口）
 
@@ -643,8 +643,10 @@ Caddyfile 等价（`handle` 顺序：先拒直连，再回源）：
 	}
 	handle {
 		reverse_proxy 127.0.0.1:47183 {
-			# 与 nginx 同前提：直连对端是 CF 边缘，缺省 XFF 会追加边缘 IP，这里显式
-			# 取 CF-Connecting-IP（亦可改 trusted_proxies 配 CF 段）。Host 缺省透传。
+			# 与 nginx 同前提：直连对端是 CF 边缘，缺省会把它追加进 XFF。必须用
+			# header_up 覆盖为 CF-Connecting-IP（防火墙/mTLS 保证对端是 CF）；
+			# 仅配 trusted_proxies 不够——信任后 Caddy 仍追加边缘 IP 一跳，应用
+			# 右起取首个不可信跳仍是边缘 IP。Host 缺省透传。
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
 		}
 	}
