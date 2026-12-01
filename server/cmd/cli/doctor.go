@@ -25,6 +25,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -37,6 +38,7 @@ import (
 	coreedge "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/edge"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/fsperm"
 	corestatus "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/status"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/ratelimit"
 )
 
 // diskFloorBytes 是磁盘水位的下限：photo 目录所在卷剩余低于它即 FAIL。
@@ -51,7 +53,7 @@ type checkRow struct {
 	title  string
 	fail   bool
 	skip   bool
-	warn   bool   // 不拦退出码：形态可疑但可用
+	warn   bool   // 不拦退出码：形态可疑但可用。WARN 渲染与 #436 同形，合并时以其为基
 	detail string // 事实与数字；SKIP 时是跳过原因
 	fix    string // 修复命令；FAIL 必填，WARN 时是建议
 }
@@ -470,12 +472,15 @@ func checkEdgeMode(_ context.Context, p *probe) checkRow {
 }
 
 // checkEdgeDiagnosis 交叉诊断边缘形态与可信代理表。
-// 形态↔监听一致性复用 core/edge 的 Judge（与 env.edge_mode、selfcheck 同源），
+// 形态↔监听一致性复用 core/edge 的 Judge（与 env.edge_mode、selfcheck 同源）；
+// 代理表复用启动装配同款解析器 ratelimit.ParseTrustedProxies：
+// 启动会拒绝的坏值，这里同判 FAIL，不给「体检绿、启动炸」留缝。
 // 本函数再判一层「形态声明与代理表是否配套」：
 //   - 声明 proxy-tls/tunnel 却没配 YIBAN_TRUSTED_PROXIES：转发头一律不采信，
 //     客户端 IP 退化为代理对端地址，限流与审计全记同一来源 → FAIL。
-//   - 声明 loopback 却在代理表里配了非回环网段：回环监听收不到这类对端，
-//     反代声明与形态不符 → WARN。同机反代填 127.0.0.1 是裸机正确形态，不 WARN。
+//   - 声明 loopback 却在代理表里配了覆盖非回环地址的条目：回环监听收不到
+//     这类对端，反代声明与形态不符 → WARN。同机反代填 127.0.0.1 是裸机
+//     正确形态，不 WARN。
 //   - proxy-tls 且代理表已配：提示确认源站只允许可信段直达（防火墙或 mTLS），
 //     否则绕过声明直连源站仍是明文。
 func checkEdgeDiagnosis(_ context.Context, p *probe) checkRow {
@@ -492,6 +497,12 @@ func checkEdgeDiagnosis(_ context.Context, p *probe) checkRow {
 		detail, hint := coreedge.Explain(verdict, addr, env)
 		return checkRow{fail: true, detail: "形态与监听不一致：" + detail, fix: hint}
 	}
+	prefixes, perr := ratelimit.ParseTrustedProxies(proxies)
+	if perr != nil {
+		return checkRow{fail: true,
+			detail: "YIBAN_TRUSTED_PROXIES 解析失败（启动装配同款解析器会拒绝启动）：" + perr.Error(),
+			fix:    `逗号分隔裸 IP 或 CIDR，如 YIBAN_TRUSTED_PROXIES=127.0.0.1,::1；CF 段清单见 https://www.cloudflare.com/ips/`}
+	}
 	switch verdict.Mode {
 	case coreedge.ModeProxyTLS, coreedge.ModeTunnel:
 		if proxies == "" {
@@ -506,7 +517,7 @@ func checkEdgeDiagnosis(_ context.Context, p *probe) checkRow {
 		}
 		return checkRow{detail: "形态 tunnel，可信代理 " + proxies}
 	case coreedge.ModeLoopback:
-		if offenders := nonLoopbackProxies(proxies); len(offenders) > 0 {
+		if offenders := nonLoopbackPrefixes(prefixes); len(offenders) > 0 {
 			return checkRow{warn: true,
 				detail: "形态 loopback 只绑回环监听，YIBAN_TRUSTED_PROXIES 却含非回环条目：" + strings.Join(offenders, " "),
 				fix:    `前置若是同机反代，代理表只保留 127.0.0.1/::1；确有跨机反代时改 YIBAN_EDGE_MODE=proxy-tls|tunnel 并相应放开 YIBAN_HTTP_ADDR`}
@@ -519,25 +530,47 @@ func checkEdgeDiagnosis(_ context.Context, p *probe) checkRow {
 	return checkRow{detail: "形态 " + verdict.Mode + "，可信代理 " + shipped + "，与监听 " + addr + " 一致"}
 }
 
-// nonLoopbackProxies 返回代理表中非回环的条目。
-// 裸 IP 与 CIDR 都按 core/edge 的回环口径判（单一事实源）；
-// 解析不了的值按非回环列出：宁可多提示，不漏报声明不符。
-func nonLoopbackProxies(raw string) []string {
+// nonLoopbackPrefixes 返回解析后条目中覆盖非回环地址者。
+// 127.0.0.0/7 归一为 126.0.0.0/7、罩住 126.x，即计为非回环——只按
+// 基址判回环会漏报这种跨界网段。列名用归一化后的网段，与启动侧同形。
+func nonLoopbackPrefixes(prefixes []netip.Prefix) []string {
 	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
+	for _, p := range prefixes {
+		if prefixWithinLoopback(p) {
 			continue
 		}
-		host, _, found := strings.Cut(part, "/")
-		if !found {
-			host = part
-		}
-		if !coreedge.IsLoopbackHost(host) {
-			out = append(out, part)
-		}
+		out = append(out, p.String())
 	}
 	return out
+}
+
+// 回环地址空间：v4 是 127.0.0.0/8 整段，v6 只有 ::1 单点。
+var (
+	loopbackV4 = netip.MustParsePrefix("127.0.0.0/8")
+	loopbackV6 = netip.MustParsePrefix("::1/128")
+)
+
+// prefixWithinLoopback 判定前缀是否只覆盖回环地址。
+// CIDR 块天然对齐，「p 完全落在 q 内」⟺ q 含 p 的基址且 p 不比你宽；
+// 因此 127.0.0.0/7（基址 126.0.0.0）不在 127/8 内，判非回环。
+// v4-mapped（::ffff:127.0.0.1）先还原成 v4 前缀再判，与 core/edge 回环口径一致。
+func prefixWithinLoopback(p netip.Prefix) bool {
+	if !p.IsValid() {
+		return false
+	}
+	if a := p.Addr(); a.Is4In6() {
+		if p.Bits() < 96 {
+			return false // v4-mapped 形态但短于 /96，必覆盖非回环空间
+		}
+		p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+	} else {
+		p = p.Masked()
+	}
+	return prefixWithin(p, loopbackV4) || prefixWithin(p, loopbackV6)
+}
+
+func prefixWithin(p, q netip.Prefix) bool {
+	return p.Bits() >= q.Bits() && q.Contains(p.Addr())
 }
 
 // openDBOrSkip 打开数据库探针；失败返回 SKIP 行并点名前置 db.dsn。

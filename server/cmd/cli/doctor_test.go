@@ -337,7 +337,8 @@ func TestDoctorEdgeModeBranches(t *testing.T) {
 }
 
 // TestDoctorEdgeDiagnosisCombos 钉住边缘诊断的四组合判定：
-// proxy-tls/tunnel×空/非空代理表、loopback×非空、auto×非回环。
+// proxy-tls/tunnel×空/非空代理表、loopback×非空、auto×非回环；
+// 另钉代理表坏值 FAIL（解析与启动同款）与跨界回环网段 WARN。
 // loopback×回环代理条目是裸机出厂形态（install.sh 写 loopback+127.0.0.1），
 // 必须 OK：诊断不得把正确配置报成可疑。
 func TestDoctorEdgeDiagnosisCombos(t *testing.T) {
@@ -358,6 +359,13 @@ func TestDoctorEdgeDiagnosisCombos(t *testing.T) {
 		{"loopback-mode-foreign-proxies", "127.0.0.1:47183", "loopback", "10.0.0.0/8", false, true, "非回环条目", "127.0.0.1/::1"},
 		{"loopback-mode-localhost-proxies", "127.0.0.1:47183", "loopback", "127.0.0.1", false, false, "一致", ""},
 		{"auto-public-undeclared", "0.0.0.0:8080", "", "", true, false, "未声明", "YIBAN_EDGE_MODE"},
+		// F1：代理表解析复用启动同款解析器，坏值与启动同判 FAIL。
+		{"proxy-tls-bad-cidr", "0.0.0.0:8080", "proxy-tls", "127.0.0.1/33", true, false, "解析失败", "127.0.0.1,::1"},
+		{"tunnel-bad-ip", "0.0.0.0:8080", "tunnel", "not-an-ip", true, false, "解析失败", "127.0.0.1,::1"},
+		// F1：回环判定按前缀覆盖范围，127.0.0.0/7（=126.0.0.0/7）罩住非回环 → WARN。
+		{"loopback-crossing-prefix", "127.0.0.1:47183", "loopback", "127.0.0.0/7", false, true, "非回环条目", "127.0.0.1/::1"},
+		// F1：裸机出厂表 loopback+127.0.0.1,::1 必须 OK，不得误报。
+		{"loopback-shipped-full-proxies", "127.0.0.1:47183", "loopback", "127.0.0.1,::1", false, false, "一致", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
