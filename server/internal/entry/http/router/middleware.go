@@ -242,6 +242,13 @@ var rateLimitedPaths = map[string]struct{}{
 	"/api/accounts/batch/sign":      {},
 }
 
+// createLimitedPaths 是建号面端点，走独立的每 IP 桶。
+// 与通用桶分开：批量建号打不满登录/签到额度，反之亦然；
+// 阈值（缺省 10/分钟）比通用 60/分钟紧，专防注册脚本刷号。
+var createLimitedPaths = map[string]struct{}{
+	"/api/accounts": {},
+}
+
 // trustedProxyPrefixes 返回判定客户端 IP 与转发头用的可信代理表。
 // Options.TrustedProxies 优先；限流开关关闭时仍能判登录来源。
 func (s *server) trustedProxyPrefixes() []ratelimit.Prefix {
@@ -268,15 +275,28 @@ func (s *server) clientMeta() gin.HandlerFunc {
 	}
 }
 
+// ipGateFor 返回该路径应使用的每 IP 判定，nil 表示不限流。
+// 建号面命中独立桶，其余受限路径命中通用桶。
+func (s *server) ipGateFor(path string) func(string, []string) (bool, time.Duration) {
+	if _, ok := createLimitedPaths[path]; ok {
+		return s.rateLimit.AllowCreateIP
+	}
+	if _, ok := rateLimitedPaths[path]; ok {
+		return s.rateLimit.AllowIP
+	}
+	return nil
+}
+
 // rateLimitInbound 在解析会话之前按客户端 IP 限流。
 // 未认证洪水不得先付一次会话查询或一次请求体绑定。
 func (s *server) rateLimitInbound() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if _, limited := rateLimitedPaths[c.FullPath()]; !limited {
+		allow := s.ipGateFor(c.FullPath())
+		if allow == nil {
 			c.Next()
 			return
 		}
-		if ok, wait := s.rateLimit.AllowIP(c.Request.RemoteAddr,
+		if ok, wait := allow(c.Request.RemoteAddr,
 			c.Request.Header.Values("X-Forwarded-For")); !ok {
 			tooManyRequests(c, wait)
 			c.Abort()

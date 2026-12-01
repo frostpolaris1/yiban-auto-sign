@@ -21,23 +21,32 @@ func TestRateLimitedRoutesDeclare429(t *testing.T) {
 	if len(strings.TrimSpace(doc)) == 0 {
 		t.Fatal("contract is empty; the gate DID NOT RUN")
 	}
-	if len(rateLimitedPaths) < 6 {
-		t.Fatalf("限流端点 = %d, want at least 6", len(rateLimitedPaths))
+	if len(rateLimitedPaths) < 6 || len(createLimitedPaths) < 1 {
+		t.Fatalf("限流端点 = %d/%d, want at least 6/1", len(rateLimitedPaths), len(createLimitedPaths))
 	}
 	for route := range rateLimitedPaths {
-		path := strings.ReplaceAll(route, ":id", "{id}")
-		block, ok := pathBlock(doc, path)
-		if !ok {
-			t.Errorf("契约缺路径 %s（实现已限流）", path)
-			continue
-		}
-		if !strings.Contains(block, "'429':") {
-			t.Errorf("%s 已限流但未声明 429", route)
-			continue
-		}
-		if !strings.Contains(block, "TooManyRequestsError") {
-			t.Errorf("%s 的 429 未指向 TooManyRequestsError", route)
-		}
+		requireContractRateLimit(t, doc, route)
+	}
+	for route := range createLimitedPaths {
+		requireContractRateLimit(t, doc, route)
+	}
+}
+
+// requireContractRateLimit 断言一个受限路由在契约里声明了具名 429。
+func requireContractRateLimit(t *testing.T, doc, route string) {
+	t.Helper()
+	path := strings.ReplaceAll(route, ":id", "{id}")
+	block, ok := pathBlock(doc, path)
+	if !ok {
+		t.Errorf("契约缺路径 %s（实现已限流）", path)
+		return
+	}
+	if !strings.Contains(block, "'429':") {
+		t.Errorf("%s 已限流但未声明 429", route)
+		return
+	}
+	if !strings.Contains(block, "TooManyRequestsError") {
+		t.Errorf("%s 的 429 未指向 TooManyRequestsError", route)
 	}
 }
 

@@ -389,6 +389,8 @@ func TestS05RegisterRateLimitedAndCrossSite(t *testing.T) {
 		cfg.RateIPBurst = 1
 		cfg.RateAccountPerMin = 1
 		cfg.RateAccountBurst = 1
+		cfg.RateCreatePerMin = 60
+		cfg.RateCreateBurst = 60
 	}, nil)
 	if _, err := e.db.Exec(e.ctx, "UPDATE settings SET value = 'true' WHERE key = 'registration.enabled'"); err != nil {
 		t.Fatalf("open registration: %v", err)
