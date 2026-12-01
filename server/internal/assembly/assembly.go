@@ -79,6 +79,7 @@ import (
 	corerate "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/rate"
 	coreschedule "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/schedule"
 	corescope "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/scope"
+	coreuser "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/user"
 	corewebhook "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/webhook"
 	corewindow "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/window"
 	accounthttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/account"
@@ -631,6 +632,11 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			HumanSiteKey:  humanSiteKey,
 			HumanEnforce:  cfg.TurnstileMode == config.TurnstileModeOn,
 			Logger:        logger,
+			// 注册邮箱域名策略与域限流：策略恒注入（内置一次性域表始终生效，
+			// 除非 ALLOWLIST 非空转白名单制）；上限<=0 时限流自动关闭。
+			EmailDomainPolicy:         coreuser.NewEmailDomainPolicy(cfg.EmailDomainAllowlist, cfg.EmailDomainBlocklistExtra),
+			EmailDomainRegisterLimit:  cfg.EmailDomainRegisterLimit,
+			EmailDomainRegisterWindow: time.Duration(cfg.EmailDomainRegisterWindowSec) * time.Second,
 		})
 		if err != nil {
 			closeFn()
