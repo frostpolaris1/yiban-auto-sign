@@ -51,8 +51,9 @@ type checkRow struct {
 	title  string
 	fail   bool
 	skip   bool
+	warn   bool   // 不拦退出码：形态可疑但可用
 	detail string // 事实与数字；SKIP 时是跳过原因
-	fix    string // 修复命令；FAIL 时必填
+	fix    string // 修复命令；FAIL 必填，WARN 时是建议
 }
 
 // report 是一次体检的汇总。
@@ -70,13 +71,29 @@ func (r report) text() string {
 			fmt.Fprintf(&b, "[FAIL] %-18s %s：%s\n       修复: %s\n", row.name, row.title, row.detail, row.fix)
 		case row.skip:
 			fmt.Fprintf(&b, "[SKIP] %-18s %s：%s\n", row.name, row.title, row.detail)
+		case row.warn:
+			fmt.Fprintf(&b, "[WARN] %-18s %s：%s\n", row.name, row.title, row.detail)
+			if strings.TrimSpace(row.fix) != "" {
+				fmt.Fprintf(&b, "       建议: %s\n", row.fix)
+			}
 		default:
 			fmt.Fprintf(&b, "[ OK ] %-18s %s：%s\n", row.name, row.title, row.detail)
 		}
 	}
-	fmt.Fprintf(&b, "汇总：%d 过 / %d 败 / %d 跳\n",
-		len(r.rows)-r.failed-countSkips(r.rows), r.failed, countSkips(r.rows))
+	fmt.Fprintf(&b, "汇总：%d 过 / %d 败 / %d 跳 / %d 警\n",
+		len(r.rows)-r.failed-countSkips(r.rows)-countWarns(r.rows),
+		r.failed, countSkips(r.rows), countWarns(r.rows))
 	return b.String()
+}
+
+func countWarns(rows []checkRow) int {
+	n := 0
+	for _, r := range rows {
+		if r.warn {
+			n++
+		}
+	}
+	return n
 }
 
 func countSkips(rows []checkRow) int {
@@ -264,6 +281,7 @@ var checks = []check{
 	{"env.tz_name", "YIBAN_TZ 是合法时区名", checkTZName},
 	{"env.unknown_keys", "YIBAN_* 键全部登记在名册", checkUnknownKeys},
 	{"env.edge_mode", "边缘明文暴露判别", checkEdgeMode},
+	{"edge.diagnosis", "边缘形态与可信代理一致性", checkEdgeDiagnosis},
 	{"db.dsn", "数据库可连接", checkDSN},
 	{"db.schema_version", "schema 版本与二进制一致", checkSchemaVersion},
 	{"db.tables", "schema 表齐全", checkTables},
@@ -449,6 +467,77 @@ func checkEdgeMode(_ context.Context, p *probe) checkRow {
 		return checkRow{detail: detail}
 	}
 	return checkRow{fail: true, detail: detail, fix: hint}
+}
+
+// checkEdgeDiagnosis 交叉诊断边缘形态与可信代理表。
+// 形态↔监听一致性复用 core/edge 的 Judge（与 env.edge_mode、selfcheck 同源），
+// 本函数再判一层「形态声明与代理表是否配套」：
+//   - 声明 proxy-tls/tunnel 却没配 YIBAN_TRUSTED_PROXIES：转发头一律不采信，
+//     客户端 IP 退化为代理对端地址，限流与审计全记同一来源 → FAIL。
+//   - 声明 loopback 却在代理表里配了非回环网段：回环监听收不到这类对端，
+//     反代声明与形态不符 → WARN。同机反代填 127.0.0.1 是裸机正确形态，不 WARN。
+//   - proxy-tls 且代理表已配：提示确认源站只允许可信段直达（防火墙或 mTLS），
+//     否则绕过声明直连源站仍是明文。
+func checkEdgeDiagnosis(_ context.Context, p *probe) checkRow {
+	addr, ok := lookupStr(p.src, "YIBAN_HTTP_ADDR")
+	if !ok || addr == "" {
+		addr = config.DefaultHTTPAddr
+	}
+	mode, _ := lookupStr(p.src, "YIBAN_EDGE_MODE")
+	env, _ := lookupStr(p.src, "YIBAN_ENV")
+	proxies, _ := lookupStr(p.src, "YIBAN_TRUSTED_PROXIES")
+
+	verdict := coreedge.Judge(addr, mode, env)
+	if !verdict.Allowed {
+		detail, hint := coreedge.Explain(verdict, addr, env)
+		return checkRow{fail: true, detail: "形态与监听不一致：" + detail, fix: hint}
+	}
+	switch verdict.Mode {
+	case coreedge.ModeProxyTLS, coreedge.ModeTunnel:
+		if proxies == "" {
+			return checkRow{fail: true,
+				detail: "形态 " + verdict.Mode + " 声明前置代理，但 YIBAN_TRUSTED_PROXIES 为空：转发头一律不采信，客户端 IP 退化为代理对端地址，限流与审计全记同一来源",
+				fix: `同机 Caddy/Nginx/cloudflared 写 YIBAN_TRUSTED_PROXIES=127.0.0.1,::1；` +
+					`前置在他机时填真实到源的网段（Cloudflare 段见 https://www.cloudflare.com/ips/，如 173.245.48.0/20,103.21.244.0/22）`}
+		}
+		if verdict.Mode == coreedge.ModeProxyTLS {
+			return checkRow{detail: "形态 proxy-tls，可信代理 " + proxies +
+				"；再确认源站只允许该段直达（防火墙只放行 CF/代理段，或源站启 mTLS），否则绕过声明直连源站仍是明文"}
+		}
+		return checkRow{detail: "形态 tunnel，可信代理 " + proxies}
+	case coreedge.ModeLoopback:
+		if offenders := nonLoopbackProxies(proxies); len(offenders) > 0 {
+			return checkRow{warn: true,
+				detail: "形态 loopback 只绑回环监听，YIBAN_TRUSTED_PROXIES 却含非回环条目：" + strings.Join(offenders, " "),
+				fix:    `前置若是同机反代，代理表只保留 127.0.0.1/::1；确有跨机反代时改 YIBAN_EDGE_MODE=proxy-tls|tunnel 并相应放开 YIBAN_HTTP_ADDR`}
+		}
+	}
+	shipped := "未配置"
+	if proxies != "" {
+		shipped = proxies
+	}
+	return checkRow{detail: "形态 " + verdict.Mode + "，可信代理 " + shipped + "，与监听 " + addr + " 一致"}
+}
+
+// nonLoopbackProxies 返回代理表中非回环的条目。
+// 裸 IP 与 CIDR 都按 core/edge 的回环口径判（单一事实源）；
+// 解析不了的值按非回环列出：宁可多提示，不漏报声明不符。
+func nonLoopbackProxies(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		host, _, found := strings.Cut(part, "/")
+		if !found {
+			host = part
+		}
+		if !coreedge.IsLoopbackHost(host) {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // openDBOrSkip 打开数据库探针；失败返回 SKIP 行并点名前置 db.dsn。
@@ -993,6 +1082,12 @@ func doctorUsage(fs *flag.FlagSet, w io.Writer) {
   环境面: `, len(checks))
 	for _, c := range checks {
 		if strings.HasPrefix(c.name, "env.") {
+			_, _ = fmt.Fprintf(w, "%s ", c.name)
+		}
+	}
+	_, _ = fmt.Fprintf(w, "\n  边缘诊断面: ")
+	for _, c := range checks {
+		if strings.HasPrefix(c.name, "edge.") {
 			_, _ = fmt.Fprintf(w, "%s ", c.name)
 		}
 	}

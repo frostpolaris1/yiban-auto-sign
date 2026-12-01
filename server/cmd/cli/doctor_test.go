@@ -226,6 +226,10 @@ func faultCases(t *testing.T) []faultCase {
 		{"env.edge_mode", func(p *probe, _ *fakeDB) {
 			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64, "YIBAN_HTTP_ADDR": "0.0.0.0:8080"}
 		}, ""},
+		{"edge.diagnosis", func(p *probe, _ *fakeDB) {
+			// tunnel 声明前置代理却不信任任何转发头：限流与审计退化到代理对端。
+			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64, "YIBAN_HTTP_ADDR": "0.0.0.0:8080", "YIBAN_EDGE_MODE": "tunnel"}
+		}, ""},
 		{"db.dsn", func(p *probe, _ *fakeDB) {
 			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64}
 			p.openDB = func(context.Context, string, []byte) (dbHandle, error) {
@@ -329,6 +333,87 @@ func TestDoctorEdgeModeBranches(t *testing.T) {
 				t.Fatal("FAIL must carry a fix command")
 			}
 		})
+	}
+}
+
+// TestDoctorEdgeDiagnosisCombos 钉住边缘诊断的四组合判定：
+// proxy-tls/tunnel×空/非空代理表、loopback×非空、auto×非回环。
+// loopback×回环代理条目是裸机出厂形态（install.sh 写 loopback+127.0.0.1），
+// 必须 OK：诊断不得把正确配置报成可疑。
+func TestDoctorEdgeDiagnosisCombos(t *testing.T) {
+	cases := []struct {
+		name       string
+		addr       string
+		mode       string
+		proxies    string
+		wantFail   bool
+		wantWarn   bool
+		wantDetail string
+		wantFix    string
+	}{
+		{"tunnel-empty-proxies", "0.0.0.0:8080", "tunnel", "", true, false, "退化为代理对端", "YIBAN_TRUSTED_PROXIES"},
+		{"proxy-tls-empty-proxies", "0.0.0.0:8080", "proxy-tls", "", true, false, "退化为代理对端", "Caddy"},
+		{"proxy-tls-with-proxies", "0.0.0.0:8080", "proxy-tls", "173.245.48.0/20", false, false, "mTLS", ""},
+		{"tunnel-with-proxies", "0.0.0.0:8080", "tunnel", "127.0.0.1", false, false, "形态 tunnel，可信代理", ""},
+		{"loopback-mode-foreign-proxies", "127.0.0.1:47183", "loopback", "10.0.0.0/8", false, true, "非回环条目", "127.0.0.1/::1"},
+		{"loopback-mode-localhost-proxies", "127.0.0.1:47183", "loopback", "127.0.0.1", false, false, "一致", ""},
+		{"auto-public-undeclared", "0.0.0.0:8080", "", "", true, false, "未声明", "YIBAN_EDGE_MODE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &probe{src: fakeSource{
+				"YIBAN_ENV":             "production",
+				"YIBAN_HTTP_ADDR":       tc.addr,
+				"YIBAN_EDGE_MODE":       tc.mode,
+				"YIBAN_TRUSTED_PROXIES": tc.proxies,
+			}}
+			row := checkEdgeDiagnosis(context.Background(), p)
+			if row.fail != tc.wantFail || row.warn != tc.wantWarn {
+				t.Fatalf("fail=%v warn=%v, want fail=%v warn=%v; detail=%q",
+					row.fail, row.warn, tc.wantFail, tc.wantWarn, row.detail)
+			}
+			if !strings.Contains(row.detail, tc.wantDetail) {
+				t.Fatalf("detail %q 缺 %q", row.detail, tc.wantDetail)
+			}
+			if tc.wantFix != "" && !strings.Contains(row.fix, tc.wantFix) {
+				t.Fatalf("修复文案 %q 缺 %q", row.fix, tc.wantFix)
+			}
+			if (tc.wantFail || tc.wantWarn) && strings.TrimSpace(row.fix) == "" {
+				t.Fatal("FAIL/WARN 必须带修复文案")
+			}
+		})
+	}
+}
+
+// TestDoctorWarnDoesNotFailExit 钉住 WARN 的退出码口径：
+// 可疑不拦门（有 FAIL 才退 1），但必须在报告里可见并带建议。
+func TestDoctorWarnDoesNotFailExit(t *testing.T) {
+	p, _ := healthyProbe(t)
+	p.src = fakeSource{
+		"YIBAN_ENV":             "production",
+		"YIBAN_HASH_PEPPER":     testPepper,
+		"YIBAN_CREDENTIAL_KEY":  testKeyB64,
+		"YIBAN_DATABASE_URL":    "postgres://u:p@127.0.0.1:5432/db",
+		"YIBAN_TZ":              "UTC",
+		"YIBAN_HTTP_ADDR":       "127.0.0.1:0",
+		"YIBAN_PHOTO_DIR":       photoDirOf(p),
+		"YIBAN_EDGE_MODE":       "loopback",
+		"YIBAN_TRUSTED_PROXIES": "10.0.0.0/8",
+	}
+	rep := runChecks(context.Background(), p)
+	row := rowOf(t, rep, "edge.diagnosis")
+	if !row.warn || row.fail {
+		t.Fatalf("want WARN not FAIL, got fail=%v warn=%v detail=%q", row.fail, row.warn, row.detail)
+	}
+	if rep.failed != 0 {
+		t.Fatalf("WARN 不得计入失败: failed=%d\n%s", rep.failed, rep.text())
+	}
+	out := rep.text()
+	if !strings.Contains(out, "[WARN] edge.diagnosis") || !strings.Contains(out, "建议:") {
+		t.Fatalf("WARN 行必须渲染 [WARN] 与建议:%s", out)
+	}
+	if !strings.Contains(out, "/ 1 警") {
+		t.Fatalf("汇总必须单列警数:%s", out)
 	}
 }
 
