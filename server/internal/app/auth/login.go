@@ -88,6 +88,13 @@ type Deps struct {
 	// HumanEnforce 为 true 时拒绝未通过校验的注册（on 档）；
 	// false 为 log 档，只记日志不改变注册结果。Human 为 nil 时不得为 true。
 	HumanEnforce bool
+	// EmailDomainPolicy 是注册邮箱域名黑白名单。可选：nil 表示不做域名检查。
+	EmailDomainPolicy *coreuser.EmailDomainPolicy
+	// EmailDomainRegisterLimit 是同一邮箱域名窗口内注册成功的上限。
+	// 可选：<=0 表示关闭域限流（零值即关闭，测试与旧装配不受影响）。
+	EmailDomainRegisterLimit int
+	// EmailDomainRegisterWindow 是域限流滑动窗口。可选：<=0 且上限>0 时用缺省值。
+	EmailDomainRegisterWindow time.Duration
 	// Logger 可选。缺省用 slog.Default。
 	Logger *slog.Logger
 }
@@ -124,6 +131,10 @@ type Service struct {
 	humanSiteKey string
 	// humanEnforce 区分 on（true）与 log（false）。
 	humanEnforce bool
+	// emailPolicy 是注册域名黑白名单；nil 全放行。
+	emailPolicy *coreuser.EmailDomainPolicy
+	// domainReg 按邮箱域限制窗口内成功注册数；nil 表示关闭（见 register_domain.go）。
+	domainReg *emailDomainRegisterThrottle
 }
 
 // NewService 构造用例服务。任一必需依赖缺失即失败关闭。
@@ -182,6 +193,9 @@ func NewService(d Deps) (*Service, error) {
 		human:         d.Human,
 		humanSiteKey:  strings.TrimSpace(d.HumanSiteKey),
 		humanEnforce:  d.HumanEnforce,
+		emailPolicy:   d.EmailDomainPolicy,
+		// 上限<=0 时构造返回 nil，注册路径自动跳过域限流。
+		domainReg: newEmailDomainRegisterThrottle(d.Clock, d.EmailDomainRegisterLimit, d.EmailDomainRegisterWindow),
 	}, nil
 }
 
