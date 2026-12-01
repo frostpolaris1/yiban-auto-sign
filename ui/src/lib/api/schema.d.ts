@@ -1862,14 +1862,18 @@ export interface paths {
          *     the opaque cursor; limit is 1..200 with a default of 50. action
          *     filters by the exact action word, actor filters by the masked actor
          *     label (the value is masked with the same rule the writer used, so a
-         *     full email matches its stored masked form), target filters by the
+         *     full email matches its stored masked form), actor_user_id filters by
+         *     the exact actor account id (a UUID; rows written anonymously carry no
+         *     actor id and never match), target filters by the
          *     exact target id (account or user id), from and to bound the row time
          *     inclusively; both take an RFC3339 timestamp. Each row carries the row
          *     id, the time, the action, the masked actor label, the target id and
          *     the detail JSON text, which is passed through the mask rules on the
          *     way out. total is the number of rows matching the same filters
          *     ignoring the cursor; has_more is true when next_cursor is non-empty.
-         *     The chain is not verified here and there is no export.
+         *     The chain is not verified here; GET /api/admin/audit-status is the
+         *     verification endpoint and GET /api/admin/audit/export is the
+         *     master-only bulk export.
          *     Visibility is scoped to the caller. master reads every row across all
          *     schools, including rows whose school_id is NULL. admin reads only rows
          *     for schools bound to it (admin_schools); rows with school_id NULL are
@@ -1877,6 +1881,42 @@ export interface paths {
          *     page rather than the global view. user answers 403.
          */
         get: operations["AuditLogList"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download audit rows as NDJSON.
+         * @description Master only. admin and user answer 403 before any read. The filters
+         *     are the same words as GET /api/audit-logs (action, actor,
+         *     actor_user_id, target, from, to) applied with the same rules; there
+         *     is no cursor because the whole result arrives in one response.
+         *     The body is application/x-ndjson: one JSON object per matched row,
+         *     newest first, with the fields id, at (RFC3339 UTC), action, actor
+         *     (masked label), target and detail (the masked detail JSON text,
+         *     embedded as a string). Rows carry exactly what the list endpoint
+         *     returns; the chain hashes are not exported.
+         *     The export is capped at 10000 rows in list order; when the cap cuts
+         *     rows the response carries X-Export-Truncated: true, so a truncated
+         *     export is never mistaken for the whole set.
+         *     Every successful export appends one audit.export row: its detail
+         *     records only the effective filters and the exported row count
+         *     (filter words that cannot be stored safely degrade to the word
+         *     unmatched), never the exported content. The export fails if that
+         *     audit row cannot be appended: an unrecorded export is not a success.
+         */
+        get: operations["AuditExport"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7144,6 +7184,12 @@ export interface operations {
                  */
                 actor?: string;
                 /**
+                 * @description Exact actor account id filter (UUID). Unlike actor, this is not
+                 *     masked: it matches rows whose writer is exactly this account.
+                 *     A malformed value answers 400.
+                 */
+                actor_user_id?: string;
+                /**
                  * @description Exact target id filter. The value is whatever the action records:
                  *     an account id, a user id, a settings/school word or a photo id.
                  *     Useful for aggregating every row that touched one object.
@@ -7167,6 +7213,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuditLogPage"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["UnauthorizedError"];
+            403: components["responses"]["ForbiddenError"];
+            default: components["responses"]["DefaultError"];
+        };
+    };
+    AuditExport: {
+        parameters: {
+            query?: {
+                /** @description Exact action word, e.g. auth.login. */
+                action?: string;
+                /**
+                 * @description Actor filter. Masked with the writer's rule before matching, so
+                 *     a full address matches its stored masked label.
+                 */
+                actor?: string;
+                /** @description Exact actor account id filter (UUID). A malformed value answers 400. */
+                actor_user_id?: string;
+                /** @description Exact target id filter. */
+                target?: string;
+                /** @description Inclusive lower bound on the row time (RFC3339). */
+                from?: string;
+                /** @description Inclusive upper bound on the row time (RFC3339). */
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description NDJSON download, one JSON object per line. */
+            200: {
+                headers: {
+                    /** @description Set to true only when the 10000-row cap cut rows. */
+                    "X-Export-Truncated"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
                 };
             };
             400: components["responses"]["ValidationError"];

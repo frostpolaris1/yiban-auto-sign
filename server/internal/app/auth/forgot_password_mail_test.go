@@ -123,6 +123,7 @@ func newMailHarness(t *testing.T, sender coremail.Sender) *mailHarness {
 		Clock:         testClock,
 		Quota:         fixedQuota(10000),
 		KDF:           coreauth.PlainHasher{},
+		HashPepper:    testHashPepper,
 		Mail:          sender,
 		MailBaseURL:   resetBaseURL,
 		Logger:        slog.New(slog.NewTextHandler(logs, nil)),

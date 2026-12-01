@@ -901,6 +901,7 @@ func TestMigrateLegacyLoginOldPasswordE2E(t *testing.T) {
 		Clock:         coreclock.System{},
 		Quota:         fixedQuota(10000),
 		KDF:           coreauth.PlainHasher{},
+		HashPepper:    []byte(e2ePepper),
 	})
 	if err != nil {
 		t.Fatalf("auth service: %v", err)

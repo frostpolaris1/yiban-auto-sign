@@ -213,7 +213,19 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (coreauth.Issu
 		if err != nil {
 			return err
 		}
-		// detail 只记协议版本：邮箱是 PII，不得进审计。
+		// detail 记协议版本与来源 IP 摘要：邮箱与原始 IP 都是 PII，
+		// 只有加 pepper 的 HMAC 摘要可以进链（无 pepper 不可回推）。
+		detail := map[string]any{
+			"terms_version":   TermsVersion,
+			"privacy_version": PrivacyVersion,
+		}
+		if in.RemoteIP != "" {
+			ipHash, err := coreauth.HashIP(s.hashPepper, in.RemoteIP)
+			if err != nil {
+				return err
+			}
+			detail["ip_hash"] = ipHash.String()
+		}
 		_, err = s.audits.Append(ctx, coreaudit.Entry{
 			TS:          now,
 			ActorUserID: record.ID,
@@ -222,10 +234,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (coreauth.Issu
 			Action:      coreaudit.ActionAuthRegister,
 			TargetType:  "user",
 			TargetID:    record.ID,
-			Detail: map[string]any{
-				"terms_version":   TermsVersion,
-				"privacy_version": PrivacyVersion,
-			},
+			Detail:      detail,
 		})
 		return err
 	})

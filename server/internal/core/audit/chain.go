@@ -179,6 +179,10 @@ const (
 	// detail 记 changes（window.start/window.end 的旧→新 Unix 秒，旧值可为 null）
 	// 与 reason；目标恒为 school_task。周末门关闭不写覆盖，也不写它。
 	ActionScheduleWindowOverride Action = "schedule.window_override"
+	// master 导出审计行为 NDJSON。detail 只记过滤条件与导出行数——
+	// 导出的是审计行本身，链里记录的是"谁在何时按什么条件导出过"，
+	// 行内容不入链。
+	ActionAuditExport Action = "audit.export"
 )
 
 // Actor 是写审计行时的操作者。
@@ -230,7 +234,7 @@ type Report struct {
 }
 
 // LogRow 是只读列表使用的一行审计记录。
-// 它不含 prev_hash/hash：列表不校验链、不导出。
+// 它不含 prev_hash/hash：列表与导出都只读结论行，链校验走 Verify。
 // ActorLabel 是写入时固定的掩码标签，永不是原始地址。
 // Target 是写入时固定的目标 id（账号/用户/设置/学校），不是个人数据。
 type LogRow struct {
@@ -249,12 +253,16 @@ type LogRow struct {
 type LogQuery struct {
 	Action string
 	Actor  string
-	Target string
-	From   *time.Time
-	To     *time.Time
-	Cursor string
-	Limit  int
-	Scope  corescope.Scope
+	// ActorUserID 是精确的 actor id 过滤（小写 UUID），空表示不限。
+	// 与 Actor（掩码标签）不同：标签可重名且只到掩码粒度，
+	// id 过滤到人，是取证口径。
+	ActorUserID string
+	Target      string
+	From        *time.Time
+	To          *time.Time
+	Cursor      string
+	Limit       int
+	Scope       corescope.Scope
 }
 
 // ErrEmptyChain 表示校验了零行。
@@ -329,6 +337,19 @@ var (
 	// ck_settings_key_shape：^[a-z][a-z0-9_.]*$，另加上限 63 字符）。
 	// 只服务 settings.schedule_writeback / settings.quota_writeback 的 changes 键位。
 	settingsKeyShape = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
+	// actionFilterShape 匹配 audit.export 的动作过滤词：点分小写词，
+	// 1..4 段，与动作名同字符集。无空格与自由文本标点。
+	actionFilterShape = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){0,3}$`)
+	// filterLabelShape 匹配 audit.export 的 actor 过滤词：小写标签形状——
+	// 词、system:xxx 主体与掩码邮箱（首字符+***+@域名）都在内。
+	// 完整邮箱形状同样被出口 PII 判定再拦一道；无空白与自由文本标点。
+	filterLabelShape = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:@*+-]{0,63}$`)
+	// targetFilterShape 匹配 audit.export 的目标过滤词：小写 id 或词，
+	// 含 UUID 连字符与冒号分隔形式，上限 128 与列表入参一致。
+	targetFilterShape = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:-]{0,127}$`)
+	// isoStampShape 匹配 RFC3339 UTC 时刻（秒或小数秒，Z 结尾）：
+	// audit.export 记录时间界的规范形态（调用方必须先 UTC 归一再格式化）。
+	isoStampShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$`)
 	// hostShape 匹配 SMTP 主机名或 IP 字面量：字母、数字、点、冒号、连字符。
 	// 首字符允许冒号以容纳 IPv6 字面量（::1）；无空白、@、引号与路径分隔符，
 	// 故不是自由文本通道。纯数字串与手机号形状另行拒绝（见 validateDetailValue）：
@@ -381,6 +402,19 @@ var detailKeys = map[string]bool{
 	// 配额域 [0,100000]，mail 敏感键 set/cleared），或 settings.mail_writeback
 	// 的 mail.smtp_host 主机名形状。无自由文本容量，不构成隐私面。
 	"changes": true,
+	// 注册来源 IP 摘要：64 位小写十六进制 HMAC-SHA256（服务器 pepper 加盐）。
+	// 无 pepper 不可回推原 IP；原文从不入库。同 sha256 键用 digestShape。
+	"ip_hash": true,
+	// audit.export（master 导出审计）：只记过滤条件与导出行数（count，
+	// 既有键）。actor_user_id 是 UUID；action_filter/actor_filter/
+	// target_filter 各限 id/标签字符集；from_ts/to_ts 是 RFC3339 UTC。
+	// 全部无自由文本容量，不构成隐私面。
+	"actor_user_id": true,
+	"action_filter": true,
+	"actor_filter":  true,
+	"target_filter": true,
+	"from_ts":       true,
+	"to_ts":         true,
 }
 
 // boolOnlyKeys 是只收布尔值的 detail 键集。
@@ -599,6 +633,37 @@ func validateDetailString(key, text string) error {
 			return fmt.Errorf("%w: %q has the wrong university id shape", ErrDetailShape, key)
 		}
 		return nil
+	case "ip_hash":
+		if !digestShape.MatchString(text) {
+			return fmt.Errorf("%w: %q has the wrong digest shape", ErrDetailShape, key)
+		}
+		return nil
+	case "actor_user_id":
+		if !uuidShape.MatchString(text) {
+			return fmt.Errorf("%w: %q has the wrong uuid shape", ErrDetailShape, key)
+		}
+		return nil
+	case "action_filter":
+		if !actionFilterShape.MatchString(text) {
+			return fmt.Errorf("%w: %q has the wrong action filter shape", ErrDetailShape, key)
+		}
+		// 形状允许数字段：手机号尾巴一并跑，别留旁路。
+	case "actor_filter":
+		// 字符集挡自由文本，邮箱/手机号形状由下方通用 PII 尾巴再挡：
+		// 掩码标签（含 ***）是合法值，完整邮箱不是。
+		if !filterLabelShape.MatchString(text) {
+			return fmt.Errorf("%w: %q has the wrong actor filter shape", ErrDetailShape, key)
+		}
+	case "target_filter":
+		// 同上：纯数字的手机号形状值在 PII 尾巴被拒，进不了链。
+		if !targetFilterShape.MatchString(text) {
+			return fmt.Errorf("%w: %q has the wrong target filter shape", ErrDetailShape, key)
+		}
+	case "from_ts", "to_ts":
+		// 形状只放 UTC Z 形时间戳；mask 的手机号判定明示不判时间戳形态。
+		if !isoStampShape.MatchString(text) {
+			return fmt.Errorf("%w: %q has the wrong timestamp shape", ErrDetailShape, key)
+		}
 	case "reason":
 		if utf8.RuneCountInString(text) > MaxReasonChars {
 			return fmt.Errorf("%w: %q has %d characters", ErrDetailReason, key, utf8.RuneCountInString(text))
@@ -613,6 +678,13 @@ func validateDetailString(key, text string) error {
 		return fmt.Errorf("%w: %q", ErrDetailPII, key)
 	}
 	return nil
+}
+
+// DetailStringOK 报告 text 能否作为 key 的字符串 detail 值。
+// 与 EncodeDetail 共用同一判定（单一口径）：调用方用它预筛用户输入的
+// 过滤词——形状不符时退化为占位词，而不是让整条审计写入失败。
+func DetailStringOK(key, text string) bool {
+	return validateDetailString(key, text) == nil
 }
 
 // validateDetailNumber 拒绝具备手机号形状的数字。

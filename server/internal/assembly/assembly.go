@@ -625,6 +625,7 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			Clock:         clk,
 			Quota:         settingsResolver,
 			KDF:           kdf,
+			HashPepper:    cfg.HashPepper,
 			Mail:          mailer,
 			MailBaseURL:   cfg.PublicBaseURL,
 			Human:         human,
@@ -1164,6 +1165,11 @@ func buildSettings(db *pg.DB, audits *pg.AuditRepo, clk clock.Clock,
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("assembly: audit inspector: %w", err)
 	}
+	// 导出复用同一个 reader：过滤与脱敏口径与列表只有一套。
+	exporter, err := appaudit.NewExporter(reader, audits, db, clk)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("assembly: audit exporter: %w", err)
+	}
 	// 库外锚点：路径为空表示未配置，巡检端点不做比对（现行为）。
 	if auditAnchorFile != "" {
 		inspector.WithAnchor(anchoradapter.NewFile(auditAnchorFile)).WithAnchorMeta(audits)
@@ -1186,7 +1192,9 @@ func buildSettings(db *pg.DB, audits *pg.AuditRepo, clk clock.Clock,
 		WithScheduleSettings(announcementSvc).
 		WithQuotaSettings(announcementSvc).
 		WithMailSettings(announcementSvc)
-	return notifyHandler, systemHandler, audithttp.NewHandler(reader, authz).WithStatus(inspector), announcementSvc, nil
+	return notifyHandler, systemHandler,
+		audithttp.NewHandler(reader, authz).WithStatus(inspector).WithExport(exporter),
+		announcementSvc, nil
 }
 
 // buildWebhookTestThrottle 构造测试推送的每管理员冷却。

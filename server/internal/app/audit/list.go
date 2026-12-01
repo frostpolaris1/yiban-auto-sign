@@ -1,9 +1,11 @@
 // 本文件实现审计只读列表用例（2ws A）。
 //
-// 功能：按 action/actor/target/from/to 筛选审计行，游标分页，出口脱敏。
+// 功能：按 action/actor/actor_user_id/target/from/to 筛选审计行，
+// 游标分页，出口脱敏。
 // 归属：app 层用例；端口 Lister 由 adapters/pg 实现。
-// 口径：actor 过滤值先按写入口径掩码再匹配；target 精确匹配目标 id；
-// detail 出口过 mask.MaskText；不校验链、不导出。
+// 口径：actor 过滤值先按写入口径掩码再匹配；actor_user_id 是 UUID 精确
+// 过滤到人；target 精确匹配目标 id；detail 出口过 mask.MaskText；不校验链。
+// 导出用例（export.go）复用同一 List 口径，过滤与脱敏只有一套。
 // total 是同过滤条件下忽略游标的总行数，供响应信封使用。
 // 可见面（core/scope）：master 看全部；admin 只看绑定院校的行，school_id
 // IS NULL 的行对 admin 不可见；admin 空绑定必须是空页，不得退化成全量。
@@ -36,12 +38,15 @@ type LogQuery = coreaudit.LogQuery
 type ListFilter struct {
 	Action string
 	Actor  string
-	Target string
-	From   *time.Time
-	To     *time.Time
-	Cursor string
-	Limit  int
-	Scope  corescope.Scope
+	// ActorUserID 是精确 actor id 过滤（小写 UUID），空表示不限。
+	// 非空时必须是 UUID 形状，否则 400。
+	ActorUserID string
+	Target      string
+	From        *time.Time
+	To          *time.Time
+	Cursor      string
+	Limit       int
+	Scope       corescope.Scope
 }
 
 // LogPage 是一页审计记录。
@@ -94,6 +99,11 @@ func (r *Reader) List(ctx context.Context, filter ListFilter) (LogPage, error) {
 	if len(action) > 128 {
 		return LogPage{}, errs.New(errs.CodeValidation, "action is too long")
 	}
+	// actor_user_id 形状复用 core 的 detail uuid 口径：单一事实源。
+	actorUserID := strings.ToLower(strings.TrimSpace(filter.ActorUserID))
+	if actorUserID != "" && !coreaudit.DetailStringOK("actor_user_id", actorUserID) {
+		return LogPage{}, errs.New(errs.CodeValidation, "actor_user_id is not a uuid")
+	}
 	rawActor := strings.TrimSpace(filter.Actor)
 	if len(rawActor) > 254 {
 		return LogPage{}, errs.New(errs.CodeValidation, "actor is too long")
@@ -106,14 +116,15 @@ func (r *Reader) List(ctx context.Context, filter ListFilter) (LogPage, error) {
 		return LogPage{}, errs.New(errs.CodeValidation, "to must not be before from")
 	}
 	query := LogQuery{
-		Action: action,
-		Actor:  FilterLabel(rawActor),
-		Target: target,
-		From:   filter.From,
-		To:     filter.To,
-		Cursor: filter.Cursor,
-		Limit:  limit,
-		Scope:  filter.Scope,
+		Action:      action,
+		Actor:       FilterLabel(rawActor),
+		ActorUserID: actorUserID,
+		Target:      target,
+		From:        filter.From,
+		To:          filter.To,
+		Cursor:      filter.Cursor,
+		Limit:       limit,
+		Scope:       filter.Scope,
 	}
 	items, next, err := r.lister.ListLogs(ctx, query)
 	if err != nil {
