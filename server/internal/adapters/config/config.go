@@ -143,6 +143,9 @@ type Config struct {
 	RateIPBurst       int
 	RateAccountPerMin int
 	RateAccountBurst  int
+	// RateCreate* 是建号路径的每 IP 桶，独立于通用 IP 桶，阈值更紧。
+	RateCreatePerMin int
+	RateCreateBurst  int
 	// TrustedProxies 是可信代理 CIDR 表（逗号分隔）。
 	// 空表示不信任任何 X-Forwarded-For。
 	TrustedProxies string
@@ -397,6 +400,8 @@ var (
 	keyRateIPBurst       = intKey{"YIBAN_RATE_IP_BURST", 20, 1, 6000}
 	keyRateAccountPerMin = intKey{"YIBAN_RATE_ACCOUNT_PER_MIN", 10, 1, 600}
 	keyRateAccountBurst  = intKey{"YIBAN_RATE_ACCOUNT_BURST", 5, 1, 600}
+	keyRateCreatePerMin  = intKey{"YIBAN_RATE_CREATE_PER_MIN", 10, 1, 600}
+	keyRateCreateBurst   = intKey{"YIBAN_RATE_CREATE_BURST", 5, 1, 600}
 	keyTrustedProxies    = stringKey{"YIBAN_TRUSTED_PROXIES", ""}
 	keyKDFConcurrency    = intKey{"YIBAN_KDF_CONCURRENCY", 4, 1, 64}
 
@@ -451,6 +456,8 @@ func configSpecs() []keySpec {
 		keyRateIPBurst.spec(),
 		keyRateAccountPerMin.spec(),
 		keyRateAccountBurst.spec(),
+		keyRateCreatePerMin.spec(),
+		keyRateCreateBurst.spec(),
 		keyTrustedProxies.spec(),
 		keyKDFConcurrency.spec(),
 		keyTurnstileSiteKey.spec(),
@@ -602,6 +609,12 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, err
 	}
 	if cfg.RateAccountBurst, err = keyRateAccountBurst.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RateCreatePerMin, err = keyRateCreatePerMin.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RateCreateBurst, err = keyRateCreateBurst.read(src); err != nil {
 		return nil, err
 	}
 	cfg.TrustedProxies = strings.TrimSpace(keyTrustedProxies.read(src))
