@@ -525,6 +525,160 @@ sudo systemctl restart yiban.service
 已装旧 CLI 没有 edge 行，首升级不再假绿。未给 `--cli-bin` 或新件早于边缘判据时
 门只 WARN：这种情况首次升级先按上表给 `server.env` 补 `YIBAN_EDGE_MODE`。
 
+### 5.2 源站隐藏（三选一）
+
+目标：公网请求只能经预期入口（隧道／CDN／VPN）到达，绕过入口直连源站 IP 的流量
+一律不通。共同不变式与 §1 相同：应用只绑回环（`YIBAN_HTTP_ADDR` 缺省
+`127.0.0.1:47183`），公网网卡上不存在应用端口。形态键 `YIBAN_EDGE_MODE` 的取值
+闭集与拒绝启动判据见 §5.1；本节只讲拓扑怎么选（有无域名、用户是否装客户端），
+每个方案末尾给出对应的形态与代理信任取值。
+
+#### 方案一：Cloudflare Tunnel（首选，零入站端口）
+
+原理：`cloudflared` 只向 Cloudflare 边缘发起**出站**连接，源站不开任何入站端口；
+公网流量经隧道回到本机回环再转给应用。
+
+```bash
+# 安装 cloudflared：按发行版用官方 apt/rpm/deb 源（官方文档 Origin Outbound 页）。
+cloudflared tunnel login                        # 浏览器授权，取回 cert.pem
+cloudflared tunnel create yiban                 # 输出 tunnel UUID 与凭据 JSON 路径
+cloudflared tunnel route dns yiban <你的域名>     # 给域名加隧道记录，无需手填 IP
+```
+
+`/etc/cloudflared/config.yml`（UUID 与路径按上一步输出替换）：
+
+```yaml
+tunnel: <TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+ingress:
+  - hostname: <你的域名>
+    service: http://127.0.0.1:47183   # 应用监听地址：回环回源
+  - service: http_status:404          # 兜底项必带，否则配置校验失败
+```
+
+```bash
+cloudflared tunnel ingress validate   # 先校验，红则不装服务
+sudo cloudflared service install      # 注册 systemd 服务并开机自启
+```
+
+应用侧：`YIBAN_EDGE_MODE=tunnel`；`YIBAN_TRUSTED_PROXIES=127.0.0.1`
+（cloudflared 与进程同机，来源恒为回环；装在另一台机器时填那台的地址）。
+cloudflared 回源带 `X-Forwarded-For` 与 `CF-Connecting-IP`，限速与登录来源判定
+因此拿到客户端真实 IP，而不是隧道地址。防火墙不需要为 80/443 放行任何入站。
+
+#### 方案二：橙云代理＋源站防直连（有域名，保留本机反代）
+
+前提：域名托管 Cloudflare 且 A/AAAA 记录开启代理（橙云）。TLS 在 Cloudflare
+边缘终结；本机 nginx/caddy 只接收回环流量并回源应用。
+
+第一道防线——防火墙白名单（真正的防线）：公网入站只放行 Cloudflare 当前 IP 段
+的 443，其余全拒。**IP 段会变动，不要抄死列表**：以
+<https://www.cloudflare.com/ips/>（等价 JSON API
+`https://api.cloudflare.com/client/v4/ips`）为准，配成每周任务重新拉取。
+ufw 命令模板（执行前确认带外访问可用，避免把自己锁在门外）：
+
+```bash
+sudo ufw default deny incoming
+# jq 缺失时改按页面手列 CIDR；IPv6 把 ipv4_cidrs 换成 ipv6_cidrs。
+for cidr in $(curl -fsS https://api.cloudflare.com/client/v4/ips \
+    | jq -r '.result.ipv4_cidrs[]'); do
+  sudo ufw allow from "$cidr" to any port 443 proto tcp
+done
+sudo ufw enable && sudo ufw status numbered   # 核对后再断开当前会话
+```
+
+第二道——反代层拒绝不带 CDN 头的请求（只防误连）：经 Cloudflare 回源的请求必带
+`CF-Connecting-IP`，缺失说明对方在直连源站 IP。Nginx：
+
+```nginx
+server {
+    listen 443 ssl;                      # 证书用 Cloudflare 的源站证书或 Let's Encrypt
+    server_name <你的域名>;
+    # 缺 CF-Connecting-IP＝绕过 CDN 的直连。注意：该头可伪造，此条只防误连与
+    # 裸扫描；真正的防线是上面的防火墙白名单或下面的 Authenticated Origin Pulls。
+    if ($http_cf_connecting_ip = "") { return 444; }
+    location / {
+        proxy_pass http://127.0.0.1:47183;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+Caddyfile 等价（`handle` 顺序：先拒直连，再回源）：
+
+```caddyfile
+<你的域名> {
+	@no-cf {
+		not header CF-Connecting-IP *
+	}
+	handle @no-cf {
+		respond "forbidden" 403
+	}
+	handle {
+		reverse_proxy 127.0.0.1:47183
+	}
+}
+```
+
+可选加固——Authenticated Origin Pulls（mTLS）：控制台 SSL/TLS → Origin Server
+开启后，Cloudflare 回源出示客户端证书，非 Cloudflare 连接在 TLS 握手层即被拒，
+比头部判据不可伪造。nginx 配 `ssl_client_certificate <CF client CA.pem>` 加
+`ssl_verify_client on`，caddy 用 `client_auth` trust pool；证书与步骤见官方文档
+<https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/>。
+
+应用侧：`YIBAN_EDGE_MODE=loopback`（应用绑回环；非回环监听才需 `proxy-tls`）；
+`YIBAN_TRUSTED_PROXIES=127.0.0.1`。
+
+#### 方案三：VPN／内网（无公网域名兜底）
+
+适用：自用或小范围，不暴露任何公网入口。源站与访问者加入同一 Tailscale 或
+WireGuard 网络，应用监听 VPN 地址（或绑回环＋本机反代只绑 VPN 地址），成员之外
+不可达。
+
+```bash
+sudo tailscale up
+tailscale ip -4        # 本机 VPN 地址，写进 YIBAN_HTTP_ADDR（如 100.x.y.z:47183）
+```
+
+- 防火墙拒绝全部公网入站；WG 形态另在 `wg0.conf` 固定 AllowedIPs 网段。
+- 直接监听 VPN 地址（无转发层）：`YIBAN_EDGE_MODE=vpn`，`YIBAN_TRUSTED_PROXIES`
+  留空——来源即真实对端，不得采信任何转发头。经本机反代转发：保持 `vpn`，
+  `YIBAN_TRUSTED_PROXIES=127.0.0.1`。
+- 代价：每个使用者都要装客户端；公开注册场景不适用。
+
+#### 源站 IP 泄露自查（发布前必跑）
+
+三个方案的前提都是源站公网 IP 未曾泄露。逐项检查，任一项命中就先处置再上线：
+
+1. DNS 历史：用 SecurityTrails、ViewDNS.info、OTX Passive DNS 等第三方工具查
+   域名历史 A 记录。出现过源站 IP：要么更换源站 IP，要么改用方案一（Tunnel
+   路由与 IP 解耦，旧 IP 泄露不再影响隐藏性）。
+2. CT 日志：`curl -s "https://crt.sh/?q=%.25<你的域名>&output=json"` 查历史证书，
+   确认没有签给 IP（IP SAN）的证书——签过即该 IP 已永久进入公开日志。
+3. 子域扫描：dev/www/mail/api/old 等历史子域最常见源站直连记录。证书名穷举加
+   逐个 `dig +short <子域>`，确认现存解析目标都是 CDN/隧道地址而非源站 IP。
+4. 旁路通道：邮件头 `Received`、第三方拨测监控、直连源站的 webhook 回调都会
+   带出源站 IP；发布前通读一遍对外配置。
+
+#### SSH 最小面
+
+源站隐藏不含 SSH，管理通道自己也要收口（防火墙收紧前先确认下列任一条已就位，
+避免锁死）：
+
+- 只允许密钥、禁口令、禁 root 直登：`/etc/ssh/sshd_config` 设
+  `PasswordAuthentication no`、`PermitRootLogin no`，白名单 `AllowGroups ssh-users`。
+- 改动生效方式：保持一个已登录会话，`sudo systemctl restart sshd` 后另开终端
+  验证能登再退出旧会话。
+- 再收一层：非默认端口（`Port 22022`，只降扫描噪音，不是防线），或直接关掉
+  22 入站，改走 Cloudflare Access（浏览器→SSH）或 Tailscale SSH。
+
+#### 与 runbook 的衔接
+
+边缘组件（cloudflared／nginx／tailscaled）故障＝网站不可达，但签到 worker 在
+源站照常运行，不需要恢复任务；业务日窗口内**进程**崩溃或长时间停摆的恢复语义
+与人工动作，见 [docs/ops/runbook-window-crash.md](../docs/ops/runbook-window-crash.md)。
+
 ## 6. 关键配置
 
 | 键 | 作用 | 缺省 |
