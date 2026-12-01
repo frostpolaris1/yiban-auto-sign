@@ -73,8 +73,10 @@
 #     selfcheck，只取 config.edge_mode 一行：FAIL → exit 2，
 #     此时未备份、未停服、未写安装位（语义与主门一致）。
 #   - 该行 SKIP/未知状态/报告截断（TRUNCATED，半行不可判）同样拒绝（跳过 ≠ 绿）；
-#     新件 stderr 非空或退出码非 0 又给不出合法报告 → 拒绝；确无该行但报告
-#     合法（早于边缘判据）→ WARN 放行；未给 --cli-bin 无新件可跑 → WARN 并
+#     新件 stderr 非空或退出码非 0 又给不出合法报告 → 拒绝；确无该行且报告
+#     **完整**（含尾部 "summary" 与 "exit_code"——schema 后有截断就缺它们）才算
+#     早于边缘判据 → WARN 放行；schema 在但尾部缺 = edge 行前截断 → 拒绝；
+#     未给 --cli-bin 无新件可跑 → WARN 并
 #     要求首次升级先手工给 server.env 补 YIBAN_EDGE_MODE（README §5.1）。
 #   - 新件报告的其余行（db.migrations_pending 等）只看不改判：pending 主门
 #     按旧件判，才如实反映「升级前健康」。
@@ -997,9 +999,9 @@ selfcheck_edge_row() {
 # 判据本体在 core/edge（新 CLI 的 selfcheck 里），这里只做接线与 fail-closed：
 #   stderr 非空（--json 只应写 stdout）→ 2，回显 stderr；
 #   报告里有 edge 行 → 按行判：非 PASS（FAIL/SKIP/TRUNCATED）→ 2；
-#   无 edge 行但报告是合法 schema_version=1 JSON → WARN 放行（早于边缘判据）；
+#   无 edge 行但报告**完整**（schema+summary+exit_code 俱全）→ WARN 放行（早于边缘判据）；
 #   rc=0 且 stdout/stderr 皆空 → WARN 放行并明说「判不了 ≠ 绿」；
-#   其余（rc≠0 又给不出合法报告 = 崩溃或没有 selfcheck 子命令）→ 2；
+#   其余（rc≠0 又给不出完整报告；或 schema 在但 edge 行前截短）→ 2；
 #   未给 --cli-bin → 无新件可跑：WARN 放行（主门语义不变），README 要求补键。
 # 退出码不单独参与 edge 行判读：新件跑全量 selfcheck 本就会因待执行迁移
 # 回非 0——有行按行判，无行才按 rc/stderr 分「旧件 / 故障」。
@@ -1031,7 +1033,10 @@ run_edge_gate() {
         echo "update: 新二进制在该配置下拒绝启动（config.edge_mode=$status）；未停服、未备份、未写安装位" >&2
         return 2
     fi
-    if grep -q '"schema_version": 1' "$report" 2>/dev/null; then
+    # 完整报告必带 summary 尾部（含 exit_code）：schema 在而尾部缺 =
+    # 报告在 edge 行之前被截短，不得冒充「旧件无该行」WARN 放行。
+    if grep -q '"schema_version": 1' "$report" 2>/dev/null &&
+        grep -q '"summary":' "$report" && grep -q '"exit_code":' "$report"; then
         echo "update: WARN: staged yiban-cli has no config.edge_mode row (pre-edge release); edge gate skipped" >&2
         return 0
     fi
@@ -1039,7 +1044,7 @@ run_edge_gate() {
         echo "update: WARN: staged yiban-cli selfcheck produced no report at all; edge gate cannot judge (skipped, NOT green)" >&2
         return 0
     fi
-    echo "update: edge gate FAILED — staged yiban-cli selfcheck exit=$rc and the report is not schema_version=1 JSON; nothing was changed" >&2
+    echo "update: edge gate FAILED — staged yiban-cli selfcheck exit=$rc emitted no complete schema_version=1 report (truncated before config.edge_mode or malformed); nothing was changed" >&2
     return 2
 }
 

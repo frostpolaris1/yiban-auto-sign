@@ -348,6 +348,46 @@ func fakePreEdgeCLI(t *testing.T, dir, name string) string {
 	return fakeCLIWithChecks(t, dir, name, report)
 }
 
+// fakeEdgeCLIPreRowTruncated 造「报告在 config.edge_mode 行之前就截短」的桩：
+// 与 edge 行内截断（fakeEdgeCLITruncated）不同，这里 awk 根本找不到 edge 行，
+// 旧实现会因「schema 在但无该行」WARN 放行。cut="schema" 截到 schema 行后、
+// cut="http_addr" 截到首条检查之后——两者都缺 summary/exit_code 尾部，
+// 正是「合法旧件」与「半截报告」的唯一区别，边缘门必须按截断拒绝。
+func fakeEdgeCLIPreRowTruncated(t *testing.T, dir, name, cut string) string {
+	t.Helper()
+	head := "{\n  \"schema_version\": 1,\n"
+	if cut == "http_addr" {
+		head += `  "checks": [
+    {
+      "name": "config.http_addr",
+      "status": "PASS",
+      "detail": "监听 127.0.0.1:47183"
+    },
+`
+	}
+	head += "\n"
+	return fakeBin(t, dir, name, `case "$1" in
+  selfcheck)
+    case "$2" in
+      --json) cat <<'JSON'
+`+head+`JSON
+        exit 0 ;;
+      --record-keys) echo "recorded"; exit 0 ;;
+    esac ;;
+  version) printf 'version: 0.0.0-test\ncommit: test\nbuild_time: test\n' ;;
+  backup)
+    out=""
+    for a in "$@"; do
+      case "$a" in --out=*) out="${a#--out=}" ;; esac
+    done
+    if [ -n "$out" ]; then : > "$out"; fi
+    echo "row counts: users=0"
+    exit 0 ;;
+esac
+exit 0
+`)
+}
+
 // TestUpdateShEdgeGateStopsFirstUpgrade 钉首升级假绿：
 // 主门用已装旧 CLI（无 config.edge_mode 行 ⇒ 假绿通过），边缘门必须改用
 // **已验签的暂存新 CLI** 再判一次。旧 env 形状（0.0.0.0:8080、无键）＋
@@ -446,6 +486,23 @@ func TestUpdateShEdgeGateTruncatedReport(t *testing.T) {
 		}
 		if strings.Contains(out, "edge gate skipped") {
 			t.Fatalf("截到 %q 不得 WARN 成无 edge 行：%s", cut, out)
+		}
+	}
+
+	// 行前截断：报告在 config.edge_mode 行之前就断了，awk 找不到该行。
+	// 旧实现「schema 在但无 edge 行 → WARN 放行」正是这里的假绿；现按截断拒。
+	for _, cut := range []string{"schema", "http_addr"} {
+		stub := fakeEdgeCLIPreRowTruncated(t, f.binDir, "yiban-cli-prerow-cut-"+cut, cut)
+		out, rc := runScript(t, scriptPath(t, "update.sh"), f.env,
+			"--server-bin", newBin, "--cli-bin", stub, "--allow-unsigned")
+		if rc != 2 {
+			t.Fatalf("edge 行前截到 %q 必须 exit 2（不得冒充旧件）：rc=%d out=%s", cut, rc, out)
+		}
+		if !strings.Contains(out, "edge gate FAILED") {
+			t.Fatalf("edge 行前截断必须拒：%s", out)
+		}
+		if strings.Contains(out, "edge gate skipped") {
+			t.Fatalf("截到 %q 不得 WARN 成 pre-edge 旧件：%s", cut, out)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(f.root, "var/lib/yiban-updater")); err == nil {
