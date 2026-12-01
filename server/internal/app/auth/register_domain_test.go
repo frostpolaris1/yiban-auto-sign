@@ -3,8 +3,9 @@ package auth_test
 // 注册邮箱域名策略与域限流的进程内用例。
 //
 // # 功能
-// 钉住五条判据：一次性域名在建号前被拒且不付 KDF；白名单制优先于黑名单；
-// 追加黑名单生效；同域窗口到顶回 429 且不付 KDF；失败路径释放坑位。
+// 钉住六条判据：一次性域名在建号前被拒且不付 KDF；非 ASCII 同形域名同样
+// 在策略字符关被拒；白名单制优先于黑名单；追加黑名单生效；同域窗口到顶
+// 回 429 且不付 KDF；失败路径释放坑位。
 // 本文件**不**连数据库，**不**发 HTTP。
 
 import (
@@ -24,10 +25,22 @@ type stepClock struct{ t time.Time }
 
 func (c *stepClock) Now() time.Time { return c.t }
 
+// mustPolicy 在 Deps tune 闭包内构造策略；构造失败直接判测试失败。
+func mustPolicy(t *testing.T, allowCSV, blockExtraCSV string) *coreuser.EmailDomainPolicy {
+	t.Helper()
+	p, err := coreuser.NewEmailDomainPolicy(allowCSV, blockExtraCSV)
+	if err != nil {
+		t.Fatalf("NewEmailDomainPolicy(%q, %q): %v", allowCSV, blockExtraCSV, err)
+	}
+	return p
+}
+
 // 一次性域名在协议/口令/KDF 之前被拒；文案不回显域名与命中表。
+// 非 ASCII 同形域（全角字母、表意句点）在策略字符关被拒——它们不归一、
+// 不进表比对，放行即是「永远收不到信的账号」并绕开黑名单。
 func TestRegisterRejectsOneTimeDomain(t *testing.T) {
 	h := newHarnessWith(t, func(d *appauth.Deps) {
-		d.EmailDomainPolicy = coreuser.NewEmailDomainPolicy("", "")
+		d.EmailDomainPolicy = mustPolicy(t, "", "")
 	})
 	h.registrations.enabled = true
 
@@ -46,6 +59,20 @@ func TestRegisterRejectsOneTimeDomain(t *testing.T) {
 	if len(h.users.byEmail) != 0 {
 		t.Fatalf("域名拒绝却建了 %d 个用户", len(h.users.byEmail))
 	}
+	// 非 ASCII 域名同形绕过：全角字母与表意句点都应在策略字符关 400，且不付 KDF。
+	for _, email := range []string{"a@ｍａｉｌｉｎａｔｏｒ.com", "a@mailinator。com"} {
+		in := validRegisterInput()
+		in.Email = email
+		if _, err := h.svc.Register(context.Background(), in); errs.From(err).Code != errs.CodeValidation {
+			t.Fatalf("非 ASCII 域名注册 %q = %v, want validation", email, err)
+		}
+		if h.kdf.hashes.Load() != 0 {
+			t.Fatalf("非 ASCII 域名注册付了 KDF: %d, want 0", h.kdf.hashes.Load())
+		}
+		if len(h.users.byEmail) != 0 {
+			t.Fatalf("非 ASCII 域名注册建了用户: %v", email)
+		}
+	}
 	// 既有合法注册不受影响：同表策略下常规域照常通过。
 	in.Email = "new-user@example.com"
 	if _, err := h.svc.Register(context.Background(), in); err != nil {
@@ -56,7 +83,7 @@ func TestRegisterRejectsOneTimeDomain(t *testing.T) {
 // 白名单非空即白名单制：精确命中放行、子域拒绝，且优先于黑名单。
 func TestRegisterAllowlistMode(t *testing.T) {
 	h := newHarnessWith(t, func(d *appauth.Deps) {
-		d.EmailDomainPolicy = coreuser.NewEmailDomainPolicy("example.com", "example.com, mailinator.com")
+		d.EmailDomainPolicy = mustPolicy(t, "example.com", "example.com, mailinator.com")
 	})
 	h.registrations.enabled = true
 
@@ -79,7 +106,7 @@ func TestRegisterAllowlistMode(t *testing.T) {
 // 追加黑名单与内置表合并生效；不扩大拦截面。
 func TestRegisterBlocklistExtra(t *testing.T) {
 	h := newHarnessWith(t, func(d *appauth.Deps) {
-		d.EmailDomainPolicy = coreuser.NewEmailDomainPolicy("", "spam.test")
+		d.EmailDomainPolicy = mustPolicy(t, "", "spam.test")
 	})
 	h.registrations.enabled = true
 

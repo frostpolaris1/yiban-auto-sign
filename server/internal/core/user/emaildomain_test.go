@@ -72,8 +72,82 @@ func TestParseEmailDomainList(t *testing.T) {
 	}
 }
 
+// 内嵌快照表守卫：规模下限、原始行有序去重、归一，且同一条占位域红线
+// 加合法大厂域抽样。上游清单偶发误收（历史上混入过 21cn.com），
+// 重生成后此用例是最后防线。
+func TestEmbeddedBlocklistTable(t *testing.T) {
+	if len(embeddedEmailBlocklist) < 8000 {
+		t.Fatalf("内嵌表规模异常缩水: %d 条", len(embeddedEmailBlocklist))
+	}
+	var lines []string
+	for _, line := range strings.Split(embeddedEmailBlocklistFile, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if !sort.StringsAreSorted(lines) {
+		t.Error("内嵌表原始行未按字典序排列（生成脚本应 sort -u）")
+	}
+	seen := map[string]bool{}
+	for _, d := range lines {
+		if seen[d] {
+			t.Errorf("内嵌表原始行重复: %q", d)
+		}
+		seen[d] = true
+		if d != NormalizeEmailDomain(d) {
+			t.Errorf("内嵌表项未归一: %q", d)
+		}
+	}
+	if len(seen) != len(embeddedEmailBlocklist) {
+		t.Errorf("解析表(%d)与原始行数(%d)不一致", len(embeddedEmailBlocklist), len(seen))
+	}
+	// 占位域红线 + 合法大厂域抽样 + 已确认的误收项，一律不得在表内。
+	forbidden := []string{
+		"example.com", "example.org", "example.net", "example.test", "example.invalid",
+		"other.invalid", "evil.test", "missing.invalid", "localhost",
+		"gmail.com", "qq.com", "163.com", "outlook.com", "hotmail.com", "yahoo.com",
+		"icloud.com", "mail.com", "21cn.com", "gmx.com", "mail.ru", "yandex.ru",
+		"airmail.cc", "fmail.org",
+	}
+	for _, d := range forbidden {
+		if embeddedEmailBlocklist[d] {
+			t.Errorf("内嵌表不得收: %q", d)
+		}
+	}
+	// 抽查审查实测漏网的条目已进表。
+	for _, d := range []string{"bobmail.info", "sogetthis.com", "guerrillamailblock.com", "trashmail.net", "trashmail.org"} {
+		if !embeddedEmailBlocklist[d] {
+			t.Errorf("内嵌表应含已知一次性域: %q", d)
+		}
+	}
+}
+
+// fail-closed：ALLOWLIST 非空但解析不出有效域名 ⇒ 构造报错，
+// 不静默回落黑名单制（回落＝「配了限制但没生效」，比启动失败危险）。
+func TestNewEmailDomainPolicyRejectsUnusableAllowlist(t *testing.T) {
+	for _, allowCSV := range []string{",, ", "@", ".,. "} {
+		p, err := NewEmailDomainPolicy(allowCSV, "")
+		if err == nil {
+			t.Errorf("allowCSV=%q 应构造失败", allowCSV)
+		}
+		if p != nil {
+			t.Errorf("allowCSV=%q 失败时不应返回策略", allowCSV)
+		}
+	}
+	// 纯空白 ≠ 配置了白名单，仍是黑名单制（既有语义，钉住边界）。
+	p, err := NewEmailDomainPolicy(" ", "mailinator.com")
+	if err != nil {
+		t.Fatalf("纯空白 allowCSV 不应报错: %v", err)
+	}
+	if p.Allow("mailinator.com") {
+		t.Error("空白回落仍应走黑名单制")
+	}
+}
+
 func TestPolicyBlocksOneTimeDomains(t *testing.T) {
-	p := NewEmailDomainPolicy("", "")
+	p := mustPolicy(t, "", "")
 	for _, d := range []string{"mailinator.com", "SUB.Mailinator.com", "10minutemail.com", "grr.la", "yopmail.fr"} {
 		if p.Allow(d) {
 			t.Errorf("一次性域名应被拒: %q", d)
@@ -84,8 +158,10 @@ func TestPolicyBlocksOneTimeDomains(t *testing.T) {
 			t.Errorf("常规/占位域名应放行: %q", d)
 		}
 	}
-	// 相似字形不得误伤：仅祖先匹配，不做子串匹配。
-	if !p.Allow("notmailinator.com") || !p.Allow("mailinator.org") {
+	// 相似字形不得误伤：仅祖先匹配，不做子串/子域匹配。
+	// 注意 notmailinator.com 与 mailinator.org 本身就在上游快照表内，
+	// 不能拿来当本条的样本。
+	if !p.Allow("mymailinator.com") || !p.Allow("mailinator.co") {
 		t.Error("非表内近似域名被误拦")
 	}
 	var nilPolicy *EmailDomainPolicy
@@ -97,8 +173,17 @@ func TestPolicyBlocksOneTimeDomains(t *testing.T) {
 	}
 }
 
+func mustPolicy(t *testing.T, allowCSV, blockExtraCSV string) *EmailDomainPolicy {
+	t.Helper()
+	p, err := NewEmailDomainPolicy(allowCSV, blockExtraCSV)
+	if err != nil {
+		t.Fatalf("NewEmailDomainPolicy(%q, %q): %v", allowCSV, blockExtraCSV, err)
+	}
+	return p
+}
+
 func TestPolicyAppendBlocklist(t *testing.T) {
-	p := NewEmailDomainPolicy("", "spam.test, Other.INVALID")
+	p := mustPolicy(t, "", "spam.test, Other.INVALID")
 	if p.Allow("spam.test") {
 		t.Error("追加黑名单未生效")
 	}
@@ -118,7 +203,7 @@ func TestPolicyAppendBlocklist(t *testing.T) {
 }
 
 func TestPolicyAllowlistMode(t *testing.T) {
-	p := NewEmailDomainPolicy("gmail.com, qq.com", "gmail.com")
+	p := mustPolicy(t, "gmail.com, qq.com", "gmail.com")
 	if !p.Allow("gmail.com") || !p.Allow("QQ.COM") {
 		t.Error("白名单内域名应放行（且白名单优先）")
 	}
@@ -127,9 +212,41 @@ func TestPolicyAllowlistMode(t *testing.T) {
 			t.Errorf("白名单制下应拒绝: %q", d)
 		}
 	}
-	// 白名单空 ⇒ 回落到黑名单制。
-	q := NewEmailDomainPolicy(" ", "")
+	// 白名单空白 ⇒ 回落到黑名单制（非空但解析为空才是错误，见 fail-closed 用例）。
+	q := mustPolicy(t, " ", "")
 	if q.Allow("mailinator.com") {
 		t.Error("白名单为空白时应走黑名单制")
+	}
+}
+
+// F3 收口：注册策略门要求域名纯 ASCII（字母数字点连字符）。
+// 同形异码（全角、表意句点、IDN）不归一、不进表比对，一律拒——放行即
+// 绕黑名单加「永远收不到信的账号」。形状关 ValidEmail 不收本条（它同时
+// 是登录与导入口径，收紧会锁死旧线合法用户），拦截只落在策略门。
+func TestPolicyAllowsOnlyASCIIDomains(t *testing.T) {
+	p := mustPolicy(t, "", "")
+	for _, d := range []string{
+		"ｍａｉｌｉｎａｔｏｒ.com", // 全角字母（正是 mailinator.com 的同形）
+		"mailinator。com", // 表意句点 U+3002
+		"例え.jp",          // IDN 域
+		"mail_incr.com",  // 下划线不在允许字符集
+	} {
+		if p.Allow(d) {
+			t.Errorf("非 ASCII/非法字符域名应被拒: %q", d)
+		}
+	}
+	// 白名单制同样先过字符门。
+	q := mustPolicy(t, "example.com", "")
+	if !q.Allow("Example.COM") || q.Allow("ｅxample.com") {
+		t.Error("白名单模式字符门语义漂移")
+	}
+	// ASCII 同形合法域不受字符门误杀，留给表比对判定。
+	if !p.Allow("mailinator-x.com") {
+		t.Error("ASCII 同形合法域应进表比对而非被字符门误杀")
+	}
+	// 形状关维持原口径：非 ASCII 域在 ValidEmail 仍为「合法形状」——
+	// 这是登录/导入口径不变的显式声明。
+	if !ValidEmail("a@例子.example") {
+		t.Error("ValidEmail 域字符收紧会改变登录与导入口径，本批次明确不做")
 	}
 }

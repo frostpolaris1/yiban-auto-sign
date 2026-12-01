@@ -615,6 +615,11 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			logger.Info("auth: human verification enabled",
 				logfield.KeyReason, cfg.TurnstileMode)
 		}
+		emailDomainPolicy, epErr := coreuser.NewEmailDomainPolicy(cfg.EmailDomainAllowlist, cfg.EmailDomainBlocklistExtra)
+		if epErr != nil {
+			closeFn()
+			return nil, fmt.Errorf("assembly: email domain policy: %w", epErr)
+		}
 		authSvc, err = appauth.NewService(appauth.Deps{
 			Users:         pg.NewUserRepo(db),
 			Sessions:      issuer,
@@ -632,9 +637,10 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 			HumanSiteKey:  humanSiteKey,
 			HumanEnforce:  cfg.TurnstileMode == config.TurnstileModeOn,
 			Logger:        logger,
-			// 注册邮箱域名策略与域限流：策略恒注入（内置一次性域表始终生效，
+			// 注册邮箱域名策略与域限流：策略恒注入（内嵌一次性域表始终生效，
 			// 除非 ALLOWLIST 非空转白名单制）；上限<=0 时限流自动关闭。
-			EmailDomainPolicy:         coreuser.NewEmailDomainPolicy(cfg.EmailDomainAllowlist, cfg.EmailDomainBlocklistExtra),
+			// ALLOWLIST 配了但解析为空 ⇒ 构造失败，装配即报错（fail-closed）。
+			EmailDomainPolicy:         emailDomainPolicy,
 			EmailDomainRegisterLimit:  cfg.EmailDomainRegisterLimit,
 			EmailDomainRegisterWindow: time.Duration(cfg.EmailDomainRegisterWindowSec) * time.Second,
 		})
