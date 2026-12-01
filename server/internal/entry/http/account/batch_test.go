@@ -196,15 +196,18 @@ func TestBatchRateLimitedPerOwner(t *testing.T) {
 }
 
 // 配额未命中不得干扰正常批量：放行后照常重认证、进用例。
+// 3 个 id 也只查 1 次桶——放行侧同样钉「按请求不按行」。
 func TestBatchAllowedWhenQuotaOpen(t *testing.T) {
-	svc := &batchFake{results: []appaccount.BatchItemResult{{ID: "a1"}}}
+	svc := &batchFake{results: []appaccount.BatchItemResult{{ID: "a1"}, {ID: "a2"}, {ID: "a3"}}}
 	lim := &fakeLimiter{allow: true}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}, lim).WithReauth(&recordingReauth{})
-	code, _ := invokeBatch(t, h, `{"action":"pause","ids":["a1"],"current_password":"pw"}`)
+	re := &recordingReauth{}
+	h := accounthttp.NewHandler(svc, fakeAuthorizer{}, lim).WithReauth(re)
+	code, _ := invokeBatch(t, h,
+		`{"action":"pause","ids":["a1","a2","a3"],"current_password":"pw"}`)
 	if code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body 应正常", code)
+		t.Fatalf("status = %d, want 200", code)
 	}
-	if svc.calls != 1 || len(lim.keys) != 1 {
-		t.Fatalf("calls=%d keys=%v, want 1/1", svc.calls, lim.keys)
+	if re.calls != 1 || svc.calls != 1 || len(lim.keys) != 1 {
+		t.Fatalf("reauth=%d calls=%d keys=%v, want 1/1/1", re.calls, svc.calls, lim.keys)
 	}
 }
