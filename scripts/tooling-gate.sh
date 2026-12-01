@@ -49,6 +49,7 @@ SHELL_FILES=(
     server/scripts/generate.sh
     server/scripts/license.sh
     server/scripts/verify.sh
+    server/scripts/gen_email_blocklist.sh
 )
 
 require() {

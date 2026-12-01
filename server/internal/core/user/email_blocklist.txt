@@ -1,6 +1,6 @@
 # 一次性/临时邮箱域名表（注册入口拦截用）。本文件由生成脚本产出，勿手改。
 # 生成：bash server/scripts/gen_email_blocklist.sh [源 rev]
-# 底本：git show 4baef5fd:yiban/core/email_blocklist.txt（快照日期见该行提交）
+# 底本：git show 4baef5fd:yiban/core/email_blocklist.txt（该提交日期 2026-10-25；其中旧表的上游快照日期 2026-08-28）
 # 上游：https://github.com/disposable-email-domains/disposable-email-domains（CC0 1.0 公共领域）
 # 删改：误收项见生成脚本 FP_EXCLUDE；占位域与合法大厂域的排除由 core/user 守卫用例钉住。
 # 匹配：祖先域命中——表内 x.com 连带拦 sub.x.com。
