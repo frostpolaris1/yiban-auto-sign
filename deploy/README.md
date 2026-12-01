@@ -492,6 +492,8 @@ sudo systemctl restart yiban.service
 | `YIBAN_AUDIT_ANCHOR_FILE` | 库外审计锚点文件（append-only，0600） | 空：巡检端点不做锚点比对 |
 | `YIBAN_TURNSTILE_MODE` / `_SITE_KEY` / `_SECRET` | 公开注册的人机验证（auto/off/log/on）；两把密钥成对设置，开启时 CSP 放开 Cloudflare 源 | `auto`：缺密钥即关闭 |
 | `YIBAN_TURNSTILE_EXPECTED_HOSTNAME` / `_EXPECTED_ACTION` | 可选的令牌绑定：回执 hostname（忽略大小写）或 action（区分大小写）不匹配即判令牌不合格；留空不校验。开启 action 时必须设为 `register`——注册界面控件已固定携带该动作，设成别的值会让开档注册必 400。任一期望非空而私钥为空即启动错误 | 两项都空 |
+| `YIBAN_EMAIL_DOMAIN_ALLOWLIST` / `_BLOCKLIST_EXTRA` | 注册邮箱域名管控：白名单非空即白名单制（仅精确命中放行，黑名单不再参与）；追加表与内置一次性域名黑名单合并（祖先域匹配，`sub.x.com` 连带 `x.com`）。拒绝回 400，文案不回显命中哪张表 | 两项都空（内置一次性域名黑名单生效） |
+| `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` / `_WINDOW_SEC` | 同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败自动释放）与窗口秒数；到顶该域回 429 并带 `Retry-After`。单进程内存态，多副本各自计 | 5 / 600；上限设 0 关闭 |
 
 完整名册与每键说明见 `server/internal/configdata/registry.json`（编译期嵌入二进制）。
 
@@ -625,6 +627,29 @@ sudo systemctl restart yiban.service
 5. 轮换：在 Cloudflare 侧 roll secret，改文件、重启即可，无需重新构建——
    密钥不编译进二进制，也不进镜像、CI 或前端产物。
 
+### 6.3 注册管控：一次性域名拦截与邮箱域限流
+
+公开注册默认拦截一次性/临时邮箱域名，并对同一邮箱域名的成功注册做窗口限流。
+两件事都在**建号之前**发生：被拦或被限的请求不付口令哈希成本，也不产生会话。
+
+1. **一次性域名黑名单**：内置知名一次性邮箱域名表（编译期进二进制，
+   不引外部数据文件），按祖先域匹配。命中回 400，文案只说该域名不可用、
+   请改用常用邮箱——**不回显命中了哪张表**，不给探测面。
+2. **追加与白名单**：`YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA` 逗号分隔追加域名，
+   与内置表合并不替换。`YIBAN_EMAIL_DOMAIN_ALLOWLIST` 非空即转白名单制：
+   只有精确命中的域名可注册（子域不算），黑名单不再参与——适合
+   「仅校内邮箱可注册」这类部署。两份表都留空 = 仅内置黑名单生效。
+3. **邮箱域限流**：同一域名在 `YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC`
+   窗口内最多成功注册 `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` 个账号，
+   到顶该域回 429 带 `Retry-After`；失败注册自动释放占坑，窗口滑过自动重置。
+   计数是单进程内存态：多副本各自封顶，重启清零——它是灌号保险丝，
+   不是配额账本。上限设 0 关闭本维度。
+4. **Phase 2（邮箱验证码）另行启用**：本期不发验证邮件。要上邮箱验证码，
+   须自备**自有域名 SMTP**（对齐 §6.2 的密钥纪律：凭据只进运行配置），
+   届时一次性域名天然失去收信意义，白名单可收紧到校内域。
+5. 观察：域限流命中记一条 `auth.register_domain.throttled` Info 日志，
+   邮箱字段只出掩码标签，不出原址。
+
 ## 7. 排障
 
 | 现象 | 先查 |
@@ -634,6 +659,8 @@ sudo systemctl restart yiban.service
 | 登录成功但立刻掉线 | 是否用 HTTP 访问；`production` 的 cookie 带 `Secure` |
 | 注册页没有验证控件 | 是否两把密钥成对配置；`GET /api/auth/registration` 的 `turnstile_site_key` 是否为空（空＝按设计整块不渲染） |
 | 注册回 `human verification failed` | 令牌是否 300 秒内、未重复使用；secret 与站点是否配对；`log` 档可先在日志看 outcome/codes |
+| 注册回 `email domain is not accepted; please use a common email provider` | 该域是一次性服务或名单外域（白名单制优先）；确有正当域被拦时看 §6.3——黑名单只能追加（EXTRA），白名单清空即回黑名单制 |
+| 注册回 `too many registrations from this email domain` | 该邮箱域窗口内成功注册已到顶（默认 5/10 分钟）；按 `Retry-After` 稍后重试，或按 §6.3 调高/关闭上限 |
 | 进程起不来 | `YIBAN_UI_DIR` 指向的目录缺 `index.html` 时服务端**拒绝启动**。这是有意行为 |
 | 上传/读取照片失败（裸机） | `server.env` 的 `YIBAN_PHOTO_DIR` 是否等于单元里 `ReadWritePaths` 的路径；改目录后重跑 `install.sh` 再 `systemctl restart` |
 
