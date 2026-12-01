@@ -2457,4 +2457,55 @@ func TestInstallShEdgePrecheckFailsBeforeRestart(t *testing.T) {
 	if !strings.Contains(string(seen), "mode=\n") {
 		t.Fatalf("必须把后写的空值传给 CLI，got %q", string(seen))
 	}
+
+	// 7) edge 行中途截断（TRUNCATED 分支）：对照 update 侧既有用例，
+	//    半行不可判必须按失败拦，不得伪装成旧件 WARN。
+	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	if err := os.WriteFile(sysctlLog, nil, 0o644); err != nil {
+		t.Fatalf("truncate sysctl log: %v", err)
+	}
+	cutCLI := fakeEdgeCLITruncated(t, binDir, "yiban-cli-edge-cut", "detail")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", cutCLI)
+	if rc == 0 {
+		t.Fatalf("edge 行截断必须拦安装：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "截断") || !strings.Contains(out, "refusing to (re)start") {
+		t.Fatalf("必须按 TRUNCATED 拒绝并点名截断：%s", out)
+	}
+	if b, err := os.ReadFile(sysctlLog); err == nil && strings.Contains(string(b), "restart") {
+		t.Fatalf("edge 行截断不得碰 systemctl：\n%s", b)
+	}
+
+	// 8/9) edge 行之前截短（schema 行后 / http_addr 行后）：报告有 schema、
+	//      无 edge 行、也缺 summary/exit_code 尾部。旧实现按「合法旧件」WARN
+	//      放行；现在缺完整性标记必须按截断拦下。
+	for _, cut := range []string{"schema", "http_addr"} {
+		preRow := fakeEdgeCLIPreRowTruncated(t, binDir, "yiban-cli-prerow-"+cut, cut)
+		out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+			"--server-bin", serverBin, "--cli-bin", preRow)
+		if rc == 0 {
+			t.Fatalf("edge 行前截到 %q 必须拦安装：rc=%d out=%s", cut, rc, out)
+		}
+		if !strings.Contains(out, "no complete schema_version=1") {
+			t.Fatalf("截到 %q 必须点名报告不完整：%s", cut, out)
+		}
+		if strings.Contains(out, "predates the edge check") {
+			t.Fatalf("截到 %q 不得 WARN 成旧件：%s", cut, out)
+		}
+	}
+
+	// 10) rc=0 且全静默（判不了）：WARN 非绿并放行（真实旧件不会这样），
+	//     放最后——本轮会把静默桩装进安装位。
+	silent := fakeBin(t, binDir, "yiban-cli-silent-install", "exit 0\n")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", silent)
+	if rc != 0 {
+		t.Fatalf("全静默桩应 WARN 放行（但明说不是绿）：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "no report at all") || !strings.Contains(out, "NOT green") {
+		t.Fatalf("全静默桩必须 WARN 判不了且不是绿：%s", out)
+	}
 }

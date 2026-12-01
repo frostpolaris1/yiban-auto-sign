@@ -384,9 +384,10 @@ read_env_value() {
 # 的 yiban-cli 只读跑 selfcheck，只看 config.edge_mode 一行：
 #   有 edge 行：非 PASS（FAIL/SKIP/TRUNCATED）→ 写单元与重启之前就 exit 1，
 #     并打印修复指令；
-#   无 edge 行但报告是合法 schema_version=1 JSON = 所装件早于边缘判据：
-#     WARN 放行（旧件不因该键拒启；其余行 FAIL 与否不归这道预检管）；
-#   stderr 非空、或 rc≠0 又给不出合法报告 = 预检本身故障（--json 只应写
+#   无 edge 行但报告**完整**（schema+summary+exit_code 俱全）= 所装件早于
+#     边缘判据：WARN 放行（旧件不因该键拒启；其余行 FAIL 与否不归这道预检管）；
+#     schema 在而 summary/exit_code 缺 = 报告在 edge 行前截短，按故障拒；
+#   stderr 非空、或 rc≠0 又给不出完整报告 = 预检本身故障（--json 只应写
 #     stdout；没有 selfcheck 子命令的旧件走 usage+rc≠0 也是故障形态）：
 #     exit 1 并回显 stderr——故障不得伪装成旧件放行；
 #   rc=0 且 stdout/stderr 全空 = 判不了：WARN 放行并明说不是绿；
@@ -434,12 +435,15 @@ EOF
     case "$EDGE_STATUS" in
         PASS) : ;;
         "")
-            if grep -q '"schema_version": 1' "$EDGE_REPORT" 2>/dev/null; then
-                echo "install: WARN: config.edge_mode row absent in a valid schema_version=1 report (installed release predates the edge check); edge precheck skipped" >&2
+            # 完整报告必带 summary 尾部（含 exit_code）：schema 在而尾部缺 =
+            # 报告在 edge 行之前被截短，不得冒充「旧件无该行」WARN 放行。
+            if grep -q '"schema_version": 1' "$EDGE_REPORT" 2>/dev/null &&
+                grep -q '"summary":' "$EDGE_REPORT" && grep -q '"exit_code":' "$EDGE_REPORT"; then
+                echo "install: WARN: config.edge_mode row absent in a complete schema_version=1 report (installed release predates the edge check); edge precheck skipped" >&2
             elif [ "$EDGE_RC" -eq 0 ] && [ ! -s "$EDGE_REPORT" ]; then
                 echo "install: WARN: yiban-cli selfcheck produced no report at all (silent exit); edge precheck cannot judge — skipped, NOT green" >&2
             else
-                echo "install: edge precheck FAILED: yiban-cli selfcheck rc=$EDGE_RC emitted no schema_version=1 JSON report; refusing to (re)start" >&2
+                echo "install: edge precheck FAILED: yiban-cli selfcheck rc=$EDGE_RC emitted no complete schema_version=1 report (truncated before config.edge_mode or malformed); refusing to (re)start" >&2
                 rm -f -- "$EDGE_REPORT"
                 exit 1
             fi ;;
