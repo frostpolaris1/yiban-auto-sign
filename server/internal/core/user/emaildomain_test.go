@@ -99,11 +99,15 @@ func TestEmbeddedBlocklistTable(t *testing.T) {
 		if d != NormalizeEmailDomain(d) {
 			t.Errorf("内嵌表项未归一: %q", d)
 		}
+		if !strings.Contains(d, ".") {
+			t.Errorf("内嵌表项应为完整域名而非裸 TLD: %q", d)
+		}
 	}
 	if len(seen) != len(embeddedEmailBlocklist) {
 		t.Errorf("解析表(%d)与原始行数(%d)不一致", len(embeddedEmailBlocklist), len(seen))
 	}
 	// 占位域红线 + 合法大厂域抽样 + 已确认的误收项，一律不得在表内。
+	// 判据与精选表守卫对齐：祖先命中（sub.example.com 也红），不是仅精确匹配。
 	forbidden := []string{
 		"example.com", "example.org", "example.net", "example.test", "example.invalid",
 		"other.invalid", "evil.test", "missing.invalid", "localhost",
@@ -111,9 +115,11 @@ func TestEmbeddedBlocklistTable(t *testing.T) {
 		"icloud.com", "mail.com", "21cn.com", "gmx.com", "mail.ru", "yandex.ru",
 		"airmail.cc", "fmail.org",
 	}
-	for _, d := range forbidden {
-		if embeddedEmailBlocklist[d] {
-			t.Errorf("内嵌表不得收: %q", d)
+	for _, d := range lines {
+		for _, fb := range forbidden {
+			if d == fb || strings.HasSuffix(d, "."+fb) {
+				t.Errorf("内嵌表不得收: %q 命中 %q", d, fb)
+			}
 		}
 	}
 	// 抽查审查实测漏网的条目已进表。
@@ -158,7 +164,8 @@ func TestPolicyBlocksOneTimeDomains(t *testing.T) {
 			t.Errorf("常规/占位域名应放行: %q", d)
 		}
 	}
-	// 相似字形不得误伤：仅祖先匹配，不做子串/子域匹配。
+	// 匹配只认祖先：表内域的真子域被拦（上面已钉 sub.Mailinator.com），
+	// 而「含表内域子串」的近似新注册域（mymailinator.com）不得误伤。
 	// 注意 notmailinator.com 与 mailinator.org 本身就在上游快照表内，
 	// 不能拿来当本条的样本。
 	if !p.Allow("mymailinator.com") || !p.Allow("mailinator.co") {
