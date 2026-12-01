@@ -373,8 +373,9 @@ func TestDoctorFixTextCarriesRunnableCommand(t *testing.T) {
 	}
 }
 
-// 注册守卫的形态分级：off×公网=WARN（直挂与代理基址两路都咬）；
-// off×回环/私网=不告警；on=不告警；注册关=不告警；坏配置=SKIP。
+// 注册守卫的形态分级（8 组合）：off×公网=WARN（直挂与代理基址两路都咬）；
+// off×回环=也 WARN——回环无法排除 Tunnel/反代前置，fail-closed；
+// off×私网=仅提示不告警；on=不告警；注册关=不告警；坏配置=SKIP。
 func TestDoctorRegistrationGuardCombinations(t *testing.T) {
 	base := func(over map[string]string) fakeSource {
 		src := fakeSource{
