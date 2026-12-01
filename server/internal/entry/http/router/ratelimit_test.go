@@ -309,3 +309,31 @@ func TestLoginFloodDoesNotStarveCreate(t *testing.T) {
 		t.Fatalf("登录桶打满后建号 = %d, want 401（不受通用 IP 闸影响）; body=%q", create.Code, create.Body.String())
 	}
 }
+
+// 建号闸只认 POST：同路径 GET 列表不得被建号桶掐断。
+// 回归钉——1/1 的建号桶下 GET 连发仍放行；GET 不占额度，
+// 首条 POST 才消耗令牌、次条 POST 才 429。
+func TestAccountListGETNotHitByCreateGate(t *testing.T) {
+	svc := &countingAuth{}
+	guard := &ratelimit.Guard{
+		IP:      mustLimiter(t, ratelimit.Quota{PerMinute: 1000, Burst: 1000}),
+		Account: mustLimiter(t, ratelimit.Quota{PerMinute: 1000, Burst: 1000}),
+		Create:  mustLimiter(t, ratelimit.Quota{PerMinute: 1, Burst: 1}),
+	}
+	engine := newLimitedEngine(t, svc, guard)
+	for i := 0; i < 4; i++ {
+		rec := serve(engine, httptest.NewRequest(http.MethodGet, "/api/accounts", nil))
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("GET /api/accounts 第 %d 次 = 429，建号桶误盖读面", i+1)
+		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("GET 第 %d 次 status = %d, want 401; body=%q", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := serve(engine, httptest.NewRequest(http.MethodPost, "/api/accounts", strings.NewReader("{}"))); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET 连发后首条 POST = %d, want 401（GET 不得占建号额度）; body=%q", rec.Code, rec.Body.String())
+	}
+	if rec := serve(engine, httptest.NewRequest(http.MethodPost, "/api/accounts", strings.NewReader("{}"))); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("次条 POST = %d, want 429（建号闸仍须咬住）", rec.Code)
+	}
+}

@@ -242,9 +242,10 @@ var rateLimitedPaths = map[string]struct{}{
 	"/api/accounts/batch/sign":      {},
 }
 
-// createLimitedPaths 是建号面端点，走独立的每 IP 桶。
+// createLimitedPaths 是建号面端点，仅 POST 走独立的每 IP 桶。
 // 与通用桶分开：批量建号打不满登录/签到额度，反之亦然；
 // 阈值（缺省 10/分钟）比通用 60/分钟紧，专防注册脚本刷号。
+// 同路径的 GET 是列表读面，不受建号闸影响。
 var createLimitedPaths = map[string]struct{}{
 	"/api/accounts": {},
 }
@@ -275,11 +276,15 @@ func (s *server) clientMeta() gin.HandlerFunc {
 	}
 }
 
-// ipGateFor 返回该路径应使用的每 IP 判定，nil 表示不限流。
-// 建号面命中独立桶，其余受限路径命中通用桶。
-func (s *server) ipGateFor(path string) func(string, []string) (bool, time.Duration) {
-	if _, ok := createLimitedPaths[path]; ok {
-		return s.rateLimit.AllowCreateIP
+// ipGateFor 返回该请求应使用的每 IP 判定，nil 表示不限流。
+// 建号面命中独立桶——只认 POST：GET /api/accounts 与建号同路径，
+// 若不按方法分发，正常列账号也会被 10/分钟掐断。
+// 其余受限路径命中通用桶（表内路径在路由注册面上只有 POST 方法）。
+func (s *server) ipGateFor(method, path string) func(string, []string) (bool, time.Duration) {
+	if method == http.MethodPost {
+		if _, ok := createLimitedPaths[path]; ok {
+			return s.rateLimit.AllowCreateIP
+		}
 	}
 	if _, ok := rateLimitedPaths[path]; ok {
 		return s.rateLimit.AllowIP
@@ -291,7 +296,7 @@ func (s *server) ipGateFor(path string) func(string, []string) (bool, time.Durat
 // 未认证洪水不得先付一次会话查询或一次请求体绑定。
 func (s *server) rateLimitInbound() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		allow := s.ipGateFor(c.FullPath())
+		allow := s.ipGateFor(c.Request.Method, c.FullPath())
 		if allow == nil {
 			c.Next()
 			return

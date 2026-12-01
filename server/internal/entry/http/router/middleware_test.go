@@ -72,13 +72,17 @@ func TestCreatePathUsesSeparateIPGate(t *testing.T) {
 		}
 	}
 	s := &server{}
-	if fn := s.ipGateFor("/api/accounts"); fn == nil {
-		t.Fatal("/api/accounts 未被分发到任何 IP 闸")
+	if fn := s.ipGateFor(http.MethodPost, "/api/accounts"); fn == nil {
+		t.Fatal("POST /api/accounts 未被分发到任何 IP 闸")
 	}
-	if fn := s.ipGateFor("/api/auth/login"); fn == nil {
+	// 建号闸只认 POST：同路径 GET 是列表读面，不得落进任何 IP 闸。
+	if fn := s.ipGateFor(http.MethodGet, "/api/accounts"); fn != nil {
+		t.Fatal("GET /api/accounts 不应命中 IP 闸（建号桶误盖读面）")
+	}
+	if fn := s.ipGateFor(http.MethodPost, "/api/auth/login"); fn == nil {
 		t.Fatal("/api/auth/login 未被分发到任何 IP 闸")
 	}
-	if fn := s.ipGateFor("/api/accounts/whatever"); fn != nil {
+	if fn := s.ipGateFor(http.MethodPost, "/api/accounts/whatever"); fn != nil {
 		t.Fatal("非限流路径不应有 IP 闸")
 	}
 }
