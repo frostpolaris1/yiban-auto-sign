@@ -27,10 +27,12 @@ type scriptPage struct {
 }
 
 // scriptedLister 按调用顺序返回预置页，并记录每一次查询。
+// countCalls 钉住导出路径不做全量计数（每页一次 COUNT 是性能回归）。
 type scriptedLister struct {
-	pages   []scriptPage
-	queries []coreaudit.LogQuery
-	err     error
+	pages      []scriptPage
+	queries    []coreaudit.LogQuery
+	countCalls int
+	err        error
 }
 
 func (f *scriptedLister) ListLogs(_ context.Context, query coreaudit.LogQuery) ([]coreaudit.LogRow, string, error) {
@@ -46,6 +48,7 @@ func (f *scriptedLister) ListLogs(_ context.Context, query coreaudit.LogQuery) (
 }
 
 func (f *scriptedLister) CountLogs(context.Context, coreaudit.LogQuery) (int64, error) {
+	f.countCalls++
 	return 0, nil
 }
 
@@ -212,6 +215,9 @@ func TestExportPagesAndEmitsNDJSON(t *testing.T) {
 	if tx.calls != 1 || len(appender.entries) != 1 {
 		t.Fatalf("tx calls/entries = %d/%d, want 1/1", tx.calls, len(appender.entries))
 	}
+	if lister.countCalls != 0 {
+		t.Fatalf("export ran %d COUNT queries, want 0", lister.countCalls)
+	}
 }
 
 // audit.export 行只记过滤条件与行数；过滤词按列表同款口径掩码。
@@ -330,8 +336,40 @@ func TestExportCapTruncates(t *testing.T) {
 	if int64(len(lister.queries)) != appaudit.ExportCap/200 {
 		t.Fatalf("queries = %d, want %d", len(lister.queries), appaudit.ExportCap/200)
 	}
+	if lister.countCalls != 0 {
+		t.Fatalf("capped export ran %d COUNT queries, want 0", lister.countCalls)
+	}
 	if appender.entries[0].Detail["count"] != int64(appaudit.ExportCap) {
 		t.Fatalf("count = %v", appender.entries[0].Detail["count"])
+	}
+}
+
+// 审计只记生效过滤词：大小写敏感的查询侧不改写，记不下的原值退化为占位词。
+// 查询侧的精确匹配（0 行）由 pg e2e 钉住，两侧合起来防伪记。
+func TestExportAuditNeverRewritesFilterWords(t *testing.T) {
+	lister := &scriptedLister{pages: []scriptPage{{rows: nil}}}
+	appender := &recordingAppender{}
+	exporter, _ := newExporter(t, lister, appender)
+	if _, err := exporter.Export(context.Background(), appaudit.ListFilter{
+		Scope:  corescope.Master(),
+		Action: "AUTH.LOGIN",
+		Target: "USER-1",
+		Actor:  " BOB@Example.com ",
+	}, testActor()); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	// 查询侧原样（去首尾空白）进 WHERE：不得被折成小写。
+	if q := lister.queries[0]; q.Action != "AUTH.LOGIN" || q.Target != "USER-1" {
+		t.Fatalf("query filters = %q/%q, want raw values", q.Action, q.Target)
+	}
+	detail := appender.entries[0].Detail
+	// 大写值形状容不下 → 占位词，而不是改写后的 "auth.login"。
+	if detail["action_filter"] != "unmatched" || detail["target_filter"] != "unmatched" {
+		t.Fatalf("detail = %v, want unmatched for raw uppercase", detail)
+	}
+	// actor 走列表同款掩码口径：与真正生效的 WHERE 一致。
+	if detail["actor_filter"] != "b***@example.com" {
+		t.Fatalf("actor_filter = %v, want masked effective label", detail["actor_filter"])
 	}
 }
 

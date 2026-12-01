@@ -126,6 +126,19 @@ func TestAuditLogListActorFilterE2E(t *testing.T) {
 		t.Fatalf("actor A page 3 = %v cursor=%q, want a1 without cursor", idsOf(page3), cursor3)
 	}
 
+	// 过滤词精确匹配、大小写敏感：大写形态查不到小写写入的行。
+	// 与导出审计"记原值或 unmatched、不改写"的口径配对（单测侧钉审计）。
+	caps, _, err := e.audits.ListLogs(e.ctx, coreaudit.LogQuery{Scope: master, Limit: 50, Action: "AUTH.LOGIN"})
+	if err != nil {
+		t.Fatalf("uppercase action ListLogs: %v", err)
+	}
+	if len(caps) != 0 {
+		t.Fatalf("uppercase action rows = %v, want none (case-sensitive WHERE)", idsOf(caps))
+	}
+	if total, err := e.audits.CountLogs(e.ctx, coreaudit.LogQuery{Scope: master, Action: "AUTH.LOGIN"}); err != nil || total != 0 {
+		t.Fatalf("uppercase action CountLogs = (%d, %v), want (0, nil)", total, err)
+	}
+
 	// 非 uuid 文本在仓储层也被 cast 挡下，不会退化成全量。
 	if _, _, err := e.audits.ListLogs(e.ctx, coreaudit.LogQuery{Scope: master, Limit: 50, ActorUserID: "TRUE OR 1=1"}); err == nil {
 		t.Fatal("non-uuid actor_user_id must fail at the repo")

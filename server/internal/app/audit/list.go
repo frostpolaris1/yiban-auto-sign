@@ -47,6 +47,9 @@ type ListFilter struct {
 	Cursor      string
 	Limit       int
 	Scope       corescope.Scope
+	// SkipTotal 供导出等内部分页复用：翻页不需要全量计数，
+	// 置位后 List 不调 CountLogs，Total 恒为 0。
+	SkipTotal bool
 }
 
 // LogPage 是一页审计记录。
@@ -131,10 +134,14 @@ func (r *Reader) List(ctx context.Context, filter ListFilter) (LogPage, error) {
 		return LogPage{}, err
 	}
 	// 总行数忽略游标：同一过滤条件下的全量计数，供响应信封的 total。
-	query.Cursor = ""
-	total, err := r.lister.CountLogs(ctx, query)
-	if err != nil {
-		return LogPage{}, err
+	// SkipTotal 的内部分页调用方（导出）不需要它，省掉每页一次全表 COUNT。
+	var total int64
+	if !filter.SkipTotal {
+		query.Cursor = ""
+		total, err = r.lister.CountLogs(ctx, query)
+		if err != nil {
+			return LogPage{}, err
+		}
 	}
 	// detail 在用例出口统一过掩码：写入时的白名单已挡 PII，
 	// 这里防的是历史行与未来动作的漏网。

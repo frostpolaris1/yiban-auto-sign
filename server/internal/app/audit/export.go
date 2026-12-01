@@ -16,8 +16,11 @@
 // 行数上限 ExportCap；达到上限即截断，Truncated 显式回报，
 // 入口层翻译为 X-Export-Truncated 响应头——截断永不静默。
 // 审计 detail 只记过滤条件与行数（键白名单见 core/audit），
-// 导出的行内容本身不再入链；形状不符的过滤词退化为 "unmatched"
-// 占位词，保证用户输入不会让审计写入失败。
+// 导出的行内容本身不再入链；生效过滤词原样记录、不改写大小写，
+// 形状不符的过滤词退化为 "unmatched" 占位词，
+// 保证用户输入不会让审计写入失败。
+// 翻页走 SkipTotal：行数由收集结果直接得出，
+// 每页一次全表 COUNT 在万行导出下是纯粹的浪费。
 
 package audit
 
@@ -121,6 +124,7 @@ func (e *Exporter) Export(ctx context.Context, filter ListFilter, actor Actor) (
 			Cursor:      cursor,
 			Limit:       exportPageSize,
 			Scope:       filter.Scope,
+			SkipTotal:   true,
 		})
 		if err != nil {
 			return ExportResult{}, err
@@ -190,12 +194,14 @@ type exportLine struct {
 const filterPlaceholder = "unmatched"
 
 // exportDetail 组装 audit.export 的 detail：只含过滤条件与导出行数。
-// 过滤词按 core 的键形状预筛（单一口径），不符即占位词；
-// 时间界先 UTC 归一再格式化，形状由调用侧固定。
+// 记录的是生效过滤词：action/target 与查询侧同为去首尾空白的精确值，
+// 绝不改写大小写（改写会让审计描述一条没发生过的查询）；
+// actor 与查询侧同为掩码口径。按 core 的键形状预筛（单一口径），
+// 形状容不下的原值退化为占位词；时间界先 UTC 归一再格式化。
 func exportDetail(filter ListFilter, actorUserID string, rows int64) map[string]any {
 	detail := map[string]any{"count": rows}
 	set := func(key, raw string) {
-		value := strings.ToLower(strings.TrimSpace(raw))
+		value := strings.TrimSpace(raw)
 		if value == "" {
 			return
 		}
