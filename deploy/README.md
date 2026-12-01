@@ -532,10 +532,12 @@ sudo systemctl restart yiban.service
 `127.0.0.1:47183`），公网网卡上不存在应用端口。形态键 `YIBAN_EDGE_MODE` 的取值
 闭集与拒绝启动判据见 §5.1；本节只讲拓扑怎么选（有无域名、用户是否装客户端），
 每个方案末尾给出对应的形态与代理信任取值。
-容器形态例外：容器内监听 `0.0.0.0:8080`、固定声明 `proxy-tls`，宿主只发布
-`127.0.0.1:8080`，`YIBAN_TRUSTED_PROXIES` 用模板缺省 `172.16.0.0/12,127.0.0.1`
-（§3、§5.1）。**不要把容器监听改回回环——端口发布会直接失效。**
-下文的监听与取值写法是裸机形态；容器部署时三个方案都配在宿主侧。
+容器形态例外在监听不在形态：容器内监听 `0.0.0.0:8080`，形态缺省声明
+`proxy-tls`（前置＝宿主反代终结 TLS），宿主只发布 `127.0.0.1:8080`，
+`YIBAN_TRUSTED_PROXIES` 用模板缺省 `172.16.0.0/12,127.0.0.1`（§3）。宿主侧改按
+方案一回源时该键换成 `tunnel`，按方案三换成 `vpn`——**容器监听保持 `0.0.0.0`
+不动，改回回环端口发布会直接失效**。下文监听与取值写法是裸机形态；
+容器部署时三个方案都配在宿主侧。
 
 #### 方案一：Cloudflare Tunnel（首选，零入站端口）
 
@@ -574,7 +576,9 @@ cloudflared 回源带 `X-Forwarded-For` 与 `CF-Connecting-IP`，限速与登录
 
 前提：域名托管 Cloudflare 且 A/AAAA 记录开启代理（橙云）。TLS 在 Cloudflare
 边缘终结；源站 nginx/caddy 监听**公网 443**（经防火墙只对 Cloudflare 段可达），
-再经本机回环把流量转给应用。
+再经本机回环把流量转给应用。控制台 SSL/TLS 模式必须 **Full (strict)** 并开启
+Always Use HTTPS：Flexible（或放行 http 访客）时边缘会去连源站 **80**——被防火墙
+白名单挡死，表现为 522。
 
 第一道防线——防火墙白名单（真正的防线）：公网入站只放行 Cloudflare 当前 IP 段
 的 443，其余全拒。**IP 段会变动，不要抄死列表**：以
@@ -584,15 +588,20 @@ ufw 命令模板（执行前确认带外访问可用，避免把自己锁在门�
 
 ```bash
 set -euo pipefail
-# 1) 取回 Cloudflare 段并校验非空：空值＝API/网络异常，立即中止，不动防火墙。
-#    jq 缺失时改按 https://www.cloudflare.com/ips/ 手列 CIDR；IPv6 用 ipv6_cidrs。
-cf_v4=$(curl -fsS https://api.cloudflare.com/client/v4/ips | jq -r '.result.ipv4_cidrs[]')
-[ -n "$cf_v4" ] || { echo "Cloudflare 段为空，中止" >&2; exit 1; }
+# 1) 取回 Cloudflare v4/v6 段并校验非空：空值＝API/网络异常，立即中止，不动防火墙。
+#    jq 缺失时改按 https://www.cloudflare.com/ips/ 手列 CIDR。
+ips_json=$(curl -fsS https://api.cloudflare.com/client/v4/ips)
+cf_v4=$(jq -r '.result.ipv4_cidrs[]' <<<"$ips_json")
+cf_v6=$(jq -r '.result.ipv6_cidrs[]' <<<"$ips_json")
+{ [ -n "$cf_v4" ] && [ -n "$cf_v6" ]; } || { echo "Cloudflare 段为空，中止" >&2; exit 1; }
 # 2) 启用前确认管理通道：已放行 22/tcp，或云平台控制台（带外）可用；否则先停下。
 sudo ufw status | grep -qE '^22/' || echo "WARN: 未见 SSH 入站规则，确认带外可达再继续" >&2
-# 3) 改策略：默认拒入站，仅对 Cloudflare 段开 443。
+# 3) 改策略：默认拒入站，仅对 Cloudflare 段开 443（v4＋v6）。
+#    ufw 需 /etc/default/ufw 的 IPV6=yes（缺省即开）。源站即使暂无 AAAA 记录，
+#    v6 循环也无害；留着它，日后加 AAAA 不会踩「规则漏配」的坑。
 sudo ufw default deny incoming
 for cidr in $cf_v4; do sudo ufw allow from "$cidr" to any port 443 proto tcp; done
+for cidr in $cf_v6; do sudo ufw allow from "$cidr" to any port 443 proto tcp; done
 # 4) 启用并逐条核对；确认无误才断开当前会话。
 sudo ufw enable
 sudo ufw status numbered
@@ -610,6 +619,10 @@ server {
     if ($http_cf_connecting_ip = "") { return 444; }
     location / {
         proxy_pass http://127.0.0.1:47183;
+        # Host 必须透传公网域名：缺 Sec-Fetch-Site 的客户端走服务端兜底同源判据
+        # scheme://Host，不透传时 Host 是 127.0.0.1:47183，这类登录回 403。
+        # 同时把 YIBAN_PUBLIC_BASE_URL 设为公网 https 基址（判据与之同源）。
+        proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto https;
         # 前提：防火墙白名单/mTLS 保证连接只来自 Cloudflare，客户端 IP 直接取
         # CF-Connecting-IP。不要用 $proxy_add_x_forwarded_for——那会把边缘 IP 追加成客户端。
@@ -629,7 +642,11 @@ Caddyfile 等价（`handle` 顺序：先拒直连，再回源）：
 		respond "forbidden" 403
 	}
 	handle {
-		reverse_proxy 127.0.0.1:47183
+		reverse_proxy 127.0.0.1:47183 {
+			# 与 nginx 同前提：直连对端是 CF 边缘，缺省 XFF 会追加边缘 IP，这里显式
+			# 取 CF-Connecting-IP（亦可改 trusted_proxies 配 CF 段）。Host 缺省透传。
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+		}
 	}
 }
 ```
@@ -655,7 +672,8 @@ production cookie 是 `Secure`＋`__Host-` 前缀，浏览器在非 https 源直
 # A. Tailscale：serve 在 VPN 边界自动签 tailnet 域证书并终结 TLS，
 #    回源本机回环；应用侧不需要任何公网入口。
 sudo tailscale up
-tailscale serve --bg 47183    # https://<机名>.<tailnet>.ts.net → 127.0.0.1:47183
+sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0.1:47183
+#                                 （tailscaled 以 root 运行需 sudo；rootless 装法可省）
 
 # B. WireGuard／本机反代：nginx/caddy 只绑 VPN 地址收 TLS，回环回源。
 #    listen 100.x.y.z:443 ssl; proxy_pass http://127.0.0.1:47183;
@@ -668,8 +686,9 @@ tailscale serve --bg 47183    # https://<机名>.<tailnet>.ts.net → 127.0.0.1:
 - 防火墙：**WireGuard 的 UDP 监听端口（默认 51820）必须放行入站**，可把源限制为
   对端公网地址（`sudo ufw allow from <对端公网IP> to any port 51820 proto udp`）；
   「全部公网入站拒绝」对 WG 不成立，`wg0.conf` 里再用 AllowedIPs 收网段。
-  Tailscale 无需开端口，但防火墙全拒 UDP 时会退化为 DERP 中继，延迟与带宽明显
-  受损；要保留直连打洞，放行 UDP 41641 出站（缺省即允许）。
+  Tailscale 无需开端口，但防火墙全拒**入站** UDP 时会退化为 DERP 中继，延迟与
+  带宽明显受损；要保留直连打洞，放行**入站** UDP 41641（tailscaled 的监听端口；
+  ufw 缺省允许出站，写「放行出站」是空操作）。
 - 代价：每个使用者都要装客户端；公开注册场景不适用。
 
 #### 源站 IP 泄露自查（发布前必跑）
