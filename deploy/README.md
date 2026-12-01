@@ -626,7 +626,8 @@ sudo systemctl restart yiban.service
    密钥不编译进二进制，也不进镜像、CI 或前端产物。
 6. 形态分级提示：`yiban-cli doctor` 的 `db.registration_guard` 会在
    「公开注册已开启＋Turnstile 关闭＋监听可公网访问」时打 `[WARN]` 并给出
-   建议（配 `on` 或关注册）；回环/私网绑定与注册关闭不告警。该检查只提示，
+   建议（配 `on` 或关注册）；纯回环绑定因无法排除 Tunnel/反代前置，按
+   fail-closed 也告警。注册关闭与私网（VPN/内网）绑定不告警。该检查只提示，
    不影响 doctor 退出码，也不改变注册强制逻辑。
 
 ### 6.3 入站限流（含建号闸）
@@ -644,7 +645,9 @@ sudo systemctl restart yiban.service
 建号单独成闸：批量建号脚本是主要风险面，通用桶的 60/min 对它太松；独立桶
 又保证建号洪峰与登录/签到流量互不挤兑。闸位于会话解析之前，超限请求不进
 口令派生与数据库。批量建号端点不存在——`/api/accounts/batch` 是对既有账号
-施加动作（审核驳回等），走通用桶与它自身的重认证节流。
+施加动作（审核驳回等），不在每 IP 名单内：它受每账号键桶（同账号写操作的
+`account-actions` 桶）限流，且契约对重认证（`current_password`）重复失败
+单独声明 429。
 
 ## 7. 排障
 
