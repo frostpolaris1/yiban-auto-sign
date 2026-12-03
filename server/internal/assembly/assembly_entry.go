@@ -87,7 +87,14 @@ func buildRateLimit(cfg *config.Config) (*ratelimit.Guard, error) {
 	if err != nil {
 		return nil, fmt.Errorf("assembly: account rate limit: %w", err)
 	}
-	return &ratelimit.Guard{IP: ip, Account: account, Trusted: trusted}, nil
+	// 建号面独立桶：批量注册脚本打不穿通用 60/min，也不与签到互相占额度。
+	create, err := ratelimit.NewThrottle(ratelimit.Quota{
+		PerMinute: cfg.RateCreatePerMin, Burst: cfg.RateCreateBurst,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("assembly: create rate limit: %w", err)
+	}
+	return &ratelimit.Guard{IP: ip, Account: account, Create: create, Trusted: trusted}, nil
 }
 
 // buildMailTestThrottle 构造测试邮件的每管理员冷却。

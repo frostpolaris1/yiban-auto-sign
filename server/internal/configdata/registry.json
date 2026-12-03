@@ -280,6 +280,24 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_RATE_CREATE_BURST": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 5,
+    "group": ["节流"],
+    "doc": "建号路径（POST /api/accounts）每个客户端 IP 的突发桶容量",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_RATE_CREATE_PER_MIN": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 10,
+    "group": ["节流"],
+    "doc": "建号路径（POST /api/accounts）每个客户端 IP 每分钟允许的请求数；独立于通用 IP 桶，超限 429",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_RATE_IP_BURST": {
     "type": "int",
     "domain": [1, 6000],

@@ -675,6 +675,30 @@ sudo systemctl restart yiban.service
    日志只出现校验结果与错误码，不出现令牌或私钥。
 5. 轮换：在 Cloudflare 侧 roll secret，改文件、重启即可，无需重新构建——
    密钥不编译进二进制，也不进镜像、CI 或前端产物。
+6. 形态分级提示：`yiban-cli doctor` 的 `db.registration_guard` 会在
+   「公开注册已开启＋Turnstile 关闭＋监听可公网访问」时打 `[WARN]` 并给出
+   建议（配 `on` 或关注册）；纯回环绑定因无法排除 Tunnel/反代前置，按
+   fail-closed 也告警。注册关闭与私网（VPN/内网）绑定不告警。该检查只提示，
+   不影响 doctor 退出码，也不改变注册强制逻辑。
+
+### 6.3 入站限流（含建号闸）
+
+总开关 `YIBAN_RATE_LIMIT_ENABLE`（缺省 `true`；production 下关它是启动错误）。
+进程内令牌桶，单实例语义；多实例部署时限流只在各进程内成立。
+超限一律回 HTTP 429 `rate_limited`（带 `Retry-After` 秒数）。三个独立桶：
+
+| 桶 | 键（缺省） | 覆盖路由 |
+|---|---|---|
+| 通用每 IP | `YIBAN_RATE_IP_PER_MIN`（60）/ `YIBAN_RATE_IP_BURST`（20） | 登录、注册、忘记密码、重置、改密、`/api/me/restore`、`/api/accounts/detect`、`/api/accounts/:id/verify`、`/api/accounts/:id/person-name`、`/api/accounts/:id/sign`、`/api/accounts/batch/sign` |
+| 每账号键 | `YIBAN_RATE_ACCOUNT_PER_MIN`（10）/ `YIBAN_RATE_ACCOUNT_BURST`（5） | 按规范化邮箱、令牌摘要、用户/账号 id 等账号键计数（登录失败、改密、账号写操作等） |
+| 建号每 IP | `YIBAN_RATE_CREATE_PER_MIN`（10）/ `YIBAN_RATE_CREATE_BURST`（5） | 仅 `POST /api/accounts` |
+
+建号单独成闸：批量建号脚本是主要风险面，通用桶的 60/min 对它太松；独立桶
+又保证建号洪峰与登录/签到流量互不挤兑。闸位于会话解析之前，超限请求不进
+口令派生与数据库。批量建号端点不存在——`/api/accounts/batch` 是对既有账号
+施加动作（审核驳回等），不在每 IP 名单内：它受每账号键桶（同账号写操作的
+`account-actions` 桶）限流，且契约对重认证（`current_password`）重复失败
+单独声明 429。
 
 ### 6.3 指标端点（/metrics：同机 cron 抓取与阈值告警）
 

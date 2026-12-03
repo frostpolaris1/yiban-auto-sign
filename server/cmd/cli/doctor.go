@@ -25,6 +25,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -46,13 +48,15 @@ const diskFloorBytes = uint64(1) << 30 // 1 GiB
 const clockSkewLimit = 2 * time.Second
 
 // checkRow 是一条检查的结果。
+// warn 是咨询级：渲染 [WARN] 并给出建议，但不计入 failed、不影响退出码。
 type checkRow struct {
 	name   string
 	title  string
 	fail   bool
 	skip   bool
+	warn   bool
 	detail string // 事实与数字；SKIP 时是跳过原因
-	fix    string // 修复命令；FAIL 时必填
+	fix    string // 修复命令；FAIL 必填，WARN 时是建议
 }
 
 // report 是一次体检的汇总。
@@ -70,13 +74,33 @@ func (r report) text() string {
 			fmt.Fprintf(&b, "[FAIL] %-18s %s：%s\n       修复: %s\n", row.name, row.title, row.detail, row.fix)
 		case row.skip:
 			fmt.Fprintf(&b, "[SKIP] %-18s %s：%s\n", row.name, row.title, row.detail)
+		case row.warn:
+			fmt.Fprintf(&b, "[WARN] %-18s %s：%s\n", row.name, row.title, row.detail)
+			if row.fix != "" {
+				fmt.Fprintf(&b, "       建议: %s\n", row.fix)
+			}
 		default:
 			fmt.Fprintf(&b, "[ OK ] %-18s %s：%s\n", row.name, row.title, row.detail)
 		}
 	}
-	fmt.Fprintf(&b, "汇总：%d 过 / %d 败 / %d 跳\n",
-		len(r.rows)-r.failed-countSkips(r.rows), r.failed, countSkips(r.rows))
+	warns := countWarns(r.rows)
+	suffix := ""
+	if warns > 0 {
+		suffix = fmt.Sprintf(" / %d 警", warns)
+	}
+	fmt.Fprintf(&b, "汇总：%d 过 / %d 败 / %d 跳%s\n",
+		len(r.rows)-r.failed-countSkips(r.rows)-warns, r.failed, countSkips(r.rows), suffix)
 	return b.String()
+}
+
+func countWarns(rows []checkRow) int {
+	n := 0
+	for _, r := range rows {
+		if r.warn {
+			n++
+		}
+	}
+	return n
 }
 
 func countSkips(rows []checkRow) int {
@@ -274,6 +298,7 @@ var checks = []check{
 	{"db.egress", "出口表非空", checkEgress},
 	{"db.school_tasks", "存在启用的签到任务", checkSchoolTasks},
 	{"db.no_running", "无 running 僵尸行", checkNoRunning},
+	{"db.registration_guard", "公开注册人机验证告警", checkRegistrationGuard},
 	{"fs.photo_dir", "photo 目录可写", checkPhotoDir},
 	{"fs.disk", "photo 目录所在盘水位", checkDisk},
 	{"fs.photo_owner", "photo 目录属主与服务用户一致", checkPhotoOwner},
@@ -765,6 +790,124 @@ func checkNoRunning(ctx context.Context, p *probe) checkRow {
 			fix: `服务运行中属正常，请在停机后重跑本检查；停机后仍残留则重启服务（启动自动回收），仍残留再人工把 running 行重置回 pending`}
 	}
 	return checkRow{detail: "无 running 行"}
+}
+
+// registrationEnabledWhere 是 settings 表的登记读取形状（probe.go 白名单同名）。
+const registrationEnabledWhere = "key = $1 AND value = $2"
+
+// 建号守卫的 settings 事实源：adapters/pg/settings.go 的注册开关，
+// 值按 strconv.FormatBool 写入，判定口径与 booleanSetting 一致。
+const (
+	registrationKey  = "registration.enabled"
+	registrationOpen = "true"
+)
+
+// checkRegistrationGuard 是咨询级检查（永不 FAIL，不改注册强制逻辑）：
+// 公开注册开启 + 人机验证 off ⇒ WARN「公开注册却无人机验证」。
+// 可公网（绑定或声明基址）直接告警；回环双信号因无法排除 Tunnel/反代
+// 前置，按 fail-closed 也告警——形态区分要等 #433 合并后收编为
+// coreedge.Judge，不留双判据。
+// 私网/链路本地绑定（VPN、内网）仅提示，不告警。
+// 底本尚无 core/edge 形态键，公网可达由双信号推断：绑定地址与声明基址；
+// 反向代理/隧道形态监听常在回环后，只有 YIBAN_PUBLIC_BASE_URL 能看出来，
+// 两侧取「或」。
+func checkRegistrationGuard(ctx context.Context, p *probe) checkRow {
+	// 先过 db.dsn 前置：db.* 检查在库不可达时必须点名 db.dsn 再 SKIP。
+	h, skip := openDBOrSkip(ctx, p)
+	if h == nil {
+		return skip
+	}
+	defer h.Close()
+	cfg, err := config.LoadFrom(p.src)
+	if err != nil {
+		return checkRow{skip: true, detail: "跳过：配置不可加载（见 env.config）"}
+	}
+	n, err := h.Count(ctx, "settings", registrationEnabledWhere, registrationKey, registrationOpen)
+	if err != nil {
+		return checkRow{skip: true, detail: "跳过：读注册开关失败: " + err.Error()}
+	}
+	if n == 0 {
+		return checkRow{detail: "公开注册未开启，无人机验证风险面"}
+	}
+	switch cfg.TurnstileMode {
+	case config.TurnstileModeOn:
+		return checkRow{detail: "公开注册已开人机验证（on）"}
+	case config.TurnstileModeLog:
+		return checkRow{detail: "人机验证停在 log：只记不拦，链路核对无误后建议转 on"}
+	}
+	bind := classifyHost(listenerBindHost(cfg.HTTPAddr))
+	base := classifyHost(baseURLHost(cfg.PublicBaseURL))
+	if bind == reachPublic || base == reachPublic {
+		return checkRow{warn: true,
+			detail: fmt.Sprintf("公开注册已开启且人机验证关闭，部署形态可公网访问（绑定 %s / 基址 %s）",
+				cfg.HTTPAddr, cfg.PublicBaseURL),
+			fix: "配 YIBAN_TURNSTILE_MODE=on 与两把 YIBAN_TURNSTILE_* 密钥，或在管理端关闭公开注册"}
+	}
+	if bind == reachPrivate || base == reachPrivate {
+		return checkRow{detail: "回环外仅私网/链路本地（VPN 或内网形态），公网不可达：仅提示，可酌情开人机验证"}
+	}
+	// 纯回环且未声明对外基址：本机形态与「Tunnel/反代前置」在配置面上
+	// 不可区分（隧道连接器同样绑回环）。不确定即告警（fail-closed）。
+	return checkRow{warn: true,
+		detail: "回环监听且未声明对外基址：无法排除 Tunnel/反代前置，不能确认公网不可达（fail-closed 告警）",
+		fix: "有公网前置：配 YIBAN_PUBLIC_BASE_URL 指向对外源并建议开 YIBAN_TURNSTILE_MODE=on；" +
+			"纯本机使用：忽略本告警（不影响退出码），或在管理端关闭公开注册"}
+}
+
+// reachClass 是主机在「是否可被公网访问」维度上的分类。
+type reachClass int
+
+const (
+	reachPublic reachClass = iota
+	reachLoopback
+	reachPrivate
+)
+
+// classifyHost 把主机名/IP 归入回环、私网或公网。
+// 判据对齐边缘形态口径：只认字面 localhost 与回环 IP 字面量，
+// *.localhost 与解析失败不算回环（fail-closed 到公网一侧）；
+// 私网与链路本地算 VPN/LAN。
+func classifyHost(host string) reachClass {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if name == "" {
+		return reachPublic // 空主机（":8080"）绑全部接口
+	}
+	if name == "localhost" {
+		return reachLoopback
+	}
+	ip, err := netip.ParseAddr(name)
+	if err != nil {
+		return reachPublic // 域名或异常值：按可公网判
+	}
+	switch {
+	case ip.IsLoopback():
+		return reachLoopback
+	case ip.IsPrivate() || ip.IsLinkLocalUnicast():
+		return reachPrivate
+	default:
+		return reachPublic // 含 unspecified（0.0.0.0/::）与公网 IP
+	}
+}
+
+// listenerBindHost 取监听地址的主机段；无端口形态按整体是主机处理。
+func listenerBindHost(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return strings.Trim(addr, "[]")
+}
+
+// baseURLHost 取绝对基址的主机段（去端口与 IPv6 括号）；解析失败返回原串，
+// 交给 classifyHost 的 fail-closed 分支。
+func baseURLHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	if host, _, err := net.SplitHostPort(u.Host); err == nil {
+		return host
+	}
+	return strings.Trim(u.Host, "[]")
 }
 
 func checkPhotoDir(_ context.Context, p *probe) checkRow {

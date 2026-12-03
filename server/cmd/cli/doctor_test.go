@@ -201,6 +201,10 @@ type faultCase struct {
 	skipWindows string // 非 Windows 才能注入时写明原因
 }
 
+// advisoryCheck 报告该检查是否设计上不阻断：注入后断言 WARN 并给出建议，
+// 而不是 FAIL。注册守卫是运维提示，公开注册无人机验证不拦 doctor 退出码。
+func advisoryCheck(name string) bool { return name == "db.registration_guard" }
+
 // faultCases 构造故障注入用例表。两个条目要用 t.TempDir()，
 // 所以是函数而不是包级变量；覆盖断言与注入测试共用同一张表。
 func faultCases(t *testing.T) []faultCase {
@@ -260,6 +264,16 @@ func faultCases(t *testing.T) []faultCase {
 				return dirInfo{owner: "postgres", group: "postgres", perm: 0o700}, true
 			}
 		}, ""},
+		{"db.registration_guard", func(p *probe, db *fakeDB) {
+			// 公开注册开启 + 人机验证 off + 公网绑定：命中 WARN。
+			db.rows["settings"] = 1
+			src := fakeSource{}
+			for k, v := range p.src.(fakeSource) {
+				src[k] = v
+			}
+			src["YIBAN_HTTP_ADDR"] = "0.0.0.0:8080"
+			p.src = src
+		}, ""},
 		{"net.http_addr", func(p *probe, _ *fakeDB) {
 			p.tryListen = func(string) (closer, error) { return nil, errors.New("address already in use") }
 			p.httpGet = func(string, string) (int, error) { return 0, errors.New("refused") }
@@ -283,6 +297,18 @@ func TestDoctorFaultInjectionHitsEachCheck(t *testing.T) {
 			tc.inject(p, db)
 			rep := runChecks(context.Background(), p)
 			row := rowOf(t, rep, tc.name)
+			if advisoryCheck(tc.name) {
+				// 咨询级检查永不 FAIL：注入故障后命中 WARN 且带建议；
+				// fail 断言在此换成 warn 断言，退出码语义由 !row.fail 钉住。
+				if row.fail || row.skip || !row.warn {
+					t.Fatalf("%s: want WARN after injection, got fail=%v skip=%v warn=%v detail=%q",
+						tc.name, row.fail, row.skip, row.warn, row.detail)
+				}
+				if strings.TrimSpace(row.fix) == "" {
+					t.Fatalf("%s: WARN 也要给出修复建议", tc.name)
+				}
+				return
+			}
 			if !row.fail {
 				t.Fatalf("%s: want FAIL after injection, got detail=%q fix=%q", tc.name, row.detail, row.fix)
 			}
@@ -386,6 +412,149 @@ func TestDoctorFixTextCarriesRunnableCommand(t *testing.T) {
 	row := rowOf(t, rep, "env.pepper")
 	if !strings.Contains(row.fix, "openssl rand") {
 		t.Fatalf("env.pepper fix = %q, want an openssl command", row.fix)
+	}
+}
+
+// 注册守卫的形态分级（8 组合）：off×公网=WARN（直挂与代理基址两路都咬）；
+// off×回环=也 WARN——回环无法排除 Tunnel/反代前置，fail-closed；
+// off×私网=仅提示不告警；on=不告警；注册关=不告警；坏配置=SKIP。
+func TestDoctorRegistrationGuardCombinations(t *testing.T) {
+	base := func(over map[string]string) fakeSource {
+		src := fakeSource{
+			"YIBAN_ENV":            "production",
+			"YIBAN_HASH_PEPPER":    testPepper,
+			"YIBAN_CREDENTIAL_KEY": testKeyB64,
+			"YIBAN_DATABASE_URL":   "postgres://u:p@127.0.0.1:5432/db",
+			"YIBAN_TZ":             "UTC",
+			"YIBAN_HTTP_ADDR":      "127.0.0.1:0",
+		}
+		for k, v := range over {
+			src[k] = v
+		}
+		return src
+	}
+	cases := []struct {
+		name    string
+		src     fakeSource
+		enabled bool
+		warn    bool
+		skip    bool
+		needles []string
+	}{
+		{"off×公网直挂", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080"}), true, true, false,
+			[]string{"人机验证关闭", "YIBAN_TURNSTILE_MODE=on"}},
+		{"off×代理基址公网", base(map[string]string{"YIBAN_PUBLIC_BASE_URL": "https://yiban.example.com"}), true, true, false,
+			[]string{"可公网访问"}},
+		{"off×回环→fail-closed 告警", base(nil), true, true, false,
+			[]string{"回环监听", "Tunnel"}},
+		{"off×回环+显式回环基址→仍告警", base(map[string]string{
+			"YIBAN_PUBLIC_BASE_URL": "http://127.0.0.1:47183",
+		}), true, true, false, []string{"无法排除"}},
+		{"off×私网", base(map[string]string{"YIBAN_HTTP_ADDR": "10.8.0.5:8080"}), true, false, false,
+			[]string{"私网"}},
+		{"on×公网", base(map[string]string{
+			"YIBAN_HTTP_ADDR":          "0.0.0.0:8080",
+			"YIBAN_TURNSTILE_MODE":     "on",
+			"YIBAN_TURNSTILE_SITE_KEY": "site-x",
+			"YIBAN_TURNSTILE_SECRET":   "secret-x",
+		}), true, false, false, []string{"已开人机验证"}},
+		{"注册关闭×公网", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080"}), false, false, false,
+			[]string{"未开启"}},
+		{"坏配置→SKIP", base(map[string]string{"YIBAN_HASH_PEPPER": "short"}), true, false, true,
+			[]string{"env.config"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, db := healthyProbe(t)
+			p.src = tc.src
+			if tc.enabled {
+				db.rows["settings"] = 1
+			} else {
+				delete(db.rows, "settings")
+			}
+			rep := runChecks(context.Background(), p)
+			row := rowOf(t, rep, "db.registration_guard")
+			if tc.skip {
+				if !row.skip || !strings.Contains(row.detail, tc.needles[0]) {
+					t.Fatalf("want SKIP 点名 %q, got skip=%v detail=%q", tc.needles[0], row.skip, row.detail)
+				}
+				return
+			}
+			if row.skip {
+				t.Fatalf("want 运行, got SKIP: %q", row.detail)
+			}
+			for _, needle := range tc.needles {
+				if !strings.Contains(row.detail+row.fix, needle) {
+					t.Fatalf("detail+fix = %q|%q, want 含 %q", row.detail, row.fix, needle)
+				}
+			}
+			if row.warn != tc.warn {
+				t.Fatalf("warn = %v, want %v (fail=%v detail=%q)", row.warn, tc.warn, row.fail, row.detail)
+			}
+			if row.fail {
+				t.Fatalf("advisory 检查不得 FAIL: %q", row.detail)
+			}
+		})
+	}
+}
+
+// 形态分类与边缘口径对齐：只认字面 localhost 与回环 IP 字面量；
+// 空主机/unspecified/公网 IP/域名都算可公网；*.localhost 不算回环。
+func TestDoctorListenerClassification(t *testing.T) {
+	cases := []struct {
+		host string
+		want reachClass
+	}{
+		{"", reachPublic},
+		{"localhost", reachLoopback},
+		{"LOCALHOST.", reachLoopback},
+		{"127.0.0.1", reachLoopback},
+		{"::1", reachLoopback},
+		{"0.0.0.0", reachPublic},
+		{"::", reachPublic},
+		{"203.0.113.7", reachPublic},
+		{"yiban.example.com", reachPublic},
+		{"app.localhost", reachPublic},
+		{"10.8.0.5", reachPrivate},
+		{"192.168.1.2", reachPrivate},
+		{"169.254.9.9", reachPrivate},
+		{"fc00::1", reachPrivate},
+	}
+	for _, tc := range cases {
+		if got := classifyHost(tc.host); got != tc.want {
+			t.Errorf("classifyHost(%q) = %d, want %d", tc.host, got, tc.want)
+		}
+	}
+	if got := listenerBindHost("127.0.0.1:47183"); got != "127.0.0.1" {
+		t.Fatalf("listenerBindHost 带端口 = %q", got)
+	}
+	if got := listenerBindHost(":8080"); got != "" {
+		t.Fatalf("listenerBindHost 空主机 = %q, want 空串", got)
+	}
+	if got := baseURLHost("https://yiban.example.com:8443/reset"); got != "yiban.example.com" {
+		t.Fatalf("baseURLHost = %q", got)
+	}
+	if got := baseURLHost("http://[::1]:47183"); got != "::1" {
+		t.Fatalf("baseURLHost IPv6 = %q", got)
+	}
+}
+
+// WARN 行渲染：[WARN] 标记、建议命令、汇总的警数独立计；不计败。
+func TestDoctorWarnRowRenders(t *testing.T) {
+	rep := report{rows: []checkRow{
+		{name: "db.registration_guard", title: "公开注册人机验证告警", warn: true,
+			detail: "公开注册已开启且人机验证关闭", fix: "配 YIBAN_TURNSTILE_MODE=on"},
+		{name: "env.pepper", title: "pepper", detail: "ok"},
+	}}
+	out := rep.text()
+	if !strings.Contains(out, "[WARN]") {
+		t.Fatalf("缺 [WARN] 标记:\n%s", out)
+	}
+	if !strings.Contains(out, "建议: 配 YIBAN_TURNSTILE_MODE=on") {
+		t.Fatalf("WARN 行缺建议:\n%s", out)
+	}
+	if !strings.Contains(out, "汇总：1 过 / 0 败 / 0 跳 / 1 警") {
+		t.Fatalf("汇总未把警独立计数:\n%s", out)
 	}
 }
 

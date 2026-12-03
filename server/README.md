@@ -340,6 +340,8 @@ Canonical runtime files:
 | `YIBAN_RATE_IP_BURST` | no | `20` | burst bucket per client IP |
 | `YIBAN_RATE_ACCOUNT_PER_MIN` | no | `10` | requests per minute per account key: normalized email, token digest, user id or account id |
 | `YIBAN_RATE_ACCOUNT_BURST` | no | `5` | burst bucket per account key |
+| `YIBAN_RATE_CREATE_PER_MIN` | no | `10` | requests per minute per client IP on `POST /api/accounts` only, in a bucket separate from `YIBAN_RATE_IP_*` so account-creation floods neither share nor starve the general inbound gate |
+| `YIBAN_RATE_CREATE_BURST` | no | `5` | burst bucket for that account-creation IP gate |
 | `YIBAN_TRUSTED_PROXIES` | no | empty | comma-separated CIDRs of reverse proxies allowed to set `X-Forwarded-For` and `X-Forwarded-Proto`. The proto decides the login origin scheme when TLS terminates outside the app. Empty trusts no header; a bare IP is a single-host prefix. An invalid value stops startup. |
 | `YIBAN_KDF_CONCURRENCY` | no | `4` | process-wide cap on concurrent Argon2id hashes (1..64). Each hash costs about 19 MiB, so the cap bounds memory. |
 | `YIBAN_TASK_LEASE_SEC` | no | `120` | lease in seconds for a claimed signing task (30..3600). A running row past its lease is returned to pending by the reclaim pass. Keep it well above the slowest provider round trip: it is the only bound that works when a provider ignores context cancellation. |

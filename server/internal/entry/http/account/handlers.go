@@ -478,12 +478,17 @@ func (h *Handler) DeviceRefresh(c *gin.Context, id oapi.AccountID, _ oapi.Accoun
 
 // Batch 实现 POST /api/accounts/batch。
 // 角色门槛（master/admin）与逐条作用域判定都在用例层，本层不重判。
+// 每属主桶与建号/改号共用：按请求计 1 次、不按行计——按行会让一次
+// 10 条的批量吃掉 10 格配额，桶容量对调用方反而不可预测。
 // 二次口令与单条危险操作同形：缺失 400、错误 403、连续失败 429；
 // 失败零写入——用例不被调用，任何一条都不落库不审计。
 // 响应 items 与请求 ids 同序；单条失败不阻断后续。
 func (h *Handler) Batch(c *gin.Context, _ oapi.AccountBatchParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if h.accountRateLimited(c, actor.UserID) {
 		return
 	}
 	var body oapi.AccountBatchRequest
@@ -691,7 +696,7 @@ func decode(c *gin.Context, target any) bool {
 	return true
 }
 
-// accountRateLimited 按属主限制建号与改号的频率。
+// accountRateLimited 按属主限制建号、改号与批量动作的频率。
 // 拒绝时写 Retry-After 与 429；用例不再被调用。
 func (h *Handler) accountRateLimited(c *gin.Context, userID string) bool {
 	if h.limiter == nil {
