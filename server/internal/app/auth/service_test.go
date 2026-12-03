@@ -33,6 +33,9 @@ import (
 
 var testClock = clock.Fixed{T: time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)}
 
+// testHashPepper 满足 appauth.Deps 的 pepper 必填项；本套不测注册 IP。
+var testHashPepper = []byte("0123456789abcdef0123456789abcdef")
+
 type fakeUsers struct {
 	byEmail        map[string]appuser.Record
 	byID           map[string]appuser.Record
@@ -395,6 +398,7 @@ func newHarnessWith(t *testing.T, tune func(*appauth.Deps)) *harness {
 		Clock:         testClock,
 		Quota:         fixedQuota(10000),
 		KDF:           h.kdf,
+		HashPepper:    testHashPepper,
 		// 本套不测日志；未配置投递的警告不污染测试输出。
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

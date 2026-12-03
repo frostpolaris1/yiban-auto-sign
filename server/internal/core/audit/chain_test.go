@@ -510,3 +510,60 @@ func TestEncodeDetailAcceptsWindowOverrideChanges(t *testing.T) {
 		}
 	}
 }
+
+// 取证批新增键（ip_hash 与 audit.export 过滤词）按各自形状放行：
+// 白名单闭合不等于拒绝新形状——每键一条正例，配一条越形负例。
+func TestEncodeDetailForensicsKeys(t *testing.T) {
+	good := map[string]any{
+		"ip_hash":       strings.Repeat("ab", 32),
+		"count":         int64(3),
+		"actor_user_id": "11111111-2222-3333-4444-555555555555",
+		"action_filter": "auth.login",
+		"actor_filter":  "a***@example.com",
+		"target_filter": "account-1",
+		"from_ts":       "2026-11-01T00:00:00Z",
+		"to_ts":         "2026-11-02T08:30:00.500Z",
+	}
+	if _, err := coreaudit.EncodeDetail(good); err != nil {
+		t.Fatalf("取证键正例被拒: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		entry map[string]any
+	}{
+		{"ip hash too short", map[string]any{"ip_hash": "abc"}},
+		{"ip hash with upper case", map[string]any{"ip_hash": strings.Repeat("AB", 32)}},
+		{"actor user id not a uuid", map[string]any{"actor_user_id": "user-7"}},
+		{"action filter with spaces", map[string]any{"action_filter": "auth login"}},
+		{"action filter with upper case", map[string]any{"action_filter": "Auth.Login"}},
+		{"actor filter is a full email", map[string]any{"actor_filter": "alice@example.com"}},
+		{"actor filter over 64 characters", map[string]any{"actor_filter": strings.Repeat("x", 65)}},
+		{"target filter with a slash", map[string]any{"target_filter": "a/b"}},
+		{"from ts not utc z form", map[string]any{"from_ts": "2026-11-01 00:00:00"}},
+		{"to ts with offset", map[string]any{"to_ts": "2026-11-01T00:00:00+08:00"}},
+		{"phone shaped actor", map[string]any{"actor_filter": "13800138000"}},
+	} {
+		if _, err := coreaudit.EncodeDetail(tc.entry); err == nil {
+			t.Fatalf("%s 未被拒绝: %v", tc.name, tc.entry)
+		}
+	}
+}
+
+// DetailStringOK 与 EncodeDetail 同口径：预筛器不能比落库门更宽。
+func TestDetailStringOKMatchesEncode(t *testing.T) {
+	if !coreaudit.DetailStringOK("ip_hash", strings.Repeat("0f", 32)) {
+		t.Fatal("digest must pass the ip_hash rule")
+	}
+	if coreaudit.DetailStringOK("ip_hash", "deadbeef") {
+		t.Fatal("short digest must fail the ip_hash rule")
+	}
+	if coreaudit.DetailStringOK("actor_filter", "alice@example.com") {
+		t.Fatal("full email must fail the actor_filter rule")
+	}
+	if _, err := coreaudit.EncodeDetail(map[string]any{"ip_hash": "deadbeef"}); err == nil {
+		t.Fatal("EncodeDetail must reject what DetailStringOK rejects")
+	}
+	if coreaudit.DetailStringOK("no_such_key", "x") {
+		t.Fatal("unknown key must not pass the pre-screen")
+	}
+}

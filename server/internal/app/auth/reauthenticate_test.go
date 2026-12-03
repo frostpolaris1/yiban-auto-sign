@@ -76,6 +76,7 @@ func newHarnessWithClock(t *testing.T, clk *mutableClock) *harness {
 		Clock:         clk,
 		Quota:         fixedQuota(10000),
 		KDF:           h.kdf,
+		HashPepper:    testHashPepper,
 		Logger:        discardLogger(),
 	})
 	if err != nil {

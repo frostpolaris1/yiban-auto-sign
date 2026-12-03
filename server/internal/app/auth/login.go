@@ -75,6 +75,9 @@ type Deps struct {
 	// KDF 是口令哈希端口。生产必须传限并发实现（coreauth.Bounded）；
 	// 测试可传 PlainHasher 或计数器替身。nil 即构造失败。
 	KDF coreauth.Hasher
+	// HashPepper 是注册审计 ip_hash 的 HMAC 加盐（服务器配置）。
+	// 必填：coreauth.HashIP 对空 pepper 失败关闭；注册不存原始 IP。
+	HashPepper []byte
 	// Mail 投递重置邮件。为 nil 表示 SMTP 未配置：
 	// 令牌照常生成，投递跳过，并留一条显性「未投递」日志。
 	Mail coremail.Sender
@@ -108,6 +111,7 @@ type Service struct {
 	clock         clock.Clock
 	quota         app.QuotaLimits
 	kdf           coreauth.Hasher
+	hashPepper    []byte
 	mail          coremail.Sender
 	mailBase      string
 	log           *slog.Logger
@@ -153,6 +157,8 @@ func NewService(d Deps) (*Service, error) {
 		return nil, errors.New("appauth: nil clock")
 	case d.KDF == nil:
 		return nil, errors.New("appauth: nil KDF")
+	case len(d.HashPepper) == 0:
+		return nil, errors.New("appauth: empty hash pepper")
 	case d.Quota == nil:
 		return nil, errors.New("appauth: nil quota limits")
 	case (d.Human == nil) != (strings.TrimSpace(d.HumanSiteKey) == ""):
@@ -179,6 +185,7 @@ func NewService(d Deps) (*Service, error) {
 		clock:         d.Clock,
 		quota:         d.Quota,
 		kdf:           d.KDF,
+		hashPepper:    d.HashPepper,
 		mail:          d.Mail,
 		mailBase:      mailBase,
 		log:           log,

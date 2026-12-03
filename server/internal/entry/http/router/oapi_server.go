@@ -841,3 +841,12 @@ func (s *server) AuditStatus(c *gin.Context) {
 	}
 	s.audit.AuditStatus(c)
 }
+
+// AuditExport 委托审计 NDJSON 导出。未装配时仍是 501。
+func (s *server) AuditExport(c *gin.Context, params oapi.AuditExportParams) {
+	if s.audit == nil {
+		notImplemented(c)
+		return
+	}
+	s.audit.AuditExport(c, params)
+}

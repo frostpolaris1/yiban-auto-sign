@@ -63,6 +63,7 @@ func (s *buildState) buildAuth() error {
 		Clock:         clk,
 		Quota:         settingsResolver,
 		KDF:           kdf,
+		HashPepper:    cfg.HashPepper,
 		Mail:          mailer,
 		MailBaseURL:     cfg.PublicBaseURL,
 		OfficialDomains: cfg.OfficialDomains,

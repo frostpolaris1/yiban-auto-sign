@@ -89,6 +89,11 @@ func buildSettings(db *pg.DB, audits *pg.AuditRepo, clk clock.Clock,
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("assembly: audit inspector: %w", err)
 	}
+	// 导出复用同一个 reader：过滤与脱敏口径与列表只有一套。
+	exporter, err := appaudit.NewExporter(reader, audits, db, clk)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("assembly: audit exporter: %w", err)
+	}
 	// 库外锚点：路径为空表示未配置，巡检端点不做比对（现行为）。
 	if auditAnchorFile != "" {
 		inspector.WithAnchor(anchoradapter.NewFile(auditAnchorFile)).WithAnchorMeta(audits)
@@ -111,7 +116,9 @@ func buildSettings(db *pg.DB, audits *pg.AuditRepo, clk clock.Clock,
 		WithScheduleSettings(announcementSvc).
 		WithQuotaSettings(announcementSvc).
 		WithMailSettings(announcementSvc)
-	return notifyHandler, systemHandler, audithttp.NewHandler(reader, authz).WithStatus(inspector), announcementSvc, nil
+	return notifyHandler, systemHandler,
+		audithttp.NewHandler(reader, authz).WithStatus(inspector).WithExport(exporter),
+		announcementSvc, nil
 }
 
 // rosterEntries 把适配器的名册条目转成用例视图。
