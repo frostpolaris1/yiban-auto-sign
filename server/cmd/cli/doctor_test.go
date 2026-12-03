@@ -223,6 +223,9 @@ func faultCases(t *testing.T) []faultCase {
 			// 当成生产键判红（.go 注释与字符串都计入扫描面）。
 			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64, "YIBAN_TZ": "UTC", "YIBAN_" + "TYPO_KEY": "1"}
 		}, ""},
+		{"env.edge_mode", func(p *probe, _ *fakeDB) {
+			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64, "YIBAN_HTTP_ADDR": "0.0.0.0:8080"}
+		}, ""},
 		{"db.dsn", func(p *probe, _ *fakeDB) {
 			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64}
 			p.openDB = func(context.Context, string, []byte) (dbHandle, error) {
@@ -285,6 +288,45 @@ func TestDoctorFaultInjectionHitsEachCheck(t *testing.T) {
 			}
 			if strings.TrimSpace(row.fix) == "" {
 				t.Fatalf("%s: FAIL must carry a fix command", tc.name)
+			}
+		})
+	}
+}
+
+func TestDoctorEdgeModeBranches(t *testing.T) {
+	cases := []struct {
+		name       string
+		addr       string
+		mode       string
+		env        string
+		wantFail   bool
+		wantDetail string
+	}{
+		{"loopback-auto", "127.0.0.1:47183", "", "production", false, "回环"},
+		{"public-proxy-tls", "0.0.0.0:8080", "proxy-tls", "production", false, "TLS/VPN"},
+		{"public-tunnel", "0.0.0.0:8080", "tunnel", "production", false, "TLS/VPN"},
+		{"public-vpn", "10.0.0.5:8080", "vpn", "production", false, "TLS/VPN"},
+		{"public-auto", "0.0.0.0:8080", "", "production", true, "未声明"},
+		{"public-plain-dev", "0.0.0.0:8080", "plain-http-dev", "development", false, "仅限开发/测试"},
+		{"public-plain-production", "0.0.0.0:8080", "plain-http-dev", "production", true, "plain-http-dev"},
+		{"public-mode-loopback", "0.0.0.0:8080", "loopback", "production", true, "loopback"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &probe{src: fakeSource{
+				"YIBAN_ENV":       tc.env,
+				"YIBAN_HTTP_ADDR": tc.addr,
+				"YIBAN_EDGE_MODE": tc.mode,
+			}}
+			row := checkEdgeMode(context.Background(), p)
+			if row.fail != tc.wantFail {
+				t.Fatalf("fail = %v, want %v; detail=%q fix=%q", row.fail, tc.wantFail, row.detail, row.fix)
+			}
+			if !strings.Contains(row.detail, tc.wantDetail) {
+				t.Fatalf("detail %q 缺 %q", row.detail, tc.wantDetail)
+			}
+			if tc.wantFail && strings.TrimSpace(row.fix) == "" {
+				t.Fatal("FAIL must carry a fix command")
 			}
 		})
 	}

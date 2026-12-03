@@ -22,6 +22,7 @@ import (
 var wantCheckNames = []string{
 	"config.dsn",
 	"config.http_addr",
+	"config.edge_mode",
 	"config.ui_dir",
 	"config.photo_dir",
 	"db.connect",
@@ -245,6 +246,53 @@ func TestHTTPAddrValidation(t *testing.T) {
 			f.opts.HTTPAddr = tc.addr
 			if got := byName(t, f.run(t), nameConfigHTTPAddr).Status; got != tc.want {
 				t.Fatalf("status = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEdgeModeChecks(t *testing.T) {
+	cases := []struct {
+		name       string
+		addr       string
+		mode       string
+		env        string
+		want       Status
+		wantDetail string
+		wantReason string
+	}{
+		{"loopback-auto", "127.0.0.1:47183", "auto", "production", StatusPass, "回环", ""},
+		{"loopback-v6", "[::1]:47183", "auto", "production", StatusPass, "回环", ""},
+		{"loopback-mode-arbitrary", "127.0.0.1:47183", "plain-http-dev", "production", StatusPass, "回环", ""},
+		{"public-proxy-tls", "0.0.0.0:8080", "proxy-tls", "production", StatusPass, "TLS/VPN", ""},
+		{"public-tunnel", "0.0.0.0:8080", "tunnel", "production", StatusPass, "TLS/VPN", ""},
+		{"public-vpn", "10.0.0.5:8080", "vpn", "production", StatusPass, "TLS/VPN", ""},
+		{"public-auto", "0.0.0.0:8080", "auto", "production", StatusFail, "未声明", "proxy-tls"},
+		{"public-undeclared-empty", "0.0.0.0:8080", "", "production", StatusFail, "未声明", "proxy-tls"},
+		{"public-plain-dev", "0.0.0.0:8080", "plain-http-dev", "development", StatusPass, "仅限开发/测试", ""},
+		{"public-plain-test", "0.0.0.0:8080", "plain-http-dev", "test", StatusPass, "仅限开发/测试", ""},
+		{"public-plain-production", "0.0.0.0:8080", "plain-http-dev", "production", StatusFail, "plain-http-dev", "proxy-tls"},
+		{"public-mode-loopback", "0.0.0.0:8080", "loopback", "production", StatusFail, "loopback", "127.0.0.1"},
+		{"unknown-mode", "0.0.0.0:8080", "trust-me", "production", StatusFail, "不是可选值", "plain-http-dev"},
+		{"empty-addr", "", "auto", "production", StatusSkip, "config.http_addr", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			f.opts.HTTPAddr = tc.addr
+			f.opts.EdgeMode = tc.mode
+			f.opts.Env = tc.env
+			c := byName(t, f.run(t), nameConfigEdge)
+			if c.Status != tc.want {
+				t.Fatalf("%s = %+v, want %s", nameConfigEdge, c, tc.want)
+			}
+			if !strings.Contains(c.Detail, tc.wantDetail) {
+				t.Fatalf("detail %q 缺 %q", c.Detail, tc.wantDetail)
+			}
+			if tc.want == StatusFail {
+				if strings.TrimSpace(c.Hint) == "" || !strings.Contains(c.Hint, tc.wantReason) {
+					t.Fatalf("FAIL hint = %q, want 含 %q", c.Hint, tc.wantReason)
+				}
 			}
 		})
 	}

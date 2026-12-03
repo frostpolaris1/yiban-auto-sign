@@ -7,8 +7,9 @@
 #   1. 参数与用法检查（签名三件、--server-bin 等，均在任何写入之前）
 #   2. flock（<安装位>.lock）与输入快照（root 私有暂存目录，防 TOCTOU）
 #   3. 签名发布物校验（信任锚 → 验签 → sha256 对账 → 版本下限）
-#   4. 自检门：yiban-cli selfcheck --json（U1 判据）。任何 FAIL → exit 2，
-#      不停服、不写安装位、不留暂存件
+#   4. 自检门：已装 yiban-cli selfcheck --json（U1 判据）。任何 FAIL → exit 2，
+#      不停服、不写安装位、不留暂存件；随后边缘形态门用暂存的新 CLI
+#      再判一次 config.edge_mode（见下）
 #   5. 预检：数据库连接角色必须有 CREATEDB（未给 --no-restore-db 时），
 #      否则失败后无法回库 → exit 2，不开始
 #   6. 统一备份：pg_dump -Fc + pg_restore --list 校验 + 行数/版本记录；
@@ -63,6 +64,22 @@
 #   - 已安装 CLI 不支持 selfcheck（U1 之前的发布件）→ exit 2，提示先升到
 #     含 U1 的发布件。自检不可用不等于绿。
 #   - --selfcheck-only 不取锁、不写任何文件，只打印摘要与失败项。
+#
+# 边缘形态门（修首升级假绿）：
+#   - 主门用已装旧 CLI，而旧 CLI 没有 config.edge_mode 行：公网明文＋未声明
+#     形态的首次升级会假绿通过，装上新二进制后才在 systemctl restart 爆。
+#   - 主门之后追加：用**暂存的新 CLI**（$SNAP_CLI；签名发布件此时已过
+#     sha256 对账，--allow-unsigned 是操作员显式信任的逃生口）只读跑一遍
+#     selfcheck，只取 config.edge_mode 一行：FAIL → exit 2，
+#     此时未备份、未停服、未写安装位（语义与主门一致）。
+#   - 该行 SKIP/未知状态/报告截断（TRUNCATED，半行不可判）同样拒绝（跳过 ≠ 绿）；
+#     新件 stderr 非空或退出码非 0 又给不出合法报告 → 拒绝；确无该行且报告
+#     **完整**（含尾部 "summary" 与 "exit_code"——schema 后有截断就缺它们）才算
+#     早于边缘判据 → WARN 放行；schema 在但尾部缺 = edge 行前截断 → 拒绝；
+#     未给 --cli-bin 无新件可跑 → WARN 并
+#     要求首次升级先手工给 server.env 补 YIBAN_EDGE_MODE（README §5.1）。
+#   - 新件报告的其余行（db.migrations_pending 等）只看不改判：pending 主门
+#     按旧件判，才如实反映「升级前健康」。
 #
 # 统一备份（U2 新增；落在 /var/lib/yiban-updater/backups/<ts>/，0700/0600）：
 #   状态目录 = /var/lib/yiban-updater/state（root 0700；update-state.json、
@@ -945,6 +962,90 @@ run_selfcheck_gate() {
     fi
     selfcheck_fail_summary "$report"
     return 0
+}
+
+# selfcheck_edge_row <report>：从 --json 报告里取 config.edge_mode 一行。
+# MarshalIndent 固定缩进：name 行后依次是 status、detail、（FAIL 才有）hint，
+# 行序由 selfcheck 包的 TestJSONEdgeRowLineOrder 钉死，与本解析器同源。
+# 输出 TAB 分隔的 "STATUS<TAB>detail<TAB>hint"；确认无该行才输出空。
+# hint 里可能含 `|`（proxy-tls|tunnel|vpn），故分隔符用 TAB 不用竖线。
+# 报告截断时不得输出空——空会被 run_edge_gate 当成「早于边缘判据」WARN 放行。
+# 完整行有两个收尾信号：FAIL 行的 hint 行、PASS 行的收尾 `}`，见到即输出；
+# END 仍无收尾信号 = 半行（截到 status/detail 行），输出 TRUNCATED 按失败处理。
+selfcheck_edge_row() {
+    awk -F'\t' '
+        function val(line) {
+            sub(/^[^:]*: "/, "", line); sub(/",?[[:space:]]*$/, "", line); return line
+        }
+        index($0, "\"name\": \"config.edge_mode\"") { found = 1; next }
+        found && status == "" && /"status":/ { status = val($0); next }
+        found && status != "" && detail == "" && /"detail":/ { detail = val($0); next }
+        found && detail != "" {
+            if ($0 ~ /"hint":/) hint = val($0)
+            emitted = 1
+            printf "%s\t%s\t%s\n", status, detail, hint; exit
+        }
+        END {
+            # 走到这里还没 emitted = 文件在该行读完前截断（缺 detail 行或收尾），
+            # 半行不可信：TRUNCATED 按失败处理，不得退回空输出被 WARN 放行。
+            if (found && !emitted) {
+                printf "TRUNCATED\t报告在 config.edge_mode 行截断（status/detail 未读全）\t\n"
+            }
+        }
+    ' "$1"
+}
+
+# run_edge_gate <report-path>：边缘形态门。返回 0 = 新件放行；2 = 拒绝。
+# 判据本体在 core/edge（新 CLI 的 selfcheck 里），这里只做接线与 fail-closed：
+#   stderr 非空（--json 只应写 stdout）→ 2，回显 stderr；
+#   报告里有 edge 行 → 按行判：非 PASS（FAIL/SKIP/TRUNCATED）→ 2；
+#   无 edge 行但报告**完整**（schema+summary+exit_code 俱全）→ WARN 放行（早于边缘判据）；
+#   rc=0 且 stdout/stderr 皆空 → WARN 放行并明说「判不了 ≠ 绿」；
+#   其余（rc≠0 又给不出完整报告；或 schema 在但 edge 行前截短）→ 2；
+#   未给 --cli-bin → 无新件可跑：WARN 放行（主门语义不变），README 要求补键。
+# 退出码不单独参与 edge 行判读：新件跑全量 selfcheck 本就会因待执行迁移
+# 回非 0——有行按行判，无行才按 rc/stderr 分「旧件 / 故障」。
+run_edge_gate() {
+    local report="$1" line status detail hint rc=0
+    if [ -z "$SNAP_CLI" ]; then
+        echo "update: WARN: no --cli-bin given; edge gate cannot run against the new release" >&2
+        echo "update: 若 $ENV_FILE 监听非回环，升级前先补 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn（README §5.1），否则新二进制会拒绝启动" >&2
+        return 0
+    fi
+    "$SNAP_CLI" selfcheck --json --backup-dir "$BACKUP_ROOT" >"$report" 2>"$report.err" || rc=$?
+    if [ -s "$report.err" ]; then
+        sed 's/^/update: edge gate: /' "$report.err" >&2
+        echo "update: edge gate FAILED — staged yiban-cli wrote to stderr during --json (exit $rc); the report cannot be trusted; nothing was changed" >&2
+        return 2
+    fi
+    line="$(selfcheck_edge_row "$report")"
+    if [ -n "$line" ]; then
+        status="$(printf '%s' "$line" | cut -f1)"
+        detail="$(printf '%s' "$line" | cut -f2)"
+        hint="$(printf '%s' "$line" | cut -f3)"
+        if [ "$status" = "PASS" ]; then
+            return 0
+        fi
+        echo "update: edge gate FAILED — $detail" >&2
+        if [ -n "$hint" ]; then
+            echo "update: 修复: $hint" >&2
+        fi
+        echo "update: 新二进制在该配置下拒绝启动（config.edge_mode=$status）；未停服、未备份、未写安装位" >&2
+        return 2
+    fi
+    # 完整报告必带 summary 尾部（含 exit_code）：schema 在而尾部缺 =
+    # 报告在 edge 行之前被截短，不得冒充「旧件无该行」WARN 放行。
+    if grep -q '"schema_version": 1' "$report" 2>/dev/null &&
+        grep -q '"summary":' "$report" && grep -q '"exit_code":' "$report"; then
+        echo "update: WARN: staged yiban-cli has no config.edge_mode row (pre-edge release); edge gate skipped" >&2
+        return 0
+    fi
+    if [ "$rc" -eq 0 ] && [ ! -s "$report" ]; then
+        echo "update: WARN: staged yiban-cli selfcheck produced no report at all; edge gate cannot judge (skipped, NOT green)" >&2
+        return 0
+    fi
+    echo "update: edge gate FAILED — staged yiban-cli selfcheck exit=$rc emitted no complete schema_version=1 report (truncated before config.edge_mode or malformed); nothing was changed" >&2
+    return 2
 }
 
 # ---- 备份 ------------------------------------------------------------------
@@ -1909,6 +2010,21 @@ if ! run_selfcheck_gate "$SELFCHECK_REPORT"; then
     exit 2
 fi
 note "selfcheck: ok (version $VERSION_FROM -> $VERSION_TO)"
+
+# 边缘形态门：主门用已装旧 CLI，旧件没有 config.edge_mode 行；
+# 这里改用已验签的暂存新 CLI 再判一次，拦住「旧 env 公网明文＋未声明形态」
+# 的首次升级——否则装上新二进制才在重启时拒绝启动。失败语义与主门一致。
+EDGE_REPORT="$(mktemp "${TMPDIR:-/tmp}/yiban-edge.XXXXXX")" || {
+    echo "update: cannot create a temporary edge gate report" >&2
+    exit 2
+}
+if ! run_edge_gate "$EDGE_REPORT"; then
+    log_event "edge gate failed; nothing changed"
+    rm -f -- "$EDGE_REPORT" "$EDGE_REPORT.err"
+    exit 2
+fi
+rm -f -- "$EDGE_REPORT" "$EDGE_REPORT.err"
+note "edge gate: ok"
 
 # 自检通过后才建状态目录并留存证据（此前零写入）。
 if ! prepare_state_dir; then

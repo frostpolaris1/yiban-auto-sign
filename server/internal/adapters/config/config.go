@@ -19,6 +19,8 @@
 // 无数据库启动必须显式：YIBAN_DATABASE_URL 为空时只有
 // YIBAN_ALLOW_NO_DB=1 才放行（development/test/staging）；
 // production 既要求 DSN，也拒绝 YIBAN_ALLOW_NO_DB。
+// 非回环监听必须显式声明 YIBAN_EDGE_MODE（proxy-tls/tunnel/vpn）；
+// 未声明（auto）即启动错误，除非只在 development/test 用 plain-http-dev。
 // 缺省值与域的唯一登记处是嵌入名册 internal/configdata/registry.json，
 // registry_parity_test 双向钉住代码与名册。
 // 打开重置邮件投递（YIBAN_RESET_MAIL_ENABLE）时，YIBAN_PUBLIC_BASE_URL
@@ -39,6 +41,7 @@ import (
 	"strings"
 	"time"
 
+	coreedge "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/edge"
 	coremail "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/mail"
 	corerate "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/rate"
 )
@@ -89,8 +92,11 @@ func PrefixedKeys(src EnumeratedSource, prefix string) []string {
 //     轮换即走 kid 重加密，旧行仍可解密。
 //     凭据钥**不**从 pepper 派生：否则轮换 pepper 就是数据丢失。
 type Config struct {
-	Env             string
-	HTTPAddr        string
+	Env      string
+	HTTPAddr string
+	// EdgeMode 是部署形态（YIBAN_EDGE_MODE），与 HTTPAddr 一起决定
+	// 是否允许明文暴露。闭集见 core/edge；缺省 auto 在非回环地址上拒绝启动。
+	EdgeMode        string
 	DatabaseURL     string
 	Timezone        string
 	InsecureCookies bool
@@ -368,6 +374,7 @@ var (
 	keyEgressRate       = floatKey{"YIBAN_EGRESS_RATE", corerate.DefaultRate, corerate.RateMin, corerate.RateMax}
 	keyAllowTimePref    = boolKey{"YIBAN_ALLOW_TIME_PREF", false}
 	keyHTTPAddr         = stringKey{"YIBAN_HTTP_ADDR", DefaultHTTPAddr}
+	keyEdgeMode         = enumKey{"YIBAN_EDGE_MODE", coreedge.ModeAuto, coreedge.Modes()}
 	keyTimezone         = stringKey{"YIBAN_TZ", DefaultTimezone}
 	keyPhotoDir         = stringKey{"YIBAN_PHOTO_DIR", DefaultPhotoDir}
 	keyAuditAnchorFile  = stringKey{"YIBAN_AUDIT_ANCHOR_FILE", ""}
@@ -426,6 +433,7 @@ func configSpecs() []keySpec {
 		keyEgressRate.spec(),
 		keyAllowTimePref.spec(),
 		keyHTTPAddr.spec(),
+		keyEdgeMode.spec(),
 		keyTimezone.spec(),
 		keyPhotoDir.spec(),
 		keyAuditAnchorFile.spec(),
@@ -512,6 +520,20 @@ func LoadFrom(src Source) (*Config, error) {
 	}
 	if env == "production" && cfg.InsecureCookies {
 		return nil, errors.New("config: production refuses insecure cookies")
+	}
+	// 边缘形态：非回环监听必须显式声明前置 TLS/Tunnel/VPN。
+	// 闭集读取先报键形状；暴露判据再 fail-closed，缺省 auto 不把公网明文当合法。
+	edgeMode, err := keyEdgeMode.read(src)
+	if err != nil {
+		return nil, err
+	}
+	cfg.EdgeMode = edgeMode
+	if verdict := coreedge.Judge(cfg.HTTPAddr, cfg.EdgeMode, env); !verdict.Allowed {
+		return nil, fmt.Errorf(
+			"config: refusing plaintext edge exposure: YIBAN_HTTP_ADDR=%q with YIBAN_EDGE_MODE=%q (%s); "+
+				"listen on 127.0.0.1, or declare proxy-tls, tunnel or vpn (TLS/VPN must terminate in front); "+
+				"plain-http-dev is only allowed in development and test",
+			cfg.HTTPAddr, verdict.Mode, verdict.Reason)
 	}
 	rawPepper, pepperSet := src.Lookup("YIBAN_HASH_PEPPER")
 	if !pepperSet || len(strings.TrimSpace(rawPepper)) < 16 {

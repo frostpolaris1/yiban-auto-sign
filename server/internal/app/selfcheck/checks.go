@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/edge"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/fsperm"
 )
 
@@ -22,6 +23,7 @@ import (
 const (
 	nameConfigDSN       = "config.dsn"
 	nameConfigHTTPAddr  = "config.http_addr"
+	nameConfigEdge      = "config.edge_mode"
 	nameConfigUIDir     = "config.ui_dir"
 	nameConfigPhotoDir  = "config.photo_dir"
 	nameDBConnect       = "db.connect"
@@ -97,6 +99,21 @@ func checkConfigHTTPAddr(opts Options) Check {
 			"改成 1–65535 的端口号")
 	}
 	return pass(nameConfigHTTPAddr, "值 "+opts.HTTPAddr)
+}
+
+// checkConfigEdgeMode 判定非回环监听是否声明了前置 TLS/Tunnel/VPN。
+// 回环一律放行；非回环在 auto 下 FAIL，plain-http-dev 只在开发/测试放行。
+// 监听地址为空时按前置 config.http_addr 未通过处理，只 SKIP 并写原因。
+func checkConfigEdgeMode(opts Options) Check {
+	if opts.HTTPAddr == "" {
+		return skip(nameConfigEdge, "前置 config.http_addr 未通过（监听地址为空）")
+	}
+	verdict := edge.Judge(opts.HTTPAddr, opts.EdgeMode, opts.Env)
+	detail, hint := edge.Explain(verdict, opts.HTTPAddr, opts.Env)
+	if verdict.Allowed {
+		return pass(nameConfigEdge, detail)
+	}
+	return fail(nameConfigEdge, detail, hint)
 }
 
 // checkConfigUIDir 检查前端目录存在、含 index.html，且服务用户可读。

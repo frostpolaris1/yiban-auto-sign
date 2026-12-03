@@ -171,6 +171,8 @@ func runSelfcheckWith(args []string, stdout, stderr io.Writer, lookup func(strin
 	opts := selfcheck.Options{
 		DSN:           firstNonEmpty(*dsn, lookup("YIBAN_DATABASE_URL")),
 		HTTPAddr:      firstNonEmpty(*httpAddr, lookup("YIBAN_HTTP_ADDR"), config.DefaultHTTPAddr),
+		Env:           lookup("YIBAN_ENV"),
+		EdgeMode:      lookup("YIBAN_EDGE_MODE"),
 		UIDir:         firstNonEmpty(*uiDir, lookup("YIBAN_UI_DIR")),
 		PhotoDir:      firstNonEmpty(*photoDir, lookup("YIBAN_PHOTO_DIR"), config.DefaultPhotoDir),
 		CredentialKey: lookup("YIBAN_CREDENTIAL_KEY"),
@@ -242,7 +244,7 @@ func selfcheckUsage(fs *flag.FlagSet, w io.Writer) {
 	fs.PrintDefaults()
 	_, _ = fmt.Fprintf(w, `
 检查面（每条 PASS/FAIL/SKIP 带原因；JSON 里 name 稳定）:
-  配置      config.dsn config.http_addr config.ui_dir config.photo_dir
+  配置      config.dsn config.http_addr config.edge_mode config.ui_dir config.photo_dir
   数据库    db.connect db.schema_version db.migrations_embedded db.migrations_pending
   工具      tools.pg_dump tools.pg_restore tools.psql tools.gpg tools.tar
   文件系统  fs.photo_dir fs.backup_dir

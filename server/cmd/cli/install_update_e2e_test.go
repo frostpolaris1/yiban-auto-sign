@@ -2264,3 +2264,248 @@ func TestUpdateShRejectsMissingUIChecksums(t *testing.T) {
 	}
 	assertUIPageUntouched(t, root, sysctlLog)
 }
+
+// fakeEdgeAwareCLI 按脚本实际传入的 YIBAN_EDGE_MODE/--http-addr 判 edge 行：
+// proxy-tls → PASS，其余 FAIL；并把收到的值写进 $EDGE_SEEN，钉 install.sh
+// 的 server.env 解析与 update.sh load_env_file 同源（剥引号、重复键取最后）。
+func fakeEdgeAwareCLI(t *testing.T, dir, name string) string {
+	t.Helper()
+	return fakeBin(t, dir, name, `case "$1" in
+  selfcheck)
+    prev=""
+    seen=""
+    for a in "$@"; do
+      if [ "$prev" = "--http-addr" ]; then seen="$a"; fi
+      prev="$a"
+    done
+    printf 'addr=%s\nmode=%s\n' "$seen" "$YIBAN_EDGE_MODE" > "$EDGE_SEEN"
+    if [ "$YIBAN_EDGE_MODE" = "proxy-tls" ]; then
+      STATUS=PASS
+      DETAIL="形态 proxy-tls"
+    else
+      STATUS=FAIL
+      DETAIL="未声明形态"
+    fi
+    cat <<JSON
+{
+  "schema_version": 1,
+  "checks": [
+    {
+      "name": "config.edge_mode",
+      "status": "$STATUS",
+      "detail": "$DETAIL",
+      "hint": "声明 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn"
+    }
+  ],
+  "summary": {"pass": 0, "fail": 1, "skip": 0, "exit_code": 1}
+}
+JSON
+    exit 0 ;;
+  version) printf 'version: 0.0.0-test\ncommit: test\nbuild_time: test\n' ;;
+esac
+exit 0
+`)
+}
+
+// TestInstallShEdgePrecheckFailsBeforeRestart 钉重装路径 fail-fast：
+// 存量 server.env 非回环且无 YIBAN_EDGE_MODE 时，刚落位的 yiban-cli 报
+// config.edge_mode 非 PASS ⇒ 安装必须在写 systemd 单元与 systemctl 之前
+// 退出并打印修复指令（不许以 restart 失败收场）。edge-PASS 件正常装完；
+// 无 edge 行的早于判据的件 WARN 放行（钉不误伤）。
+func TestInstallShEdgePrecheckFailsBeforeRestart(t *testing.T) {
+	requireBash(t)
+	root := t.TempDir()
+	binDir := t.TempDir()
+	sysctlLog := filepath.Join(t.TempDir(), "systemctl.log")
+	serverBin := fakeBin(t, binDir, "yiban-server", "while :; do sleep 1; done")
+	systemctl := fakeBin(t, binDir, "systemctl",
+		"echo \"systemctl $*\" >> \""+sysctlLog+"\"\nexit 0\n")
+	envDir := filepath.Join(root, "etc/yiban")
+	if err := os.MkdirAll(envDir, 0o755); err != nil {
+		t.Fatalf("mkdir env dir: %v", err)
+	}
+	envPath := filepath.Join(envDir, "server.env")
+	envBody := "YIBAN_ENV=production\n" +
+		"YIBAN_DATABASE_URL=postgres://yiban:pw@127.0.0.1:5432/yiban?sslmode=disable\n" +
+		"YIBAN_HTTP_ADDR=0.0.0.0:8080\n"
+	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
+		t.Fatalf("write server.env: %v", err)
+	}
+	env := map[string]string{
+		"YIBAN_INSTALL_ROOT": root,
+		"SYSTEMCTL":          systemctl,
+		"YIBAN_DATABASE_URL": "postgres://yiban:pw@127.0.0.1:5432/yiban?sslmode=disable",
+		"PATH":               binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
+
+	// 1) edge FAIL 件：exit≠0，点名修复指令，单元未写、systemctl 未被调用。
+	failCLI := fakeEdgeCLI(t, binDir, "yiban-cli-edge-fail", "FAIL",
+		"监听 0.0.0.0:8080（非回环），但未声明 YIBAN_EDGE_MODE（auto）",
+		"改 YIBAN_HTTP_ADDR=127.0.0.1:47183，或声明 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn")
+	out, rc := runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", failCLI)
+	if rc == 0 {
+		t.Fatalf("edge FAIL 必须让安装在 restart 前退出：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "refusing to (re)start") ||
+		!strings.Contains(out, "YIBAN_EDGE_MODE=proxy-tls") {
+		t.Fatalf("必须点名边缘判据与修复指令：%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/systemd/system/yiban.service")); err == nil {
+		t.Fatal("edge 预检失败不得写 systemd 单元")
+	}
+	if b, err := os.ReadFile(sysctlLog); err == nil &&
+		(strings.Contains(string(b), "daemon-reload") || strings.Contains(string(b), "restart")) {
+		t.Fatalf("边缘预检失败不得碰 systemctl：\n%s", b)
+	}
+
+	// 2) edge PASS 件 + 补键：安装正常走完。
+	if err := os.WriteFile(envPath, []byte(envBody+"YIBAN_EDGE_MODE=proxy-tls\n"), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	passCLI := fakeEdgeCLI(t, binDir, "yiban-cli-edge-pass", "PASS",
+		"监听 0.0.0.0:8080（非回环），形态 proxy-tls；WARN 前面必须有 TLS/VPN 终结", "")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", passCLI)
+	if rc != 0 {
+		t.Fatalf("edge PASS 后安装应完成：rc=%d out=%s", rc, out)
+	}
+	if strings.Contains(out, "edge precheck skipped") || strings.Contains(out, "refusing") {
+		t.Fatalf("PASS 件不得触发告警或拦截：%s", out)
+	}
+
+	// 3) 早于边缘判据的件（报告合法但无 edge 行）：WARN 放行，安装照常完成。
+	//    注意桩必须产出 schema_version=1 报告——真实旧件会；空输出属于预检
+	//    故障（场景 4），不再是旧件特征。
+	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	oldCLI := fakePreEdgeCLI(t, binDir, "yiban-cli-old")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", oldCLI)
+	if rc != 0 {
+		t.Fatalf("pre-edge 件不得误拦安装：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "edge precheck skipped") {
+		t.Fatalf("必须 WARN 说明跳过原因：%s", out)
+	}
+
+	// 4) 预检本身故障（stderr 非空、无合法报告）：exit 1 并回显 stderr，
+	//    不得伪装成「旧件」WARN 放行。日志按场景清零，只判本轮是否碰 systemctl。
+	if err := os.WriteFile(sysctlLog, nil, 0o644); err != nil {
+		t.Fatalf("truncate sysctl log: %v", err)
+	}
+	crashCLI := fakeBin(t, binDir, "yiban-cli-crash", "echo 'panic: selfcheck exploded' >&2\nexit 2\n")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", crashCLI)
+	if rc == 0 {
+		t.Fatalf("预检故障必须拦安装：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "wrote to stderr during --json") {
+		t.Fatalf("必须点名预检故障而非旧件：%s", out)
+	}
+	if !strings.Contains(out, "panic: selfcheck exploded") {
+		t.Fatalf("必须回显 CLI stderr：%s", out)
+	}
+	if b, err := os.ReadFile(sysctlLog); err == nil && strings.Contains(string(b), "restart") {
+		t.Fatalf("预检故障不得碰 systemctl：\n%s", b)
+	}
+
+	// 5) server.env 解析与 update.sh load_env_file 同源：带引号值
+	//    YIBAN_EDGE_MODE="proxy-tls" 是合法 shell 写法，必须剥引号后放行，
+	//    且 --http-addr 同样剥引号（旧 sed|head 实现会把引号原样传入）。
+	seenPath := filepath.Join(t.TempDir(), "edge-seen")
+	envSeen := make(map[string]string, len(env)+1)
+	for k, v := range env {
+		envSeen[k] = v
+	}
+	envSeen["EDGE_SEEN"] = seenPath
+	if err := os.WriteFile(envPath, []byte(envBody+"YIBAN_HTTP_ADDR=\"0.0.0.0:8080\"\nYIBAN_EDGE_MODE=\"proxy-tls\"\n"), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	awareCLI := fakeEdgeAwareCLI(t, binDir, "yiban-cli-aware")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), envSeen,
+		"--server-bin", serverBin, "--cli-bin", awareCLI)
+	if rc != 0 {
+		t.Fatalf("引号值必须被剥引号后放行：rc=%d out=%s", rc, out)
+	}
+	seen, err := os.ReadFile(seenPath)
+	if err != nil {
+		t.Fatalf("read edge-seen: %v", err)
+	}
+	if want := "addr=0.0.0.0:8080\nmode=proxy-tls\n"; string(seen) != want {
+		t.Fatalf("解析值必须剥引号且重复键取最后，got %q want %q", string(seen), want)
+	}
+
+	// 6) 重复键取最后一次（source 语义）：好值后被空值覆盖 ⇒ 仍是未声明，
+	//    必须拦下。旧 sed|head -n1 取第一次会反向假绿。
+	if err := os.WriteFile(envPath, []byte(envBody+"YIBAN_EDGE_MODE=proxy-tls\nYIBAN_EDGE_MODE=\n"), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	out, rc = runScript(t, scriptPath(t, "install.sh"), envSeen,
+		"--server-bin", serverBin, "--cli-bin", awareCLI)
+	if rc == 0 {
+		t.Fatalf("重复键后写的空值必须按最后生效拦下：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "refusing to (re)start") {
+		t.Fatalf("必须打印拒绝与修复指令：%s", out)
+	}
+	seen, err = os.ReadFile(seenPath)
+	if err != nil {
+		t.Fatalf("read edge-seen: %v", err)
+	}
+	if !strings.Contains(string(seen), "mode=\n") {
+		t.Fatalf("必须把后写的空值传给 CLI，got %q", string(seen))
+	}
+
+	// 7) edge 行中途截断（TRUNCATED 分支）：对照 update 侧既有用例，
+	//    半行不可判必须按失败拦，不得伪装成旧件 WARN。
+	if err := os.WriteFile(envPath, []byte(envBody), 0o600); err != nil {
+		t.Fatalf("rewrite server.env: %v", err)
+	}
+	if err := os.WriteFile(sysctlLog, nil, 0o644); err != nil {
+		t.Fatalf("truncate sysctl log: %v", err)
+	}
+	cutCLI := fakeEdgeCLITruncated(t, binDir, "yiban-cli-edge-cut", "detail")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", cutCLI)
+	if rc == 0 {
+		t.Fatalf("edge 行截断必须拦安装：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "截断") || !strings.Contains(out, "refusing to (re)start") {
+		t.Fatalf("必须按 TRUNCATED 拒绝并点名截断：%s", out)
+	}
+	if b, err := os.ReadFile(sysctlLog); err == nil && strings.Contains(string(b), "restart") {
+		t.Fatalf("edge 行截断不得碰 systemctl：\n%s", b)
+	}
+
+	// 8/9) edge 行之前截短（schema 行后 / http_addr 行后）：报告有 schema、
+	//      无 edge 行、也缺 summary/exit_code 尾部。旧实现按「合法旧件」WARN
+	//      放行；现在缺完整性标记必须按截断拦下。
+	for _, cut := range []string{"schema", "http_addr"} {
+		preRow := fakeEdgeCLIPreRowTruncated(t, binDir, "yiban-cli-prerow-"+cut, cut)
+		out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+			"--server-bin", serverBin, "--cli-bin", preRow)
+		if rc == 0 {
+			t.Fatalf("edge 行前截到 %q 必须拦安装：rc=%d out=%s", cut, rc, out)
+		}
+		if !strings.Contains(out, "no complete schema_version=1") {
+			t.Fatalf("截到 %q 必须点名报告不完整：%s", cut, out)
+		}
+		if strings.Contains(out, "predates the edge check") {
+			t.Fatalf("截到 %q 不得 WARN 成旧件：%s", cut, out)
+		}
+	}
+
+	// 10) rc=0 且全静默（判不了）：WARN 非绿并放行（真实旧件不会这样），
+	//     放最后——本轮会把静默桩装进安装位。
+	silent := fakeBin(t, binDir, "yiban-cli-silent-install", "exit 0\n")
+	out, rc = runScript(t, scriptPath(t, "install.sh"), env,
+		"--server-bin", serverBin, "--cli-bin", silent)
+	if rc != 0 {
+		t.Fatalf("全静默桩应 WARN 放行（但明说不是绿）：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "no report at all") || !strings.Contains(out, "NOT green") {
+		t.Fatalf("全静默桩必须 WARN 判不了且不是绿：%s", out)
+	}
+}

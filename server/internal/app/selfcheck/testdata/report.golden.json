@@ -18,6 +18,11 @@
       "detail": "值 127.0.0.1:47183"
     },
     {
+      "name": "config.edge_mode",
+      "status": "PASS",
+      "detail": "监听 127.0.0.1:47183（回环）；形态 auto 不需要前置代理"
+    },
+    {
       "name": "config.ui_dir",
       "status": "SKIP",
       "detail": "未配置 YIBAN_UI_DIR（仅 API 部署）"
@@ -108,7 +113,7 @@
     }
   ],
   "summary": {
-    "pass": 11,
+    "pass": 12,
     "fail": 4,
     "skip": 4,
     "exit_code": 1

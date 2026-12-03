@@ -163,6 +163,28 @@ curl -fsS http://127.0.0.1:8080/healthz
 保留策略由宿主负责：按需删除旧时间戳目录。不要删除仍被
 `update.sh`/人工回退引用的备份。
 
+### 3.2 镜像升级（先补边缘形态键）
+
+拉新镜像或 `--build` 之前，先确认 `deploy/container/compose.env` 里有
+`YIBAN_EDGE_MODE=proxy-tls`（§3 首次部署的 compose.env 模板已带；存量部署
+往往没有）。容器内监听 `0.0.0.0:8080` 是常规，宿主只发布 `127.0.0.1:8080`，
+TLS 由宿主反代终结——这正是 `proxy-tls` 声明的含义。
+
+不加这个键就升级的后果：新二进制的启动边缘判据拒绝「非回环监听＋未声明
+形态」，容器起不来；`restart: unless-stopped` 会把进程变成长期重启循环，
+而 `docker compose up -d` **仍返回 0**（拉起成功 ≠ 服务活着）。升级后必须验：
+
+```bash
+docker compose --env-file deploy/container/compose.env \
+  -f deploy/container/docker-compose.yml ps          # app 不得是 Restarting
+docker compose --env-file deploy/container/compose.env \
+  -f deploy/container/docker-compose.yml logs --tail 20 app
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+日志出现 `refusing plaintext edge exposure` 就是缺键：补
+`YIBAN_EDGE_MODE=proxy-tls` 后重新 `up -d` 即可，无需回滚镜像。
+
 ## 4. 裸机部署（systemd）
 
 前提：宿主机已装 PostgreSQL 18，并能用 DSN 连上。
@@ -477,6 +499,32 @@ sudo systemctl restart yiban.service
 
 判据：带 `Origin: https://<你的域名>` 与 `X-Forwarded-Proto: https` 的登录请求不得回 403。
 
+### 5.1 部署形态与公网明文拒绝
+
+三种上线形态都由 `YIBAN_EDGE_MODE` 声明：
+
+| 形态 | 典型拓扑 | 配置 |
+|---|---|---|
+| A 有域名＋Cloudflare | 回环反向代理或 Tunnel | 回环反代：`YIBAN_EDGE_MODE=loopback`；Tunnel：`tunnel` |
+| B 无域名 | TLS 反向代理，或 VPN/内网 | 回环反代：`loopback`；只在内网暴露：`vpn`；非回环监听必须 `proxy-tls` 或 `vpn` |
+| C 源站隐藏 | Cloudflare Tunnel | 回环回源：`YIBAN_EDGE_MODE=tunnel` |
+
+判据在启动、`yiban-cli selfcheck` 与 `yiban-cli doctor` 三处同源（`core/edge`）：
+
+- 监听回环（`127.0.0.1`/`::1`）→ 放行，形态闭集内任意（未知形态即使回环也 FAIL）。
+- 非回环 ＋ `proxy-tls`/`tunnel`/`vpn` → 放行并 WARN：前面必须有 TLS/VPN。
+- 非回环 ＋ `auto`（未声明）→ 拒绝启动；selfcheck 报 FAIL。
+- 非回环 ＋ `plain-http-dev` → 仅 `development`/`test` 放行；production 拒绝。
+
+缺省拒绝公网明文：回环是唯一无需声明的安全形态。
+`0.0.0.0:8080` 这类监听必须说清前面是谁终结 TLS，否则服务拒绝启动。
+`plain-http-dev` 不是上线形态，只给本地联调。
+容器模板监听 `0.0.0.0:8080`，因此固定声明 `proxy-tls`；宿主仍只发布 `127.0.0.1:8080`。
+升级前 `update.sh` 会用**暂存的新 CLI** 再跑一道「边缘形态门」（§4.3 的标准命令含
+`--cli-bin`）：新件判「公网明文＋未声明形态」即 exit 2，不停服、不写安装位——
+已装旧 CLI 没有 edge 行，首升级不再假绿。未给 `--cli-bin` 或新件早于边缘判据时
+门只 WARN：这种情况首次升级先按上表给 `server.env` 补 `YIBAN_EDGE_MODE`。
+
 ## 6. 关键配置
 
 | 键 | 作用 | 缺省 |
@@ -485,6 +533,7 @@ sudo systemctl restart yiban.service
 | `YIBAN_HASH_PEPPER` | 摘要与审计链密钥 | 必填 |
 | `YIBAN_CREDENTIAL_KEY` | 凭据加密钥（32 字节） | 必填 |
 | `YIBAN_HTTP_ADDR` | 监听地址 | `127.0.0.1:47183` |
+| `YIBAN_EDGE_MODE` | 部署形态（`auto`/`loopback`/`proxy-tls`/`tunnel`/`vpn`/`plain-http-dev`）；非回环监听必须声明前置 TLS/VPN，否则拒绝启动 | `auto`：非回环即拒绝 |
 | `YIBAN_UI_DIR` | 前端产物目录（含 `index.html`） | 空：只提供 API |
 | `YIBAN_DOCS_DIR` | 合规文档目录（`CHANGELOG.md`、`USER_AGREEMENT.md`、`PRIVACY_POLICY.md`） | 空或文件缺失：`/api/changelog` 回「暂无更新日志」，`/terms` 与 `/privacy` 回占位页 |
 | `YIBAN_TRUSTED_PROXIES` | 可信代理 IP/CIDR，逗号分隔 | 空：不信任转发头（compose 默认 `172.16.0.0/12,127.0.0.1`） |
@@ -775,6 +824,7 @@ ORDER BY bound DESC, e.id;
 | 进程起不来 | `YIBAN_UI_DIR` 指向的目录缺 `index.html` 时服务端**拒绝启动**。这是有意行为 |
 | 启动即退出，日志 `assembly.startup_lock_held` | 同库已有实例持启动锁。先确认是否真有一份在跑（`systemctl status yiban` 或 `docker ps`）；确认无实例后查持锁会话：`psql "$YIBAN_DATABASE_URL" -c "SELECT pid, application_name, state FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE locktype = 'advisory' AND classid = 0 AND objid = 71010005 AND objsubid = 1"`；不要 terminate 正在服务的实例 |
 | 日志 `assembly.startup_lock_lost` 后进程退出 | 持锁连接断了（数据库重启、网络分区、被 terminate）。fail-stop 是防双实例的设计：直接重启服务；未结算任务在租约到期后由下次启动回收 |
+| 进程起不来，日志点名 `YIBAN_EDGE_MODE` | 监听非回环但形态是 `auto`：改回 `127.0.0.1`，或显式声明 `proxy-tls`/`tunnel`/`vpn`（见 §5.1） |
 | 上传/读取照片失败（裸机） | `server.env` 的 `YIBAN_PHOTO_DIR` 是否等于单元里 `ReadWritePaths` 的路径；改目录后重跑 `install.sh` 再 `systemctl restart` |
 
 ### 7.1 00032/00033 索引失败处理

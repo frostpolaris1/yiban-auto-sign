@@ -44,6 +44,7 @@ server/
 ├── internal/core/image        the only image preprocessing
 ├── internal/core/photo        photo value types and retention predicates
 ├── internal/core/location     geofence geometry predicates
+├── internal/core/edge         the only deployment-edge mode and plaintext-exposure judgment
 ├── internal/core/schedule     calendar, engine and stats read models
 ├── internal/core/mail         mail sender port and failure classes
 ├── internal/core/webhook      webhook push port and failure classes
@@ -300,6 +301,7 @@ Canonical runtime files:
 |---|---|---|---|
 | `YIBAN_ENV` | yes | — | `development`, `test`, `staging` or `production` |
 | `YIBAN_HTTP_ADDR` | no | `127.0.0.1:47183` | listen address |
+| `YIBAN_EDGE_MODE` | no | `auto` | deployment shape: `auto`, `loopback`, `proxy-tls`, `tunnel`, `vpn` or `plain-http-dev`. A non-loopback listen address refuses startup unless the mode declares a TLS reverse proxy, a tunnel or a VPN in front. `plain-http-dev` is accepted only in `development` and `test`. Loopback addresses pass under any mode. `yiban-cli selfcheck` and `doctor` apply the same rule. |
 | `YIBAN_DATABASE_URL` | **yes** in production; otherwise required unless `YIBAN_ALLOW_NO_DB=1` | empty | PostgreSQL 18 DSN. An empty value under `production` stops startup and names the key. The value carries a password: it never appears in logs, errors or the settings page. |
 | `YIBAN_ALLOW_NO_DB` | no | `false` | explicit opt-in to start without a database in `development`, `test` and `staging`. `production` rejects a true value: the deployment must give a DSN. |
 | `YIBAN_TZ` | no | `Asia/Shanghai` | business time zone |
