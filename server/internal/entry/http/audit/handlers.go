@@ -30,6 +30,7 @@ import (
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/app"
 	appaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/audit"
 	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/errs"
 	corescope "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/scope"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/oapi"
@@ -59,11 +60,16 @@ type Authorizer interface {
 }
 
 // Handler 处理审计只读列表、链巡检与导出端点。
+// exportWriteBudget 是大导出的本连接写截止延长预算：正文最坏 ~41MB，
+// 慢链路在 30s 全局值内写不完。只推后当前连接，不动全局配置。
+const exportWriteBudget = 2 * time.Minute
+
 type Handler struct {
 	reader Reader
 	status StatusReader
 	export Exporter
 	authz  Authorizer
+	clk    clock.Clock
 }
 
 // NewHandler 构造审计处理器。authz 是必需依赖：缺失时两个端点都
@@ -78,9 +84,11 @@ func (h *Handler) WithStatus(status StatusReader) *Handler {
 	return h
 }
 
-// WithExport 挂上导出用例。未挂时导出端点回 501。
-func (h *Handler) WithExport(export Exporter) *Handler {
+// WithExport 挂上导出用例与时钟。未挂时导出端点回 501。
+// clk 用于推后本连接写截止（canonical 规则禁裸 time.Now，与照片门同口径）。
+func (h *Handler) WithExport(export Exporter, clk clock.Clock) *Handler {
 	h.export = export
+	h.clk = clk
 	return h
 }
 
@@ -219,8 +227,11 @@ func (h *Handler) AuditExport(c *gin.Context, params oapi.AuditExportParams) {
 	// 连接被切时 audit.export 已落链、客户端却拿半截文件。沿用照片/SSE
 	// 先例只推后本连接写截止，不放宽全局值；扩展失败保持旧行为
 	// （本包无 logger，失败即按全局 30s 兜底，不新增风险）。
-	if ctrl := http.NewResponseController(c.Writer); ctrl != nil {
-		_ = ctrl.SetWriteDeadline(time.Now().Add(2 * time.Minute))
+	if h.clk != nil {
+		// 与照片门同款：预算常量 + 注入时钟；扩展失败保持旧行为。
+		if ctrl := http.NewResponseController(c.Writer); ctrl != nil {
+			_ = ctrl.SetWriteDeadline(h.clk.Now().Add(exportWriteBudget))
+		}
 	}
 	if result.Truncated {
 		c.Writer.Header().Set("X-Export-Truncated", "true")

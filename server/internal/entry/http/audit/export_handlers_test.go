@@ -13,6 +13,7 @@ import (
 
 	appaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/audit"
 	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/errs"
 	corescope "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/scope"
 	audithttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/audit"
@@ -69,7 +70,7 @@ func TestAuditExportNotConfigured(t *testing.T) {
 // 角色门：匿名 401，user 与 admin 403，导出器零调用。
 func TestAuditExportRoleGate(t *testing.T) {
 	exporter := &fakeExporter{}
-	handler := audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(exporter)
+	handler := audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(exporter, clock.System{})
 	for _, tc := range []struct {
 		role coreauth.Role
 		want int
@@ -98,7 +99,7 @@ func TestAuditExportMasterSuccess(t *testing.T) {
 	exporter := &fakeExporter{result: appaudit.ExportResult{
 		Body: []byte("{\"id\":2}\n{\"id\":1}\n"), Rows: 2, Truncated: true,
 	}}
-	handler := audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(exporter)
+	handler := audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(exporter, clock.System{})
 	c, rec := newContext(http.MethodGet, "/api/admin/audit/export", coreauth.RoleMaster)
 	handler.AuditExport(c, exportParams(t))
 	if rec.Code != http.StatusOK {
@@ -145,14 +146,14 @@ func TestAuditExportMasterSuccess(t *testing.T) {
 // 未截断时不得出现截断头；用例错误按错误码映射响应。
 func TestAuditExportHeadersAndError(t *testing.T) {
 	exporter := &fakeExporter{result: appaudit.ExportResult{Body: []byte("{}\n"), Rows: 1}}
-	handler := audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(exporter)
+	handler := audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(exporter, clock.System{})
 	c, rec := newContext(http.MethodGet, "/api/admin/audit/export", coreauth.RoleMaster)
 	handler.AuditExport(c, oapi.AuditExportParams{})
 	if rec.Header().Get("X-Export-Truncated") != "" {
 		t.Fatal("truncated header must be absent below the cap")
 	}
 	failing := &fakeExporter{err: errs.New(errs.CodeValidation, "actor_user_id is not a uuid")}
-	handler = audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(failing)
+	handler = audithttp.NewHandler(&fakeReader{}, &roleAuthorizer{}).WithExport(failing, clock.System{})
 	c, rec = newContext(http.MethodGet, "/api/admin/audit/export", coreauth.RoleMaster)
 	handler.AuditExport(c, oapi.AuditExportParams{})
 	if rec.Code != http.StatusBadRequest {

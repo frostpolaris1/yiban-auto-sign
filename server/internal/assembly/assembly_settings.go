@@ -117,7 +117,7 @@ func buildSettings(db *pg.DB, audits *pg.AuditRepo, clk clock.Clock,
 		WithQuotaSettings(announcementSvc).
 		WithMailSettings(announcementSvc)
 	return notifyHandler, systemHandler,
-		audithttp.NewHandler(reader, authz).WithStatus(inspector).WithExport(exporter),
+		audithttp.NewHandler(reader, authz).WithStatus(inspector).WithExport(exporter, clk),
 		announcementSvc, nil
 }
 
