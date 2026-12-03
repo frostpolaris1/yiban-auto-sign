@@ -525,6 +525,33 @@ sudo systemctl restart yiban.service
 已装旧 CLI 没有 edge 行，首升级不再假绿。未给 `--cli-bin` 或新件早于边缘判据时
 门只 WARN：这种情况首次升级先按上表给 `server.env` 补 `YIBAN_EDGE_MODE`。
 
+### 5.2 边缘诊断（doctor）
+
+`yiban-cli doctor` 的边缘诊断面看 `edge.diagnosis` 行（形态判据与启动同源
+`core/edge`，可信代理表解析与启动同源 `ratelimit.ParseTrustedProxies`——
+启动会拒绝的坏值这里同判 FAIL；只做只读配置诊断，不做网络探测）：
+
+| 组合 | 判定 | 含义 |
+|---|---|---|
+| `proxy-tls`/`tunnel` ＋ `YIBAN_TRUSTED_PROXIES` 为空 | **FAIL** | 转发头一律不采信：客户端 IP 退化为代理对端，限流与审计全记同一来源 |
+| 代理表含解析不了的值（如 `127.0.0.1/33`） | **FAIL** | 启动装配同款解析器会拒绝启动：体检与启动同口径，不留「体检绿、启动炸」缝 |
+| `loopback` ＋ 代理表含覆盖非回环地址的条目（`10.0.0.0/8`、`127.0.0.0/7` 均算） | WARN | 回环监听收不到这类对端，反代声明与形态不符（同机反代填 `127.0.0.1` 是裸机正确形态，不 WARN） |
+| `proxy-tls` ＋ 代理表已配 | OK＋提示 | 确认源站只允许可信段直达：防火墙只放行 CF 段，或源站启 mTLS；否则绕过声明直连源站仍是明文 |
+| 形态与监听不一致（含 `auto`×非回环） | FAIL | 即 §5.1 启动拒绝的情形，与 `env.edge_mode` 行同判据 |
+
+第一行的修复示例：同机 Caddy/Nginx/cloudflared 填
+`YIBAN_TRUSTED_PROXIES=127.0.0.1,::1`；cloudflared 在他机或经 CF 边缘直连源站时
+填 CF 段（清单见 https://www.cloudflare.com/ips/ ，如 `173.245.48.0/20,103.21.244.0/22`）。
+
+手工核对（对外形态与监听面，各一条命令）：
+
+```bash
+# ① 对外响应头：经 Cloudflare 应有 cf-ray；Server 值是反代下发的，不是 Go 进程的。
+curl -sI https://<你的域名>/healthz | grep -iE '^HTTP/|cf-ray|server:'
+# ② 监听面：production 只应绑回环；公网口属于反代，不属于 Go 进程。
+ss -ltn | grep -E '47183|8080'
+```
+
 ## 6. 关键配置
 
 | 键 | 作用 | 缺省 |
