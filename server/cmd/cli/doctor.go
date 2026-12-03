@@ -508,9 +508,11 @@ func checkEdgeDiagnosis(_ context.Context, p *probe) checkRow {
 	}
 	switch verdict.Mode {
 	case coreedge.ModeProxyTLS, coreedge.ModeTunnel:
-		if proxies == "" {
+		if len(prefixes) == 0 {
+			// 按解析结果判空而非原文：",," 原文非空但解析后零条目，
+			// 转发头同样一律不采信——与空表同害，不得假绿。
 			return checkRow{fail: true,
-				detail: "形态 " + verdict.Mode + " 声明前置代理，但 YIBAN_TRUSTED_PROXIES 为空：转发头一律不采信，客户端 IP 退化为代理对端地址，限流与审计全记同一来源",
+				detail: "形态 " + verdict.Mode + " 声明前置代理，但 YIBAN_TRUSTED_PROXIES 没有有效条目（空表或全空段）：转发头一律不采信，客户端 IP 退化为代理对端地址，限流与审计全记同一来源",
 				fix: `同机 Caddy/Nginx/cloudflared 写 YIBAN_TRUSTED_PROXIES=127.0.0.1,::1；` +
 					`前置在他机时填真实到源的网段（Cloudflare 段见 https://www.cloudflare.com/ips/，如 173.245.48.0/20,103.21.244.0/22）`}
 		}

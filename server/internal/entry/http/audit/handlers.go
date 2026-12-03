@@ -21,6 +21,7 @@ package audit
 import (
 	"context"
 	"net/http"
+	"time"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
@@ -213,6 +214,13 @@ func (h *Handler) AuditExport(c *gin.Context, params oapi.AuditExportParams) {
 	if err != nil {
 		fail(c, err)
 		return
+	}
+	// 导出正文最坏 ~41MB（10000 行×4KB），慢链路会撞全局 30s 写截止：
+	// 连接被切时 audit.export 已落链、客户端却拿半截文件。沿用照片/SSE
+	// 先例只推后本连接写截止，不放宽全局值；扩展失败保持旧行为
+	// （本包无 logger，失败即按全局 30s 兜底，不新增风险）。
+	if ctrl := http.NewResponseController(c.Writer); ctrl != nil {
+		_ = ctrl.SetWriteDeadline(time.Now().Add(2 * time.Minute))
 	}
 	if result.Truncated {
 		c.Writer.Header().Set("X-Export-Truncated", "true")

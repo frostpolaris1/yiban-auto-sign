@@ -305,6 +305,8 @@ sudo bash deploy/baremetal/update.sh \
 ```bash
 sudo bash deploy/baremetal/update.sh --selfcheck-only    # 0 全 PASS/SKIP；2 有 FAIL
 ```
+追加 `--cli-bin <新 CLI>` 时同跑边缘形态门（§4.3 的标准命令含该参数）；未给时
+只读模式会明说边缘形态面未覆盖——0 不代表形态问题不存在。
 
 **统一备份（停服前，失败即中止）**
 
@@ -524,6 +526,7 @@ sudo systemctl restart yiban.service
 `--cli-bin`）：新件判「公网明文＋未声明形态」即 exit 2，不停服、不写安装位——
 已装旧 CLI 没有 edge 行，首升级不再假绿。未给 `--cli-bin` 或新件早于边缘判据时
 门只 WARN：这种情况首次升级先按上表给 `server.env` 补 `YIBAN_EDGE_MODE`。
+只读预检（`--selfcheck-only`）同口径：给 `--cli-bin` 会一并跑该门，未给则显式提示边缘面未覆盖。
 
 ### 5.2 边缘诊断（doctor）
 

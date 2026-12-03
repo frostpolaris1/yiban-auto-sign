@@ -63,7 +63,8 @@
 #     同版本，db.migrations_pending 才能如实判定「升级前系统是健康的」。
 #   - 已安装 CLI 不支持 selfcheck（U1 之前的发布件）→ exit 2，提示先升到
 #     含 U1 的发布件。自检不可用不等于绿。
-#   - --selfcheck-only 不取锁、不写任何文件，只打印摘要与失败项。
+#   - --selfcheck-only 不取锁、不写任何文件，只打印摘要与失败项；给了 --cli-bin 时
+#     顺带跑边缘形态门（与升级路径同判据），未给则明说边缘面未覆盖。
 #
 # 边缘形态门（修首升级假绿）：
 #   - 主门用已装旧 CLI，而旧 CLI 没有 config.edge_mode 行：公网明文＋未声明
@@ -1638,12 +1639,34 @@ if [ -n "$SELFCHECK_ONLY" ]; then
         exit 2
     }
     trap 'rm -f -- "$SELFCHECK_REPORT" "$SELFCHECK_REPORT.err"' EXIT
-    if run_selfcheck_gate "$SELFCHECK_REPORT"; then
+    if ! run_selfcheck_gate "$SELFCHECK_REPORT"; then
         rm -f -- "$SELFCHECK_REPORT" "$SELFCHECK_REPORT.err"
-        exit 0
+        exit 2
     fi
     rm -f -- "$SELFCHECK_REPORT" "$SELFCHECK_REPORT.err"
-    exit 2
+    # 边缘形态门（修预检假绿）：主门用已装旧 CLI，旧件没有 config.edge_mode 行。
+    # 只读模式给了 --cli-bin 就用新二进制跑升级路径同款判据（run_edge_gate）；
+    # 未给不静默跳过——明说边缘面未覆盖，免得「0=全绿」被读成形态问题也没了。
+    if [ -n "$CLI_BIN" ]; then
+        if [ ! -x "$CLI_BIN" ]; then
+            echo "update: new cli binary missing: $CLI_BIN" >&2
+            exit 2
+        fi
+        SNAP_CLI="$CLI_BIN"
+        EDGE_REPORT="$(mktemp "${TMPDIR:-/tmp}/yiban-edge.XXXXXX")" || {
+            echo "update: cannot create a temporary edge gate report" >&2
+            exit 2
+        }
+        if ! run_edge_gate "$EDGE_REPORT"; then
+            rm -f -- "$EDGE_REPORT" "$EDGE_REPORT.err"
+            exit 2
+        fi
+        rm -f -- "$EDGE_REPORT" "$EDGE_REPORT.err"
+        note "edge gate: ok"
+    else
+        echo "update: note: 只读模式未覆盖边缘形态面；追加 --cli-bin <新 CLI> 跑升级路径同判据（README §5.1）" >&2
+    fi
+    exit 0
 fi
 
 # ---- 升级参数校验（既有语义保留） ------------------------------------------

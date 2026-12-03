@@ -276,6 +276,9 @@ func faultCases(t *testing.T) []faultCase {
 				src[k] = v
 			}
 			src["YIBAN_HTTP_ADDR"] = "0.0.0.0:8080"
+			// 合并 #433 后非回环绑定必须声明形态，否则 config 直接拒载，
+			// 本用例测的是 WARN 形状而非加载——补声明键保持夹具可达。
+			src["YIBAN_EDGE_MODE"] = "proxy-tls"
 			p.src = src
 		}, ""},
 		{"net.http_addr", func(p *probe, _ *fakeDB) {
@@ -288,6 +291,25 @@ func faultCases(t *testing.T) []faultCase {
 				t.Fatalf("write noexec: %v", err)
 			}
 		}, "Windows FileMode always carries the exec bit"},
+	}
+}
+
+// TestDoctorEdgeDiagnosisRejectsEmptySegments 钉 ",," 形状：原文非空但
+// 解析后零条目，与空表同害，必须 FAIL。faultCases 表被覆盖断言钉死
+// 「每检查一用例」，同一检查的第二形状另立用例。
+func TestDoctorEdgeDiagnosisRejectsEmptySegments(t *testing.T) {
+	p, _ := healthyProbe(t)
+	src := fakeSource{}
+	for k, v := range p.src.(fakeSource) {
+		src[k] = v
+	}
+	src["YIBAN_EDGE_MODE"] = "tunnel"
+	src["YIBAN_TRUSTED_PROXIES"] = ",,"
+	p.src = src
+	rep := runChecks(context.Background(), p)
+	row := rowOf(t, rep, "edge.diagnosis")
+	if !row.fail {
+		t.Fatalf("want FAIL for YIBAN_TRUSTED_PROXIES=\",,\", got fail=%v warn=%v detail=%q", row.fail, row.warn, row.detail)
 	}
 }
 
@@ -534,7 +556,7 @@ func TestDoctorRegistrationGuardCombinations(t *testing.T) {
 		skip    bool
 		needles []string
 	}{
-		{"off×公网直挂", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080"}), true, true, false,
+		{"off×公网直挂", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080", "YIBAN_EDGE_MODE": "proxy-tls"}), true, true, false,
 			[]string{"人机验证关闭", "YIBAN_TURNSTILE_MODE=on"}},
 		{"off×代理基址公网", base(map[string]string{"YIBAN_PUBLIC_BASE_URL": "https://yiban.example.com"}), true, true, false,
 			[]string{"可公网访问"}},
@@ -543,15 +565,16 @@ func TestDoctorRegistrationGuardCombinations(t *testing.T) {
 		{"off×回环+显式回环基址→仍告警", base(map[string]string{
 			"YIBAN_PUBLIC_BASE_URL": "http://127.0.0.1:47183",
 		}), true, true, false, []string{"无法排除"}},
-		{"off×私网", base(map[string]string{"YIBAN_HTTP_ADDR": "10.8.0.5:8080"}), true, false, false,
+		{"off×私网", base(map[string]string{"YIBAN_HTTP_ADDR": "10.8.0.5:8080", "YIBAN_EDGE_MODE": "vpn"}), true, false, false,
 			[]string{"私网"}},
 		{"on×公网", base(map[string]string{
 			"YIBAN_HTTP_ADDR":          "0.0.0.0:8080",
+			"YIBAN_EDGE_MODE":          "proxy-tls",
 			"YIBAN_TURNSTILE_MODE":     "on",
 			"YIBAN_TURNSTILE_SITE_KEY": "site-x",
 			"YIBAN_TURNSTILE_SECRET":   "secret-x",
 		}), true, false, false, []string{"已开人机验证"}},
-		{"注册关闭×公网", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080"}), false, false, false,
+		{"注册关闭×公网", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080", "YIBAN_EDGE_MODE": "proxy-tls"}), false, false, false,
 			[]string{"未开启"}},
 		{"坏配置→SKIP", base(map[string]string{"YIBAN_HASH_PEPPER": "short"}), true, false, true,
 			[]string{"env.config"}},
