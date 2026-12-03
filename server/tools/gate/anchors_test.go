@@ -177,6 +177,8 @@ func TestCanonicalRuleRowsPinned(t *testing.T) {
 	// p2m/p2b：status.literal allow 增列 engine_snapshot_e2e_test.go、
 	// notify_release_claim_e2e_test.go、delivery_claim_test.go
 	// （既有任务态/账本态字面量断言，不是新词表）。
+	// b1lock：env.get allow 增列 internal/assembly/startup_lock_e2e_test.go
+	// （启动单实例会话锁真库 e2e 沿用 loop/p12/engine_pause 的 os.Getenv 读测试 DSN 口径）。
 	// 2026-11-29 metrics：新增 prometheus.import——client_golang 只许
 	// internal/adapters/metrics/ 导入，core/app/entry 埋点面经端口注入保持纯。
 	const want = "341c692efe7ea2053880be9bb9343202217c77cec5706a48bcb6cf2d4e4ec204"
