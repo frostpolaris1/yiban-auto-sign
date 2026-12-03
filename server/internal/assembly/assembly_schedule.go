@@ -88,6 +88,10 @@ func (s *buildState) buildSchedule() error {
 		// 3b 注入面：fallback 窗口的全局默认值每请求解析
 		//（DB 覆盖行>core 常量；半对整对回退）。缺端口时行为与常量一致。
 		Defaults: defaultWindowPair,
+		// 容量口径：已绑定且启用的出口行数。每个出口独立 GCRA 桶，
+		// 合计吞吐 = YIBAN_EGRESS_RATE × N；每次预览/构建现读。
+		// 零绑定的新行不计：粘性绑定下它不承载账号，提前计容会漏截行。
+		EgressCount: pg.NewEgressRepo(db).CountUsable,
 		// 显式手动面写库前判急停：与 worker/交互面同一闭包。
 		Paused: pausedGate,
 		// 窗口发现失败的原因进日志（OCR M1）。

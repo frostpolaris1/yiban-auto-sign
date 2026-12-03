@@ -133,6 +133,14 @@ type Deps struct {
 	// core/schedule 常量对（fallback 窗口与用户自选读面的展示窗），
 	// 行为与既有完全一致。
 	Defaults DefaultSignWindow
+	// EgressCount 返回当前「已绑定且启用」的逻辑出口数（可用出口）。
+	// 每个出口是独立 GCRA 桶：合计吞吐 = 每出口速率 × 出口数。
+	// 粘性绑定下零绑定的新行不承载账号，不得提前计入容量；
+	// 实现**可返回 0**（零绑定/零可用），调用方按 1 回退。
+	// 容量、缺口、建议与容量截断都按合计值算。
+	// 查询失败本次预览/构建失败：
+	// 容量低估会把本可执行的账号落 skipped(capacity_released)。
+	EgressCount func(ctx context.Context) (int, error)
 	// Paused 查询全局急停。显式手动面（Input.Explicit）在写库前先判：
 	// 暂停时零写入并回 PausedError（入口 503）。为 nil 时不判。
 	// 日切/自动路径不读它：暂停由发现错误回退处理（见 resolveWindow）。
