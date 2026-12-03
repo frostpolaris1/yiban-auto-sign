@@ -91,6 +91,12 @@ type Store interface {
 	// 不拦兄弟任务；failed 同理。already_done 由 worker 落 state=success，
 	// 因此也算成功。
 	HasSuccessOn(ctx context.Context, accountID, day string) (bool, error)
+	// AccountOwnerActive 报告账号属主是否 active 且未软删。
+	// 手动入队的前置门：判据与认领 SQL 的属主谓词同形，入队面与认领面
+	// 不各写一套停用条件。门与建行之间的窄窗由认领面兜住——停用期间
+	// 已铺的 pending 行不会被领取。
+	// 账号自身的状态判据不在这里：入口层按账号状态回 409。
+	AccountOwnerActive(ctx context.Context, accountID string) (bool, error)
 	// EnabledTasks 返回账号所属学校的全部启用任务 ID。
 	// 账号不可用（停用、软删、不存在）返回 errs.ErrNotFound。
 	AccountEnabledTasks(ctx context.Context, accountID string) ([]string, error)
