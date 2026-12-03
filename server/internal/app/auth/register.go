@@ -17,6 +17,9 @@ package auth
 // 并当场签发会话：建号、会话与两条审计同一事务提交。
 // 协议勾选两个布尔都必须为 true，且版本必须等于当前常量；
 // 陈旧版本回 409，提示调用方重新读取状态后重试。
+// 成功注册把版本常量与同意时刻写入 users 三列（迁移 00035，Phase 1，
+// 与建号同事务）；Phase 2 在登录检测版本落后并要求重接受，
+// 那需要契约改动，单独批次。本批不新增对外字段。
 // 邮箱归一与形状校验取自 core/user；重复邮箱回 409，文案不区分大小写变体。
 // 口令强度取自 core/auth；与旧线的 10 位、两类一致。
 
@@ -196,6 +199,11 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (coreauth.Issu
 			Email:        email,
 			PasswordHash: hash,
 			Role:         coreauth.RoleUser,
+			// 协议版本与同意时刻随建号同事务落库（迁移 00035）。
+			// 审计 detail 仍记一份：两处同源同事务，不做双写校验。
+			TermsVersion:    TermsVersion,
+			PrivacyVersion:  PrivacyVersion,
+			TermsAcceptedAt: &now,
 		}, userLimit)
 		if err != nil {
 			if errs.From(err).Code == errs.CodeConflict {

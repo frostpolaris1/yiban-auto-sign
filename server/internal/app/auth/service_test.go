@@ -44,7 +44,9 @@ type fakeUsers struct {
 	restoredUsers  []string
 	restoredAccts  []string
 	nextID         int
-	// createErr 非空时 Create 直接返回它，用来模拟容量或存储故障。
+	// lastNew 记录最后一次成功建号收到的输入，供注册用例钉住
+	// 协议版本与同意时刻确实经端口传给仓储（迁移 00035）。
+	lastNew   appuser.New
 	createErr error
 	// restoreAcctErr 非空时 RestoreSelfAccount 原样返回它且不记录调用，
 	// 用来模拟恢复撞唯一索引（注销后手机号被抢注）。
@@ -81,6 +83,7 @@ func (f *fakeUsers) Create(_ context.Context, in appuser.New, _ int) (appuser.Re
 	}
 	f.byEmail[email] = record
 	f.byID[record.ID] = record
+	f.lastNew = in
 	return record, nil
 }
 
