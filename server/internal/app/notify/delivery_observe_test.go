@@ -11,6 +11,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,16 +21,27 @@ import (
 )
 
 // recordingDelivery 攒观测输出：渠道、结果词与耗时一一对应。
+// 并发轮次会同时观测，写入与快照都过锁；断言口径不变。
 type recordingDelivery struct {
+	mu       sync.Mutex
 	channels []string
 	results  []string
 	durs     []time.Duration
 }
 
 func (r *recordingDelivery) ObserveDelivery(channel, result string, dur time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.channels = append(r.channels, channel)
 	r.results = append(r.results, result)
 	r.durs = append(r.durs, dur)
+}
+
+// snapshot 返回结果词与耗时的副本，供并发用例在轮次结束后读。
+func (r *recordingDelivery) snapshot() ([]string, []time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.results...), append([]time.Duration(nil), r.durs...)
 }
 
 // advancingSender 在发送期间推进时钟：让观测耗时不等于零，钉住计时接线。

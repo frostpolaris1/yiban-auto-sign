@@ -104,13 +104,21 @@ func TestDispatchDigestWebhookPerRecipientScope(t *testing.T) {
 	if len(pushes) != 2 {
 		t.Fatalf("webhook 送达 = %d, want 2（每订阅者各自 scope 正文）", len(pushes))
 	}
-	master, admin := pushes[0], pushes[1]
-	// master 全量：两校都出现；admin 只见绑定校。
-	if !strings.Contains(master.Content, "138****0001") || !strings.Contains(master.Content, "138****0002") {
-		t.Fatalf("master 正文 = %q, want 两校都在", master.Content)
+	// 两个订阅者各成一组并发投递，送达顺序不钉：按正文认出 master 的全量推送。
+	var masterContent, adminContent string
+	for _, push := range pushes {
+		if strings.Contains(push.Content, "138****0001") {
+			masterContent = push.Content
+		} else {
+			adminContent = push.Content
+		}
 	}
-	if strings.Contains(admin.Content, "138****0001") || !strings.Contains(admin.Content, "138****0002") {
-		t.Fatalf("admin 正文 = %q, want 仅绑定校", admin.Content)
+	// master 全量：两校都出现；admin 只见绑定校。
+	if !strings.Contains(masterContent, "138****0002") {
+		t.Fatalf("master 正文 = %q, want 两校都在", masterContent)
+	}
+	if strings.Contains(adminContent, "138****0001") || !strings.Contains(adminContent, "138****0002") {
+		t.Fatalf("admin 正文 = %q, want 仅绑定校", adminContent)
 	}
 	// 送达顺序按入账顺序：master 先入账先送达（断言不钉发送序细节，只钉两条都在）。
 	for _, row := range store.deliveryList() {
