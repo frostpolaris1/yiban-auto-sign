@@ -96,6 +96,40 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_EMAIL_DOMAIN_ALLOWLIST": {
+    "type": "string",
+    "default": "",
+    "group": ["安全"],
+    "doc": "注册邮箱域名白名单（逗号分隔）。非空即白名单制：仅精确命中的域名可注册，一次性域名黑名单不再参与；空则黑名单制。配了非空却解析不出有效域名时服务拒绝启动（fail-closed，防白名单静默失效）",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA": {
+    "type": "string",
+    "default": "",
+    "group": ["安全"],
+    "doc": "追加到内置一次性邮箱域名黑名单的域名表（逗号分隔，祖先域匹配，与内置表合并不替换）",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT": {
+    "type": "int",
+    "domain": [0, 1000],
+    "default": 5,
+    "group": ["节流"],
+    "doc": "同一邮箱域名滑动窗口内注册成功的账号上限，超限该域名注册回 429 并带 Retry-After；0=不限。单进程内存态，多副本各自计",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC": {
+    "type": "int",
+    "domain": [60, 86400],
+    "default": 600,
+    "group": ["节流"],
+    "doc": "邮箱域注册限流的滑动窗口秒数，仅在上限>0 时有意义",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_ENV": {
     "type": "enum",
     "domain": ["development", "test", "staging", "production"],

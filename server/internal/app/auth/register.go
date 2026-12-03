@@ -31,6 +31,7 @@ import (
 	coreaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/audit"
 	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/errs"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/logfield"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/mask"
 	corescope "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/scope"
 	coreuser "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/user"
@@ -132,7 +133,8 @@ func (s *Service) SetRegistration(ctx context.Context, scope corescope.Scope, ac
 
 // Register 创建普通用户并签发会话。
 //
-// 判定顺序：开关 → 邮箱 → 协议 → 口令；开关关闭时不付 KDF。
+// 判定顺序：开关 → 邮箱 → 域名策略 → 协议 → 口令 → 域限流占坑 → 人机；
+// 开关关闭时不付 KDF，域名与限流命中的请求同样不付哈希成本。
 // 建号、会话（含 auth.login）与 auth.register 同事务：
 // 任一步失败都不留下半套账号或会话。
 func (s *Service) Register(ctx context.Context, in RegisterInput) (coreauth.Issued, error) {
@@ -147,6 +149,16 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (coreauth.Issu
 	if !coreuser.ValidEmail(email) {
 		return coreauth.Issued{}, errs.New(errs.CodeValidation, "invalid email")
 	}
+	// 邮箱域名策略（黑名单制拦一次性域，或白名单制）。文案不区分命中哪张表、
+	// 不回显域名：注册是公开探测面。nil 策略全放行。
+	domain := coreuser.EmailDomain(email)
+	if !s.emailPolicy.Allow(domain) {
+		return coreauth.Issued{}, errs.New(errs.CodeValidation,
+			"email domain is not accepted; please use a common email provider")
+	}
+	// keepSlot 标记该域坑位对应一次成功注册；defer 只在失败路径撤销，
+	// 使窗口计数只封顶**成功**灌号。
+	var keepSlot bool
 	if !in.AgreeTerms || !in.AgreePrivacy {
 		return coreauth.Issued{}, errs.New(errs.CodeValidation, "agreement to the terms and privacy policy is required")
 	}
@@ -158,6 +170,21 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (coreauth.Issu
 	}
 	if reason := coreauth.PasswordPolicyError(in.Password); reason != "" {
 		return coreauth.Issued{}, errs.New(errs.CodeValidation, reason)
+	}
+	// 域限流排在人机验证与 KDF 之前：被限的注册不付任何昂贵成本。
+	// 占坑后任何失败路径撤销；成功建号才保留（见 keepSlot）。
+	if s.domainReg != nil {
+		if wait, ok := s.domainReg.reserve(domain); !ok {
+			s.log.Info("email domain register throttled",
+				logfield.KeyEvent, "auth.register_domain.throttled",
+				logfield.KeyEmail, mask.EmailLabel(email))
+			return coreauth.Issued{}, NewEmailDomainThrottled(wait)
+		}
+		defer func() {
+			if !keepSlot {
+				s.domainReg.release(domain)
+			}
+		}()
 	}
 	// 人机验证排在 KDF 之前：拒绝的请求不付哈希成本。
 	// 关闭档不调用端口；log 档只记日志，不改变注册结果。
@@ -249,5 +276,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (coreauth.Issu
 	if err != nil {
 		return coreauth.Issued{}, err
 	}
+	// 建号与会话同事务提交成功：本域坑位转为正式计数。
+	keepSlot = true
 	return issued, nil
 }

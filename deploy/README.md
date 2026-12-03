@@ -541,6 +541,8 @@ sudo systemctl restart yiban.service
 | `YIBAN_AUDIT_ANCHOR_FILE` | 库外审计锚点文件（append-only，0600） | 空：巡检端点不做锚点比对 |
 | `YIBAN_TURNSTILE_MODE` / `_SITE_KEY` / `_SECRET` | 公开注册的人机验证（auto/off/log/on）；两把密钥成对设置，开启时 CSP 放开 Cloudflare 源 | `auto`：缺密钥即关闭 |
 | `YIBAN_TURNSTILE_EXPECTED_HOSTNAME` / `_EXPECTED_ACTION` | 可选的令牌绑定：回执 hostname（忽略大小写）或 action（区分大小写）不匹配即判令牌不合格；留空不校验。开启 action 时必须设为 `register`——注册界面控件已固定携带该动作，设成别的值会让开档注册必 400。任一期望非空而私钥为空即启动错误 | 两项都空 |
+| `YIBAN_EMAIL_DOMAIN_ALLOWLIST` / `_BLOCKLIST_EXTRA` | 注册邮箱域名管控：白名单非空即白名单制（仅精确命中放行，黑名单不再参与；配了却解析不出有效域名则**拒绝启动**，不静默回落）；追加表与内置一次性域名黑名单合并（祖先域匹配，表内 `x.com` 连带拦 `sub.x.com`）。拒绝回 400，文案不回显命中哪张表 | 两项都空（内置一次性域名黑名单生效） |
+| `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` / `_WINDOW_SEC` | 同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败自动释放）与窗口秒数；到顶该域回 429 并带 `Retry-After`。单进程内存态，多副本各自计 | 5 / 600；上限设 0 关闭 |
 
 完整名册与每键说明见 `server/internal/configdata/registry.json`（编译期嵌入二进制）。
 
@@ -836,6 +838,39 @@ ORDER BY bound DESC, e.id;
 report_contact: "", notice: "…"}`；`official_domains` 空时回 `[]` 不回
 `null`，页面与脚本无需为缺配置写分支。
 
+### 6.6 注册管控：一次性域名拦截与邮箱域限流
+
+公开注册默认拦截一次性/临时邮箱域名，并对同一邮箱域名的成功注册做窗口限流。
+两件事都在**建号之前**发生：被拦或被限的请求不付口令哈希成本，也不产生会话。
+
+1. **一次性域名黑名单**：内置表 = 内嵌的上游清单快照（约 8367 条，源为
+   github.com/disposable-email-domains/disposable-email-domains，CC0，
+   经 `server/scripts/gen_email_blocklist.sh` 从旧线提交 4baef5fd 的底本
+   剔除误收项生成）∪ 精选知名服务核心表（67 条），编译期进二进制，
+   运行期不读磁盘，按祖先域匹配。命中回 400，文案只说该域名不可用、
+   请改用常用邮箱——**不回显命中了哪张表**，不给探测面。
+   策略字符门要求域名纯 ASCII（字母数字点连字符）：全角字母、表意句点
+   等同形异码域回同样的 400 域文案，不给绕表机会。形状关（`ValidEmail`）
+   不收本条是有意为之——它同时是登录与旧数据导入口径，收紧会锁死旧线
+   合法用户；IDN 域等发信侧支持 punycode 后再议。
+   **表只能随版本升级更新**：EXTRA 只追加、无解封项；若确有正当域被
+   上游清单误收，应急是短期转 `YIBAN_EMAIL_DOMAIN_ALLOWLIST` 白名单制，
+   同时把误收项报到上游清单与本仓。
+2. **追加与白名单**：`YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA` 逗号分隔追加域名，
+   与内置表合并不替换。`YIBAN_EMAIL_DOMAIN_ALLOWLIST` 非空即转白名单制：
+   只有精确命中的域名可注册（子域不算），黑名单不再参与——适合
+   「仅校内邮箱可注册」这类部署。两份表都留空 = 仅内置黑名单生效。
+3. **邮箱域限流**：同一域名在 `YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC`
+   窗口内最多成功注册 `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` 个账号，
+   到顶该域回 429 带 `Retry-After`；失败注册自动释放占坑，窗口滑过自动重置。
+   计数是单进程内存态：多副本各自封顶，重启清零——它是灌号保险丝，
+   不是配额账本。上限设 0 关闭本维度。
+4. **Phase 2（邮箱验证码）另行启用**：本期不发验证邮件。要上邮箱验证码，
+   须自备**自有域名 SMTP**（对齐 §6.2 的密钥纪律：凭据只进运行配置），
+   届时一次性域名天然失去收信意义，白名单可收紧到校内域。
+5. 观察：域限流命中记一条 `auth.register_domain.throttled` Info 日志，
+   邮箱字段只出掩码标签，不出原址。
+
 ## 7. 排障
 
 | 现象 | 先查 |
@@ -845,6 +880,9 @@ report_contact: "", notice: "…"}`；`official_domains` 空时回 `[]` 不回
 | 登录成功但立刻掉线 | 是否用 HTTP 访问；`production` 的 cookie 带 `Secure` |
 | 注册页没有验证控件 | 是否两把密钥成对配置；`GET /api/auth/registration` 的 `turnstile_site_key` 是否为空（空＝按设计整块不渲染） |
 | 注册回 `human verification failed` | 令牌是否 300 秒内、未重复使用；secret 与站点是否配对；`log` 档可先在日志看 outcome/codes |
+| 注册回 `email domain is not accepted; please use a common email provider` | 该域是一次性服务、名单外域（白名单制优先）或含全角/表意句点等非法域字符——同一文案不区分原因。确有正当域被拦时看 §6.3——黑名单只能追加（EXTRA），内置表随版本升级更新，白名单清空即回黑名单制 |
+| 进程启动即报 `email domain policy` | `YIBAN_EMAIL_DOMAIN_ALLOWLIST` 非空但解析不出有效域名（fail-closed，防「配了白名单没生效」）；改配置或清空该项 |
+| 注册回 `too many registrations from this email domain` | 该邮箱域窗口内成功注册已到顶（默认 5/10 分钟）；按 `Retry-After` 稍后重试，或按 §6.3 调高/关闭上限 |
 | 进程起不来 | `YIBAN_UI_DIR` 指向的目录缺 `index.html` 时服务端**拒绝启动**。这是有意行为 |
 | 启动即退出，日志 `assembly.startup_lock_held` | 同库已有实例持启动锁。先确认是否真有一份在跑（`systemctl status yiban` 或 `docker ps`）；确认无实例后查持锁会话：`psql "$YIBAN_DATABASE_URL" -c "SELECT pid, application_name, state FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE locktype = 'advisory' AND classid = 0 AND objid = 71010005 AND objsubid = 1"`；不要 terminate 正在服务的实例 |
 | 日志 `assembly.startup_lock_lost` 后进程退出 | 持锁连接断了（数据库重启、网络分区、被 terminate）。fail-stop 是防双实例的设计：直接重启服务；未结算任务在租约到期后由下次启动回收 |

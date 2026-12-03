@@ -217,6 +217,19 @@ type Config struct {
 	// TurnstileMode 是定型后的档位，只取 TurnstileModeOff/Log/On。
 	// 输入键另接受 auto：两把密钥齐备即 on，否则 off。
 	TurnstileMode string
+
+	// EmailDomainAllowlist 是注册邮箱域名白名单（逗号分隔，精确匹配）。
+	// 非空即白名单制：只有名单内域名可注册，内置一次性域名表不再参与；
+	// 空则回落黑名单制（内置表 + EmailDomainBlocklistExtra，祖先域匹配）。
+	EmailDomainAllowlist string
+	// EmailDomainBlocklistExtra 是追加到内置一次性域名黑名单的域名表
+	// （逗号分隔）。与内置表合并，不替换。
+	EmailDomainBlocklistExtra string
+	// EmailDomainRegisterLimit 是同一邮箱域名滑动窗口内成功注册的上限。
+	// 0 = 不限。只计注册成功的账号，失败的占坑会释放。
+	EmailDomainRegisterLimit int
+	// EmailDomainRegisterWindowSec 是域限流窗口秒数，仅在上限 > 0 时有意义。
+	EmailDomainRegisterWindowSec int
 }
 
 // Turnstile 档位。auto 只在输入侧存在，定型后不会是 auto。
@@ -432,6 +445,14 @@ var (
 	keyTurnstileExpectedHostname = stringKey{"YIBAN_TURNSTILE_EXPECTED_HOSTNAME", ""}
 	keyTurnstileExpectedAction   = stringKey{"YIBAN_TURNSTILE_EXPECTED_ACTION", ""}
 	keyTurnstileMode             = enumKey{"YIBAN_TURNSTILE_MODE", "auto", turnstileModes}
+
+	// 注册邮箱域名策略键。两个表键是逗号分隔的可空列表：ALLOWLIST 非空即
+	// 白名单制（优先于黑名单）；BLOCKLIST_EXTRA 与内置一次性域名表合并。
+	// 域限流上限 0=不限；窗口秒数只在上限>0 时有意义。
+	keyEmailDomainAllowlist      = stringKey{"YIBAN_EMAIL_DOMAIN_ALLOWLIST", ""}
+	keyEmailDomainBlocklistExtra = stringKey{"YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA", ""}
+	keyEmailDomainRegisterLimit  = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT", 5, 0, 1000}
+	keyEmailDomainRegisterWindow = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC", 600, 60, 86400}
 )
 
 // configSpecs 汇总静态缺省/域的读取规格。
@@ -487,6 +508,10 @@ func configSpecs() []keySpec {
 		keyTurnstileExpectedHostname.spec(),
 		keyTurnstileExpectedAction.spec(),
 		keyTurnstileMode.spec(),
+		keyEmailDomainAllowlist.spec(),
+		keyEmailDomainBlocklistExtra.spec(),
+		keyEmailDomainRegisterLimit.spec(),
+		keyEmailDomainRegisterWindow.spec(),
 	}
 }
 
@@ -718,6 +743,16 @@ func LoadFrom(src Source) (*Config, error) {
 	// off 档同样拒绝「设了绑定却没私钥」的半套配置。
 	if err := checkTurnstileExpectations(cfg.TurnstileSecret,
 		cfg.TurnstileExpectedHostname, cfg.TurnstileExpectedAction); err != nil {
+		return nil, err
+	}
+	// 注册邮箱域名策略：表键只 trim 原文，解析与归一收口在 core/user 纯函数；
+	// 上限 0 = 域限流关闭（单进程内存态）。
+	cfg.EmailDomainAllowlist = strings.TrimSpace(keyEmailDomainAllowlist.read(src))
+	cfg.EmailDomainBlocklistExtra = strings.TrimSpace(keyEmailDomainBlocklistExtra.read(src))
+	if cfg.EmailDomainRegisterLimit, err = keyEmailDomainRegisterLimit.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.EmailDomainRegisterWindowSec, err = keyEmailDomainRegisterWindow.read(src); err != nil {
 		return nil, err
 	}
 	if cfg.ResetMailEnabled {

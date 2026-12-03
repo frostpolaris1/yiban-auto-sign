@@ -16,12 +16,14 @@ package assembly
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	appauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/auth"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/logfield"
+	coreuser "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/user"
 )
 
 // buildAuth 构造会话与认证用例，并把关闭顺序包在连接池之外。
@@ -52,25 +54,35 @@ func (s *buildState) buildAuth() error {
 		logger.Info("auth: human verification enabled",
 			logfield.KeyReason, cfg.TurnstileMode)
 	}
+	// 注册邮箱域名策略：ALLOWLIST 配了但解析为空 ⇒ 构造失败，装配即报错（fail-closed）。
+	emailDomainPolicy, epErr := coreuser.NewEmailDomainPolicy(cfg.EmailDomainAllowlist, cfg.EmailDomainBlocklistExtra)
+	if epErr != nil {
+		return fmt.Errorf("assembly: email domain policy: %w", epErr)
+	}
 	authSvc, err := appauth.NewService(appauth.Deps{
-		Users:         pg.NewUserRepo(db),
-		Sessions:      issuer,
-		OtherSessions: sessionRepo,
-		Resets:        pg.NewPasswordResetRepo(db),
-		Registrations: settingsRepo,
-		Audits:        audits,
-		Tx:            db,
-		Clock:         clk,
-		Quota:         settingsResolver,
-		KDF:           kdf,
-		HashPepper:    cfg.HashPepper,
-		Mail:          mailer,
+		Users:           pg.NewUserRepo(db),
+		Sessions:        issuer,
+		OtherSessions:   sessionRepo,
+		Resets:          pg.NewPasswordResetRepo(db),
+		Registrations:   settingsRepo,
+		Audits:          audits,
+		Tx:              db,
+		Clock:           clk,
+		Quota:           settingsResolver,
+		KDF:             kdf,
+		HashPepper:      cfg.HashPepper,
+		Mail:            mailer,
 		MailBaseURL:     cfg.PublicBaseURL,
 		OfficialDomains: cfg.OfficialDomains,
-		Human:         human,
-		HumanSiteKey:  humanSiteKey,
-		HumanEnforce:  cfg.TurnstileMode == config.TurnstileModeOn,
-		Logger:        logger,
+		Human:           human,
+		HumanSiteKey:    humanSiteKey,
+		HumanEnforce:    cfg.TurnstileMode == config.TurnstileModeOn,
+		Logger:          logger,
+		// 策略恒注入（内嵌一次性域表始终生效，除非 ALLOWLIST 非空转白名单制）；
+		// 上限<=0 时域限流自动关闭。
+		EmailDomainPolicy:         emailDomainPolicy,
+		EmailDomainRegisterLimit:  cfg.EmailDomainRegisterLimit,
+		EmailDomainRegisterWindow: time.Duration(cfg.EmailDomainRegisterWindowSec) * time.Second,
 	})
 	if err != nil {
 		return fmt.Errorf("assembly: auth service: %w", err)
