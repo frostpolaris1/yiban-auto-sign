@@ -60,6 +60,7 @@ func (s *buildState) buildNotify() error {
 		Logger:          logger,
 		DigestSource:    digestRepo,
 		DigestAudience:  digestRepo,
+		OfficialDomains: cfg.OfficialDomains,
 		// /metrics 投递观测：渠道×结果计数与发送耗时直方图。
 		Delivery: mx.Delivery(),
 	})

@@ -10,7 +10,7 @@
 //
 // # 复用
 // Sender、Message、Kind 及其常量、DeliveryError、Classify、
-// ErrUnsupportedAddress、TLSMode 常量与 TLSModes。
+// ErrUnsupportedAddress、TLSMode 常量与 TLSModes、ServiceFooter。
 //
 // # 口径
 // 失败一律是 *DeliveryError。Error() 只含分类与可重试标志，

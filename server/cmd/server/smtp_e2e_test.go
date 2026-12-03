@@ -102,6 +102,7 @@ func TestSMTPForgotPasswordDeliversWorkingResetLink(t *testing.T) {
 	e := newAuthEnvWith(t, func(cfg *config.Config) {
 		mailEnvConfig(srv.Port())(cfg)
 		cfg.MailTLSConfig = srv.TLSConfig()
+		cfg.OfficialDomains = []string{"one.example.test", "two.example.test"}
 	}, logger)
 	e.createUser("ivy@example.com", "old-horse")
 
@@ -121,6 +122,14 @@ func TestSMTPForgotPasswordDeliversWorkingResetLink(t *testing.T) {
 	token := m[1]
 	if !strings.Contains(data, e2eBaseURL+"/reset-password?token="+token) {
 		t.Fatalf("链接基址不是配置值：\n%s", data)
+	}
+	// 接线门：cfg.OfficialDomains 必须经 assembly 进 auth Deps 再进正文。
+	// 删 assembly 里那一行 Deps 接线，这两行断言必红。
+	if !strings.Contains(data, "官方站点：one.example.test、two.example.test") {
+		t.Fatalf("重置邮件缺官方站点页脚行（assembly auth Deps 接线被删？）：\n%s", data)
+	}
+	if !strings.Contains(data, "本服务永久免费，不会索要密码") {
+		t.Fatalf("重置邮件缺免费声明页脚行：\n%s", data)
 	}
 	if strings.Contains(logs.String(), token) {
 		t.Fatal("日志里出现了重置令牌")

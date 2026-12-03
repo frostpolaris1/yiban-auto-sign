@@ -80,6 +80,9 @@ type Deps struct {
 	Mail coremail.Sender
 	// MailBaseURL 是重置链接基址（无尾斜杠）。Mail 非 nil 时必填。
 	MailBaseURL string
+	// OfficialDomains 是官方站点域名表（已归一化），编入重置邮件页脚。
+	// 可空：页脚退化为只留免费声明行。
+	OfficialDomains []string
 	// Human 校验公开注册的人机验证令牌。nil 表示关闭（off 档）。
 	Human HumanVerifier
 	// HumanSiteKey 是回给前端的 Turnstile 站点密钥。
@@ -108,6 +111,9 @@ type Service struct {
 	mail          coremail.Sender
 	mailBase      string
 	log           *slog.Logger
+	// serviceFooter 是重置邮件尾部的官方站点与免费声明（见 core/mail）。
+	// NewService 定型：两行文案只有一个事实源，用例内不再拼接。
+	serviceFooter string
 	// mailSlots 限并发投递数。满即丢投递并记日志，**不阻塞用例**：
 	// 公开端点不得因 SMTP 慢而拖住响应。
 	mailSlots chan struct{}
@@ -179,6 +185,7 @@ func NewService(d Deps) (*Service, error) {
 		mailSlots:     make(chan struct{}, maxConcurrentResetMails),
 		reauth:        newReauthThrottle(d.Clock, ReauthFailureLimit, ReauthWindow),
 		unknownLogins: newUnknownLoginSampler(d.Clock),
+		serviceFooter: coremail.ServiceFooter(d.OfficialDomains),
 		human:         d.Human,
 		humanSiteKey:  strings.TrimSpace(d.HumanSiteKey),
 		humanEnforce:  d.HumanEnforce,
