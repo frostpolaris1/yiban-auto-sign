@@ -91,6 +91,12 @@ type Store interface {
 	// 不拦兄弟任务；failed 同理。already_done 由 worker 落 state=success，
 	// 因此也算成功。
 	HasSuccessOn(ctx context.Context, accountID, day string) (bool, error)
+	// AccountOwnerActive 报告账号属主是否 active 且未软删。
+	// 手动入队的前置门：判据与认领 SQL 的属主谓词同形，入队面与认领面
+	// 不各写一套停用条件。门与建行之间的窄窗由认领面兜住——停用期间
+	// 已铺的 pending 行不会被领取。
+	// 账号自身的状态判据不在这里：入口层按账号状态回 409。
+	AccountOwnerActive(ctx context.Context, accountID string) (bool, error)
 	// EnabledTasks 返回账号所属学校的全部启用任务 ID。
 	// 账号不可用（停用、软删、不存在）返回 errs.ErrNotFound。
 	AccountEnabledTasks(ctx context.Context, accountID string) ([]string, error)
@@ -135,6 +141,17 @@ type RateGate interface {
 	RetryAfter(egress string, now time.Time) time.Duration
 }
 
+// SettleObserver 记录一次结算的结论与耗时（实现为 adapters/metrics，
+// 经 assembly 注入；本包不 import prometheus）。outcome 取 contract.Outcome
+// 词面值；dur 为该次尝试总耗时，凭据读取即失败的面传 0（与 finishFailed 同口径）。
+// 词表内终态全记：settleOutcome 之外，凭据读取失败与宿主自产 photo_missing
+// 两处直达路径同样记账；关窗（window_closed）与定位越界
+// （location_out_of_range）不是 Outcome 词，不进本族。
+// 为 nil 时不记录，现行为不变。
+type SettleObserver interface {
+	ObserveSettle(outcome string, dur time.Duration)
+}
+
 // LocationSource 解析账号的定位策略（实现为 app/location.Service）。
 // 为 nil 时 SignRequest 恒用 LocationAuto：未装配定位面就保持现行为。
 type LocationSource interface {
@@ -172,11 +189,13 @@ type Alerts interface {
 // Paused 是全局暂停门（批 3a）：**必填**，装配缺失即构造失败——
 // 急停面缺失不得静默读成「不暂停」放行认领。
 type Deps struct {
-	Store     Store
-	Creds     Credentials
-	Signer    Signer
-	Egress    Egress
-	Limiter   RateGate
+	Store   Store
+	Creds   Credentials
+	Signer  Signer
+	Egress  Egress
+	Limiter RateGate
+	// Settle 可为 nil：缺端口就不记录结算埋点（/metrics 观测面）。
+	Settle    SettleObserver
 	Clock     coreclock.Clock
 	Location  *time.Location
 	Locations LocationSource

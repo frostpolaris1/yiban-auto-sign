@@ -186,3 +186,26 @@ ORDER BY kind, sort_at, id::uuid`, retryLimitParam)
 	data.Retrying = retrying
 	return data, nil
 }
+
+// QueueCounts 读队列四个水位计数，供 /metrics 抓取。
+//
+// 口径：按 sign_tasks 行计数，无账号 JOIN——KPI 去重与明文手机号
+// 都不属于积压面；master 全局，无作用域谓词。在飞/到期/待重试取
+// day>=今天，当日终态取 day=今天，日界与 EngineSnapshot 同判据。
+// 单条 QueryRow 一次往返取四计数；状态词留在 SQL 原始串内
+// （与本文件快照查询同形），不进 Go 字面量。
+func (r *ScheduleRepo) QueueCounts(ctx context.Context, day string, now time.Time) (coreschedule.QueueCounts, error) {
+	var q coreschedule.QueueCounts
+	err := r.db.q(ctx).QueryRow(ctx, `
+SELECT count(*) FILTER (WHERE state = 'running' AND claimed_at IS NOT NULL
+                        AND lease_expires_at IS NOT NULL AND lease_expires_at > $2),
+       count(*) FILTER (WHERE state = 'pending' AND run_at <= $2),
+       count(*) FILTER (WHERE state IN ('success', 'failed', 'skipped') AND day = $1::date),
+       count(*) FILTER (WHERE state = 'pending' AND attempts > 0)
+  FROM sign_tasks
+ WHERE day >= $1::date`, day, now).Scan(&q.Inflight, &q.Due, &q.TodayFinal, &q.Retrying)
+	if err != nil {
+		return coreschedule.QueueCounts{}, mapError(err)
+	}
+	return q, nil
+}

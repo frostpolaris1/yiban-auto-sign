@@ -24,6 +24,9 @@ package notify
 // 投递是至少一次：站内信与账本各一道唯一键吸收同一事件重复入队。
 // 多实例调度用 claimed_until 租约 + SKIP LOCKED 认领到期行：并发实例
 // 拿到不相交的行，崩溃而没记终态的行最迟一个租约（15 分钟）后重投。
+// 一轮内按收件人分组并发（在途组上限 8）：组内按认领顺序串行，
+// 同一收件人的多条行在轮内保持既有先后，不同收件人互不等待；
+// 同一行另有进程内在途认领，两轮重叠也只投一次。
 // 租约挡住并发与崩溃后的短期重发，但挡不住「发送已成功、MarkSent 前崩溃」：
 // 这种重复外发由至少一次语义接受，账本唯一键不覆盖它。
 // 认领后、发送前的瞬时读错误（RecipientActive、CountSentOnDay）在返回前
@@ -71,6 +74,7 @@ import (
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/mask"
 	corenotify "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/notify"
 	corewebhook "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/webhook"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -79,9 +83,18 @@ const (
 	DeliveryInterval = 30 * time.Second
 	// deliveryBatch 是单轮扫描的到期行上限。
 	deliveryBatch = 50
+	// deliveryConcurrency 是一轮内在途投递的收件人组上限。
+	// 组内串行保住同一收件人的顺序；组间并行只在组数够多时才摊薄墙钟：
+	// 均衡分布约 ceil(50/8)×10s ≈ 70s，单收件人偏斜（50 行同 UserID）
+	// 仍是单组串行 50×10s = 500s。吞吐上界由单轮 50 行决定，
+	// 并发保证的是均衡分布下单轮不被发送超时拖成小时级。
+	// webhook 行另受额度串行约束（见 deliveryLease 的算账）。
+	deliveryConcurrency = 8
 	// deliveryLease 是认领到期行的租约。
-	// 算账：单轮 50 行 × 单封 10s 超时 = 最坏约 500s，15 分钟（900s）覆盖
-	// 一轮的全部发送；崩溃而没记终态的行最迟一个租约后重新可见，
+	// 算账（单封 10s 超时）：均衡分布约 ceil(50/8)×10s ≈ 70s；
+	// 最坏是单收件人偏斜（50 行同 UserID 单组串行）或全 webhook 轮，
+	// 两者都是 50×10s = 500s。15 分钟（900s）覆盖最坏一轮；
+	// 崩溃而没记终态的行最迟一个租约后重新可见，
 	// 故投递是至少一次——发送成功后、MarkSent 前崩溃造成的重复外发
 	// 同样由该语义接受。
 	deliveryLease = 15 * time.Minute
@@ -169,6 +182,25 @@ type Audience interface {
 	RecipientActive(ctx context.Context, userID string) (bool, error)
 }
 
+// DeliveryObserver 记录投递结果与发送耗时（实现为 adapters/metrics，
+// 经 assembly 注入；本包不 import prometheus）。channel 取 corenotify.Channel
+// 词面值；result 取 corenotify.DeliveryStatus* 三词（账本状态同源）；
+// dur 是一次发送端口调用的耗时，未发起发送的行（skipped 档）传 0。
+// 为 nil 时不记录，现行为不变。
+type DeliveryObserver interface {
+	ObserveDelivery(channel, result string, dur time.Duration)
+}
+
+// 投递结果词表（/metrics 标签闭集）：sent 是真发成功，failed 是
+// 发起过发送但没成功（含 panic 分类），skipped 是未发起发送即落终态
+// （未配置、冷却、额度、收件人失效）。词值取账本状态常量——
+// Kind 细分留在账本与日志，不进标签，失败词表开放会抬基数。
+const (
+	deliveryResultSent    = corenotify.DeliveryStatusSent
+	deliveryResultFailed  = corenotify.DeliveryStatusFailed
+	deliveryResultSkipped = corenotify.DeliveryStatusSkipped
+)
+
 // DispatcherDeps 是投递服务的依赖。
 // Mail 与 Webhook 可为 nil：对应渠道的账本行分别落
 // skipped(smtp_not_configured) 与 skipped(webhook_not_configured)，
@@ -195,6 +227,11 @@ type DispatcherDeps struct {
 	Logger          *slog.Logger
 	DigestSource    DigestSource
 	DigestAudience  DigestAudience
+	// Delivery 是 /metrics 观测端口（可为 nil：不记录，行为不变）。
+	Delivery DeliveryObserver
+	// OfficialDomains 是官方站点域名表（已归一化），编入邮件页脚。
+	// 可空：页脚退化为只留免费声明行。
+	OfficialDomains []string
 }
 
 // Dispatcher 是通知投递用例服务。
@@ -214,6 +251,49 @@ type Dispatcher struct {
 	digestAudience  DigestAudience
 	webhookThrottle webhookThrottle
 	mailThrottle    webhookThrottle
+	serviceFooter   string
+	delivery        DeliveryObserver
+	claims          rowClaims
+	// webhookMu 串行化 webhook 行的额度判定与发送。
+	// 当日额度的单源是账本的 count(sent)：判定与发送之间没有预留原语，
+	// 放开发送会让并发行同时读到旧计数而超发（精确上限退化成至多 N 倍）；
+	// 出口本身单点，串行不损可用吞吐。邮件行不经过此锁。
+	webhookMu sync.Mutex
+}
+
+// rowClaims 是进程内的投递行认领表：同一行同时只归一个投递者。
+//
+// 账本端口用 claimed_until 租约 + SKIP LOCKED 做跨实例排他；本表把同一条
+// 不变式收进本进程：两轮 SendDue 重叠，或账本端口的认领不排他时，
+// 同一行也不会被两个协程同时投、不会记两次观测、不会写两次终态。
+// 认领只活在一轮之内：deliver 返回即释放，故行不会被本表藏住，
+// 重投仍由账本租约与 next_retry_at 决定。
+type rowClaims struct {
+	mu   sync.Mutex
+	held map[string]struct{}
+}
+
+// acquire 尝试认领一行。已被他协程持有时返回 false：调用方本轮跳过该行，
+// 不碰它的账本状态与租约。
+func (c *rowClaims) acquire(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.held[id]; ok {
+		return false
+	}
+	if c.held == nil {
+		c.held = map[string]struct{}{}
+	}
+	c.held[id] = struct{}{}
+	return true
+}
+
+// release 归还一行认领。deliver 的每条返回路径都必须调用，否则该行
+// 在本进程内永久不可投（账本租约到期也没用）。
+func (c *rowClaims) release(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.held, id)
 }
 
 // webhookThrottle 是发送期同文节流的 process-local 状态（webhook 与
@@ -243,8 +323,10 @@ func (t *webhookThrottle) allow(title string, cooldown time.Duration, now time.T
 }
 
 // release 回滚本次占位：发送失败后释放，重试行才不会在窗口内被自己静音。
-// 占位是 process-local map，本进程内由单轮串行写入；跨实例不会同时发送
-// 同一行（claimed_until 租约 + SKIP LOCKED 保证），故不需要跨进程锁。
+// 按键删除只在「该键此刻只有一个在途发送者」时无歧义，并发下由两处分区
+// 保证：webhook 行整段由 webhookMu 串行；邮件键含收件人，同一收件人的行
+// 固定落在同一组内串行。跨实例不会同时发送同一行
+// （claimed_until 租约 + SKIP LOCKED）。
 func (t *webhookThrottle) release(title string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -287,6 +369,8 @@ func NewDispatcher(deps DispatcherDeps) (*Dispatcher, error) {
 		log:             log,
 		digestSource:    deps.DigestSource,
 		digestAudience:  deps.DigestAudience,
+		serviceFooter:   coremail.ServiceFooter(deps.OfficialDomains),
+		delivery:        deps.Delivery,
 	}, nil
 }
 
@@ -433,18 +517,72 @@ func (d *Dispatcher) DispatchUserFailure(ctx context.Context, failure corenotify
 // 不在租约内的行不会重复发送；崩溃丢失终态的行最迟一个租约后重投。
 // 认领后、发送前的瞬时读错误会在返回前释放租约（ReleaseClaim），
 // 该行下一轮即可重试。
+// 进程内再叠一道行认领（rowClaims）：同一行同时只归一个投递者，
+// 两轮重叠或账本端口认领不排他时也只投一次、只记一次观测。
+// 一轮内的并发按收件人分组：组间并行（上限 deliveryConcurrency），
+// 组内按认领顺序串行——同一收件人的多条行在轮内保持既有先后，互不重叠。
+// 跨轮重叠时两轮的行互不相同，先后不由本分组保证（Start 单协程顺序跑轮，
+// 进程内不存在重叠轮）。
 func (d *Dispatcher) SendDue(ctx context.Context) error {
 	rows, err := d.ledger.ClaimDueForSend(ctx, d.clock.Now(), deliveryBatch, deliveryLease)
 	if err != nil {
 		return err
 	}
+	groups := groupByUser(rows)
+	// 每个协程只写自己的结果格，聚合不需要锁。
+	errs := make([]error, len(groups))
+	var group errgroup.Group
+	group.SetLimit(deliveryConcurrency)
+	for i := range groups {
+		i := i
+		group.Go(func() error {
+			errs[i] = d.deliverGroup(ctx, groups[i])
+			// 恒返 nil：单行失败不炸整轮，错误按组聚合。
+			return nil
+		})
+	}
+	_ = group.Wait()
 	var firstErr error
-	for _, row := range rows {
-		if err := d.deliver(ctx, row); err != nil {
-			recordError(&firstErr, err)
-		}
+	for _, err := range errs {
+		recordError(&firstErr, err)
 	}
 	return firstErr
+}
+
+// deliverGroup 按认领顺序投递同一收件人的一组行，返回组内第一条错误。
+// 组内串行是同题冷却与收件人维度的既有顺序所在：并行投同一收件人会让
+// 冷却判定与发送顺序互相穿插，串行才与单轮语义一致。
+func (d *Dispatcher) deliverGroup(ctx context.Context, rows []corenotify.DueDelivery) error {
+	var firstErr error
+	for _, row := range rows {
+		if !d.claims.acquire(row.ID) {
+			// 同一行已被另一投递者持有：本轮不碰它，账本租约与终态都归他。
+			continue
+		}
+		err := d.deliver(ctx, row)
+		d.claims.release(row.ID)
+		recordError(&firstErr, err)
+	}
+	return firstErr
+}
+
+// groupByUser 按收件人把认领到的行分组，组内保持认领顺序
+// （ClaimDueForSend 已按 next_retry_at、id 排好）。
+// 键只取收件人：同一人的 email 与 webhook 行也落同组串行，
+// 比「收件人×渠道」分片少一层键，并保住该收件人的全部既有顺序。
+func groupByUser(rows []corenotify.DueDelivery) [][]corenotify.DueDelivery {
+	index := make(map[string]int, len(rows))
+	groups := make([][]corenotify.DueDelivery, 0, len(rows))
+	for _, row := range rows {
+		i, ok := index[row.UserID]
+		if !ok {
+			i = len(groups)
+			index[row.UserID] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], row)
+	}
+	return groups
 }
 
 // deliver 投递一条到期行并记终态。
@@ -474,7 +612,7 @@ func (d *Dispatcher) deliver(ctx context.Context, row corenotify.DueDelivery) er
 		return d.deliverWebhook(ctx, row)
 	}
 	if d.mail == nil {
-		return d.markSkipped(ctx, row.ID, skipReasonSMTPNotConfigured)
+		return d.skipDelivery(ctx, row, skipReasonSMTPNotConfigured)
 	}
 	// 邮件同题冷却（巡检新发现）：键 = 收件人 + 归一化 title。
 	// review_pending 的 title 是类别常量——create→delete→create 产生的
@@ -482,9 +620,15 @@ func (d *Dispatcher) deliver(ctx context.Context, row corenotify.DueDelivery) er
 	mailKey := mailThrottleKey(row)
 	now := d.clock.Now()
 	if !d.mailThrottle.allow(mailKey, d.mailCooldown, now) {
-		return d.markSkipped(ctx, row.ID, skipReasonCooldownHit)
+		return d.skipDelivery(ctx, row, skipReasonCooldownHit)
 	}
+	sendStart := now
 	kind, retryable, err := d.send(ctx, row)
+	sendResult := deliveryResultSent
+	if err != nil {
+		sendResult = deliveryResultFailed
+	}
+	d.observeDelivery(row.Channel, sendResult, d.clock.Now().Sub(sendStart))
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
 	defer cancel()
 	if err == nil {
@@ -533,12 +677,15 @@ func (d *Dispatcher) deliver(ctx context.Context, row corenotify.DueDelivery) er
 // （与旧线「失败释放」同口径）。日志不含 URL 与 SendKey。
 func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDelivery) error {
 	if d.webhook == nil {
-		return d.markSkipped(ctx, row.ID, skipReasonWebhookNotConfigured)
+		return d.skipDelivery(ctx, row, skipReasonWebhookNotConfigured)
 	}
+	// 额度判定 → 发送 → 记账整段串行，理由见 Dispatcher.webhookMu。
+	d.webhookMu.Lock()
+	defer d.webhookMu.Unlock()
 	now := d.clock.Now()
 	key := webhookThrottleKey(normalizeThrottleTitle(row.Title), row.Body)
 	if !d.webhookThrottle.allow(key, d.webhookCooldown, now) {
-		return d.markSkipped(ctx, row.ID, skipReasonCooldownHit)
+		return d.skipDelivery(ctx, row, skipReasonCooldownHit)
 	}
 	if d.webhookDailyMax > 0 {
 		from, to := businessDayWindow(now, d.location)
@@ -555,10 +702,16 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDeliv
 		}
 		if used >= d.webhookDailyMax {
 			d.webhookThrottle.release(key)
-			return d.markSkipped(ctx, row.ID, skipReasonBudgetExhausted)
+			return d.skipDelivery(ctx, row, skipReasonBudgetExhausted)
 		}
 	}
+	sendStart := d.clock.Now()
 	kind, retryable, err := d.sendWebhook(ctx, row)
+	sendResult := deliveryResultSent
+	if err != nil {
+		sendResult = deliveryResultFailed
+	}
+	d.observeDelivery(row.Channel, sendResult, d.clock.Now().Sub(sendStart))
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
 	defer cancel()
 	if err == nil {
@@ -590,6 +743,34 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDeliv
 	}
 	d.log.Warn("notify: webhook delivery failed", attrs...)
 	return nil
+}
+
+// observeDelivery 把一次投递结果交给观测端口。未装配端口即返回：
+// 埋点是旁路，任何情况下不得改变投递返回。
+func (d *Dispatcher) observeDelivery(channel corenotify.Channel, result string, dur time.Duration) {
+	if d.delivery == nil {
+		return
+	}
+	d.delivery.ObserveDelivery(string(channel), result, dur)
+}
+
+// observeSkipped 只在 pending→skipped 真发生转移时记一笔 skipped。
+//
+// 重复事件命中唯一键返回既有行：行已 skipped（或已终态）时
+// MarkSkipped 的 WHERE status='pending' 是空操作，指标不得再 +1——
+// 否则 skipped 计数会高于账本。判定只看行当前状态，不看原因词。
+func (d *Dispatcher) observeSkipped(channel corenotify.Channel, status string) {
+	if status != corenotify.DeliveryStatusPending {
+		return
+	}
+	d.observeDelivery(channel, deliveryResultSkipped, 0)
+}
+
+// skipDelivery = skipped 观测 + markSkipped：账本结果与指标结果同源，
+// 两处不会漂移。观测先于写账：写失败时指标仍如实记录「未发起发送」。
+func (d *Dispatcher) skipDelivery(ctx context.Context, row corenotify.DueDelivery, reason string) error {
+	d.observeSkipped(row.Channel, row.Status)
+	return d.markSkipped(ctx, row.ID, reason)
 }
 
 // releaseClaim 归还一条行的认领，供发送前的瞬时读错误使用。
@@ -636,7 +817,7 @@ func (d *Dispatcher) send(ctx context.Context, row corenotify.DueDelivery) (kind
 	if sendErr := d.mail.Send(sendCtx, coremail.Message{
 		To:      row.Email,
 		Subject: mailSubjectPrefix + row.Title,
-		Text:    row.Body + "\n\n" + mailFooter + "\n",
+		Text:    row.Body + "\n\n" + mailFooter + "\n" + d.serviceFooter + "\n",
 	}); sendErr != nil {
 		kind, retryable = coremail.Classify(sendErr)
 		return kind, retryable, sendErr
@@ -710,6 +891,9 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 		if d.mail != nil {
 			return false, nil
 		}
+		// 端口未配置的跳过发生在入账时（非 SendDue），观测与账本同源；
+		// 重复事件拿到的是既有行，状态判定挡住重复计数。
+		d.observeSkipped(channel, result.Delivery.Status)
 		if err := d.markSkipped(ctx, result.Delivery.ID, skipReasonSMTPNotConfigured); err != nil {
 			return false, err
 		}
@@ -717,6 +901,7 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 		if d.webhook != nil {
 			return false, nil
 		}
+		d.observeSkipped(channel, result.Delivery.Status)
 		if err := d.markSkipped(ctx, result.Delivery.ID, skipReasonWebhookNotConfigured); err != nil {
 			return false, err
 		}
@@ -729,6 +914,7 @@ func (d *Dispatcher) insertWithChannel(ctx context.Context, insert corenotify.No
 // skipInactive 把一条到期行记为 recipient_inactive。
 // 日志只记 user_id 与原因：邮箱不进日志。
 func (d *Dispatcher) skipInactive(ctx context.Context, row corenotify.DueDelivery) error {
+	d.observeSkipped(row.Channel, row.Status)
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
 	defer cancel()
 	if err := d.markSkipped(writeCtx, row.ID, skipReasonRecipientInactive); err != nil {

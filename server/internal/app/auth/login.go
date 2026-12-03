@@ -75,11 +75,17 @@ type Deps struct {
 	// KDF 是口令哈希端口。生产必须传限并发实现（coreauth.Bounded）；
 	// 测试可传 PlainHasher 或计数器替身。nil 即构造失败。
 	KDF coreauth.Hasher
+	// HashPepper 是注册审计 ip_hash 的 HMAC 加盐（服务器配置）。
+	// 必填：coreauth.HashIP 对空 pepper 失败关闭；注册不存原始 IP。
+	HashPepper []byte
 	// Mail 投递重置邮件。为 nil 表示 SMTP 未配置：
 	// 令牌照常生成，投递跳过，并留一条显性「未投递」日志。
 	Mail coremail.Sender
 	// MailBaseURL 是重置链接基址（无尾斜杠）。Mail 非 nil 时必填。
 	MailBaseURL string
+	// OfficialDomains 是官方站点域名表（已归一化），编入重置邮件页脚。
+	// 可空：页脚退化为只留免费声明行。
+	OfficialDomains []string
 	// Human 校验公开注册的人机验证令牌。nil 表示关闭（off 档）。
 	Human HumanVerifier
 	// HumanSiteKey 是回给前端的 Turnstile 站点密钥。
@@ -88,6 +94,13 @@ type Deps struct {
 	// HumanEnforce 为 true 时拒绝未通过校验的注册（on 档）；
 	// false 为 log 档，只记日志不改变注册结果。Human 为 nil 时不得为 true。
 	HumanEnforce bool
+	// EmailDomainPolicy 是注册邮箱域名黑白名单。可选：nil 表示不做域名检查。
+	EmailDomainPolicy *coreuser.EmailDomainPolicy
+	// EmailDomainRegisterLimit 是同一邮箱域名窗口内注册成功的上限。
+	// 可选：<=0 表示关闭域限流（零值即关闭，测试与旧装配不受影响）。
+	EmailDomainRegisterLimit int
+	// EmailDomainRegisterWindow 是域限流滑动窗口。可选：<=0 且上限>0 时用缺省值。
+	EmailDomainRegisterWindow time.Duration
 	// Logger 可选。缺省用 slog.Default。
 	Logger *slog.Logger
 }
@@ -105,9 +118,13 @@ type Service struct {
 	clock         clock.Clock
 	quota         app.QuotaLimits
 	kdf           coreauth.Hasher
+	hashPepper    []byte
 	mail          coremail.Sender
 	mailBase      string
 	log           *slog.Logger
+	// serviceFooter 是重置邮件尾部的官方站点与免费声明（见 core/mail）。
+	// NewService 定型：两行文案只有一个事实源，用例内不再拼接。
+	serviceFooter string
 	// mailSlots 限并发投递数。满即丢投递并记日志，**不阻塞用例**：
 	// 公开端点不得因 SMTP 慢而拖住响应。
 	mailSlots chan struct{}
@@ -124,6 +141,10 @@ type Service struct {
 	humanSiteKey string
 	// humanEnforce 区分 on（true）与 log（false）。
 	humanEnforce bool
+	// emailPolicy 是注册域名黑白名单；nil 全放行。
+	emailPolicy *coreuser.EmailDomainPolicy
+	// domainReg 按邮箱域限制窗口内成功注册数；nil 表示关闭（见 register_domain.go）。
+	domainReg *emailDomainRegisterThrottle
 }
 
 // NewService 构造用例服务。任一必需依赖缺失即失败关闭。
@@ -147,6 +168,8 @@ func NewService(d Deps) (*Service, error) {
 		return nil, errors.New("appauth: nil clock")
 	case d.KDF == nil:
 		return nil, errors.New("appauth: nil KDF")
+	case len(d.HashPepper) == 0:
+		return nil, errors.New("appauth: empty hash pepper")
 	case d.Quota == nil:
 		return nil, errors.New("appauth: nil quota limits")
 	case (d.Human == nil) != (strings.TrimSpace(d.HumanSiteKey) == ""):
@@ -173,15 +196,20 @@ func NewService(d Deps) (*Service, error) {
 		clock:         d.Clock,
 		quota:         d.Quota,
 		kdf:           d.KDF,
+		hashPepper:    d.HashPepper,
 		mail:          d.Mail,
 		mailBase:      mailBase,
 		log:           log,
 		mailSlots:     make(chan struct{}, maxConcurrentResetMails),
 		reauth:        newReauthThrottle(d.Clock, ReauthFailureLimit, ReauthWindow),
 		unknownLogins: newUnknownLoginSampler(d.Clock),
+		serviceFooter: coremail.ServiceFooter(d.OfficialDomains),
 		human:         d.Human,
 		humanSiteKey:  strings.TrimSpace(d.HumanSiteKey),
 		humanEnforce:  d.HumanEnforce,
+		emailPolicy:   d.EmailDomainPolicy,
+		// 上限<=0 时构造返回 nil，注册路径自动跳过域限流。
+		domainReg: newEmailDomainRegisterThrottle(d.Clock, d.EmailDomainRegisterLimit, d.EmailDomainRegisterWindow),
 	}, nil
 }
 

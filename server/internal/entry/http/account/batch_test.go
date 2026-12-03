@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	appaccount "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/account"
 	appaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/audit"
@@ -171,5 +172,42 @@ func TestBatchResponseShape(t *testing.T) {
 	}
 	if body.Items[2].ID != "a3" || body.Items[2].Status != "ok" {
 		t.Fatalf("items[2] = %+v, want ok", body.Items[2])
+	}
+}
+
+// 批量动作用满属主的每请求配额即 429 + Retry-After，且不按行多扣：
+// 一条 3 个 id 的请求只查一次桶；命中后重认证与用例都不被调用。
+func TestBatchRateLimitedPerOwner(t *testing.T) {
+	svc := &batchFake{}
+	lim := &fakeLimiter{allow: false, wait: 2 * time.Second}
+	re := &recordingReauth{}
+	h := accounthttp.NewHandler(svc, fakeAuthorizer{}, lim).WithReauth(re)
+	code, _ := invokeBatch(t, h,
+		`{"action":"pause","ids":["a1","a2","a3"],"current_password":"pw"}`)
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", code)
+	}
+	if svc.calls != 0 || re.calls != 0 {
+		t.Fatalf("限流命中后 calls=%d reauth=%d, want 0/0", svc.calls, re.calls)
+	}
+	if len(lim.keys) != 1 || lim.keys[0] != "account-actions:u1" {
+		t.Fatalf("限流键 = %v, want 一次 account-actions:u1（按请求不按行）", lim.keys)
+	}
+}
+
+// 配额未命中不得干扰正常批量：放行后照常重认证、进用例。
+// 3 个 id 也只查 1 次桶——放行侧同样钉「按请求不按行」。
+func TestBatchAllowedWhenQuotaOpen(t *testing.T) {
+	svc := &batchFake{results: []appaccount.BatchItemResult{{ID: "a1"}, {ID: "a2"}, {ID: "a3"}}}
+	lim := &fakeLimiter{allow: true}
+	re := &recordingReauth{}
+	h := accounthttp.NewHandler(svc, fakeAuthorizer{}, lim).WithReauth(re)
+	code, _ := invokeBatch(t, h,
+		`{"action":"pause","ids":["a1","a2","a3"],"current_password":"pw"}`)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if re.calls != 1 || svc.calls != 1 || len(lim.keys) != 1 {
+		t.Fatalf("reauth=%d calls=%d keys=%v, want 1/1/1", re.calls, svc.calls, lim.keys)
 	}
 }

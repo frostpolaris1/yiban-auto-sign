@@ -104,6 +104,8 @@ func (h *pgHandle) Count(ctx context.Context, table, where string, args ...any) 
 		sql = "SELECT count(*) FROM school_tasks WHERE enabled"
 	case table == "sign_tasks" && where == "state = $1":
 		sql = "SELECT count(*) FROM sign_tasks WHERE state = $1"
+	case table == "settings" && where == registrationEnabledWhere:
+		sql = "SELECT count(*) FROM settings WHERE key = $1 AND value = $2"
 	default:
 		return 0, fmt.Errorf("doctor: unsupported count shape %q where %q", table, where)
 	}

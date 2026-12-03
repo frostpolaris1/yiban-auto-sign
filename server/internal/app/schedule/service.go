@@ -24,6 +24,7 @@ package schedule
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
@@ -1258,6 +1259,23 @@ func (s *Service) buildRows(ctx context.Context, in Input, eff corewindow.Window
 	if err != nil {
 		return Preview{}, err
 	}
+	egresses, err := s.egressCount(ctx)
+	if err != nil {
+		return Preview{}, err
+	}
+	// 出口是独立 GCRA 桶：已绑定且启用的出口（可用出口）合计吞吐是
+	// N×每出口速率。容量、缺口、建议与容量截断都用合计值；
+	// 单出口时与 in.Rate 逐位相同。
+	rate := in.Rate * float64(egresses)
+	// 每 5 分钟片的槽数同样按合计吞吐重算：否则容量放行了需求，
+	// 铺点仍按单出口的片容量截断，多出的账号会在窗口尾堆叠。
+	if egresses > 1 {
+		slots := corecapacity.Capacity(coreplan.SlotSpan, in.Workers, in.Avg, rate, 1.0)
+		if slots < 1 {
+			slots = 1
+		}
+		in.SlotsPerSlice = slots
+	}
 	span := eff.End.Sub(eff.Start)
 	slices := int(span / coreplan.SlotSpan)
 	if slices < 1 {
@@ -1275,10 +1293,10 @@ func (s *Service) buildRows(ctx context.Context, in Input, eff corewindow.Window
 		hist[coreplan.SlotOf(off)]++
 	}
 	demand := len(accounts)
-	capacity := corecapacity.Capacity(span, in.Workers, in.Avg, in.Rate, in.Util)
+	capacity := corecapacity.Capacity(span, in.Workers, in.Avg, rate, in.Util)
 	shortfall := corecapacity.Shortfall(demand, capacity)
 	// 要抬哪一侧、给不给数字，全由 core 判定；入口不重写需求校验。
-	advice := corecapacity.Advise(span, in.Workers, in.Avg, in.Rate, in.Util, demand)
+	advice := corecapacity.Advise(span, in.Workers, in.Avg, rate, in.Util, demand)
 	return Preview{
 		Day:              in.Day,
 		Source:           contract.WindowSource(raw.Source),
@@ -1293,6 +1311,24 @@ func (s *Service) buildRows(ctx context.Context, in Input, eff corewindow.Window
 		Histogram:        hist,
 		Rows:             rows,
 	}, nil
+}
+
+// egressCount 返回本进程可用的逻辑出口数（≥1）。
+// 未接端口或库里没有可用出口行（已绑定且启用）时按 1：执行面的 Assign
+// 会在无出口时报容量错、任务全部等待，计划面不应先于它改变容量口径。
+// 计数失败上抛：低估容量会把本可执行的行截成 capacity_released。
+func (s *Service) egressCount(ctx context.Context) (int, error) {
+	if s.deps.EgressCount == nil {
+		return 1, nil
+	}
+	n, err := s.deps.EgressCount(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("schedule: count usable egresses: %w", err)
+	}
+	if n < 1 {
+		return 1, nil
+	}
+	return n, nil
 }
 
 // placeRows 先满足用户自选偏移，再把其余账号铺进剩余槽位。

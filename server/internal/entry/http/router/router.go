@@ -118,6 +118,18 @@ type Options struct {
 	// Turnstile 表示启用了人机验证：为 Cloudflare 控件放开 CSP 的
 	// script-src/frame-src/connect-src。关闭时 CSP 与旧基线逐字相同。
 	Turnstile bool
+	// Metrics 是 /metrics 抓取端点（Prometheus 文本格式）。
+	// 运维面不是业务契约：文本格式没有 JSON 形状，与文档页同批挂在
+	// 契约之外。为 nil 时不挂该路由（进程不提供指标面）。
+	Metrics http.Handler
+	// OfficialDomains 是官方站点域名表（已归一化）。
+	// 空是合法形态：/site-meta 回空列表，New 在启动日志留一条 WARN。
+	OfficialDomains []string
+	// ReportContact 是举报联系方式文本；/site-meta 原样回显，空表示未提供。
+	ReportContact string
+	// ServiceFree 是免费声明开关；只决定 /site-meta 的 free 字段，
+	// 公告文案是固定文本。
+	ServiceFree bool
 }
 
 // Authorizer 把会话用户解析为作用域与审计主体。
@@ -153,6 +165,9 @@ type server struct {
 	trustedProxies []ratelimit.Prefix
 	// docs 服务更新日志与协议页。DocsDir 为空时它只回回落文案。
 	docs *docsHandler
+	// siteMeta 是 GET /site-meta 的定型载荷：启动期一次装配，运行期只读。
+	// 值来自配置；变更须重启——与文档目录同一口径。
+	siteMeta siteMetaResponse
 }
 
 // New 构造 HTTP 引擎。缺 SessionIssuer 时**失败关闭**。
@@ -198,6 +213,12 @@ func New(opts Options) (*gin.Engine, error) {
 	srv.loginOrigin = opts.LoginOrigin
 	srv.trustedProxies = opts.TrustedProxies
 	srv.docs = newDocsHandler(opts.DocsDir)
+	// 公开声明面：空域名表是合法部署形态，不是错误——但必须显性可见，
+	// 否则「官方域名」声明在没人注意的配置里静默消失。
+	srv.siteMeta = newSiteMetaResponse(opts.OfficialDomains, opts.ReportContact, opts.ServiceFree)
+	if len(srv.siteMeta.OfficialDomains) == 0 {
+		logger.Warn("site meta: official domains are not configured; GET /site-meta returns an empty list and mail footers omit the official-site line")
+	}
 
 	engine := gin.New()
 	engine.Use(
@@ -219,11 +240,18 @@ func New(opts Options) (*gin.Engine, error) {
 			bindError(c, err)
 		},
 	})
-	// 文档页与爬虫协议是页面路由，不进契约：它们是 HTML/文本，没有 JSON 形状。
+	// 文档页、爬虫协议与公开声明是页面/声明路由，不进契约：它们不依赖
+	// 契约生成物，读者包括未登录用户与站外程序。
 	// 挂在契约注册之后、NoRoute 之前：命中即由这里回，未命中才落页面路由。
 	engine.GET("/terms", srv.docs.terms)
 	engine.GET("/privacy", srv.docs.privacy)
 	engine.GET("/robots.txt", srv.docs.robots)
+	// /metrics 与文档页同批挂契约之外：Prometheus 文本不是 JSON API。
+	// 免会话见 publicPaths 登记；对外可达性由部署面收敛（仅本机回环抓取）。
+	if opts.Metrics != nil {
+		engine.GET("/metrics", gin.WrapH(opts.Metrics))
+	}
+	engine.GET("/site-meta", srv.serveSiteMeta)
 	if opts.UIDir != "" {
 		ui, err := newUIHandler(opts.UIDir)
 		if err != nil {

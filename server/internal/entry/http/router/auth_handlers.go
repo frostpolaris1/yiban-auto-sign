@@ -297,14 +297,21 @@ func (s *server) MeRestore(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// writeRetryAfter 在二次口令节流错误上写 Retry-After 头（秒，向上取整，至少 1）。
-// 与账号/用户域的危险操作同一口径。
+// writeRetryAfter 在节流类 typed 错误上写 Retry-After 头（秒，向上取整，至少 1）。
+// 二次口令节流与邮箱域注册节流共用本口径；其余错误不写。
 func writeRetryAfter(c *gin.Context, err error) {
-	var throttled *appauth.ReauthThrottled
-	if !errors.As(err, &throttled) {
+	var retryAfter time.Duration
+	var reauth *appauth.ReauthThrottled
+	var emailDomain *appauth.EmailDomainThrottled
+	switch {
+	case errors.As(err, &reauth):
+		retryAfter = reauth.RetryAfter
+	case errors.As(err, &emailDomain):
+		retryAfter = emailDomain.RetryAfter
+	default:
 		return
 	}
-	seconds := int(math.Ceil(throttled.RetryAfter.Seconds()))
+	seconds := int(math.Ceil(retryAfter.Seconds()))
 	if seconds < 1 {
 		seconds = 1
 	}
@@ -378,6 +385,8 @@ func (s *server) AuthRegister(c *gin.Context) {
 		RemoteIP:       remoteIP,
 	})
 	if err != nil {
+		// 邮箱域限流命中时补 Retry-After；其余错误不写该头。
+		writeRetryAfter(c, err)
 		respond.Error(c.Writer, c.Request, err)
 		return
 	}

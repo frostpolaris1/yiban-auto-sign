@@ -406,12 +406,18 @@ func (r *ScheduleRepo) SkipStalePending(ctx context.Context, beforeDay, result s
 }
 
 // ActiveAccounts 返回某校的活跃账号及其所有者，按手机号升序
-// （稳定顺序即铺点行序号）。只取 active 且未软删的行：
-// 暂停/待审账号不占计划位。学校 disabled 时返回空：禁校不铺新号（D5 挡新）。
+// （稳定顺序即铺点行序号）。只取 active 且未软删、属主用户也 active 未删的行：
+// 暂停/待审账号不占计划位；停用用户的账号从下一次铺点起退出选号面。
+// 本查询与铺点写入不是同一事务：停用提交落在两者之间时，本轮仍可能插入
+// pending 行。该行由 ClaimDue 的同一属主谓词拦住，直到属主重新启用；
+// 已在途的 running 行会跑到终态（无取消路径）。
+// 学校 disabled 时返回空：禁校不铺新号（D5 挡新）。
 func (r *ScheduleRepo) ActiveAccounts(ctx context.Context, schoolID string) ([]coreschedule.AccountRef, error) {
 	rows, err := r.db.q(ctx).Query(ctx,
 		`SELECT a.id::text, a.owner_user_id::text FROM accounts a
 		 WHERE a.school_id = $1::uuid AND a.status = 'active' AND a.deleted_at IS NULL
+		   AND EXISTS (SELECT 1 FROM users u
+		               WHERE u.id = a.owner_user_id AND u.status = 'active' AND u.deleted_at IS NULL)
 		   AND EXISTS (SELECT 1 FROM schools sc WHERE sc.id = a.school_id AND sc.status = 'active')
 		 ORDER BY a.phone, a.id`,
 		schoolID)
@@ -518,8 +524,12 @@ func (r *ScheduleRepo) Task(ctx context.Context, taskID string) (coreschedule.Ta
 // ClaimDue 认领到期任务：单条 UPDATE 批量领取。
 // 统计新鲜度由日切 BuildToday 在 built>0 后 ANALYZE sign_tasks 保证（P2-11），
 // 认领发生在窗口内，不另跑 ANALYZE。
-// 判据全在 SQL：pending、run_at 已到、day >= 当前业务日、账号活跃未删、
-// 任务启用、同账号当前无 running（I-7 的查询面，库层唯一索引仍是最终兜底）。
+// 判据全在 SQL：pending、run_at 已到、day >= 当前业务日、账号活跃未删且
+// 属主用户 active 未删、任务启用、同账号当前无 running（I-7 的查询面，
+// 库层唯一索引仍是最终兜底）。
+// 属主谓词只挡未认领行：停用只改 users.status，已铺的 pending 行不再被领。
+// 已在途的 running 行会跑完（认领后没有取消路径）；停用事务提交晚于本轮
+// picked 快照时还剩一个执行窗，这是单语句认领的固有边界。
 // 同账号同业务日已有 success 的也不再认领（决策 2A：任一任务成功即视为
 // 今日已签到，兄弟任务不该再打一次平台）。只判 state='success'：
 // skipped/failed 不算成功，不拦兄弟任务。
@@ -545,7 +555,10 @@ func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, 
 		       WHERE d.account_id = s.account_id AND d.day = s.day AND d.state = 'success')
 		     AND EXISTS (
 		       SELECT 1 FROM accounts a
-		       WHERE a.id = s.account_id AND a.status = 'active' AND a.deleted_at IS NULL)
+		       WHERE a.id = s.account_id AND a.status = 'active' AND a.deleted_at IS NULL
+		         AND EXISTS (
+		           SELECT 1 FROM users u
+		           WHERE u.id = a.owner_user_id AND u.status = 'active' AND u.deleted_at IS NULL))
 		     AND EXISTS (
 		       SELECT 1 FROM school_tasks st
 		       WHERE st.id = s.school_task_id AND st.enabled)
@@ -849,6 +862,24 @@ func (r *ScheduleRepo) ActiveAccountByOwner(ctx context.Context, userID string) 
 		return coreschedule.SelfAccount{}, mapError(err)
 	}
 	return acct, nil
+}
+
+// AccountOwnerActive 报告账号属主是否为活跃未删用户。
+// 形状与 ClaimDue/ActiveAccounts 的属主谓词一致：users.status='active'
+// 且 deleted_at IS NULL。账号自身的 active 判据不在这里——入口层
+// 已按账号状态回 409，本查询只管属主。账号不存在同样回 false。
+func (r *ScheduleRepo) AccountOwnerActive(ctx context.Context, accountID string) (bool, error) {
+	var ok bool
+	err := r.db.q(ctx).QueryRow(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM accounts a
+		      JOIN users u ON u.id = a.owner_user_id
+		     WHERE a.id = $1::uuid AND u.status = 'active' AND u.deleted_at IS NULL)`,
+		accountID).Scan(&ok)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return ok, nil
 }
 
 // DayTaskRows 返回账号当日已有任务行的启用任务与台账计划时刻。

@@ -641,6 +641,8 @@ func TestMeRestoreRateLimited(t *testing.T) {
 		cfg.RateIPBurst = 600
 		cfg.RateAccountPerMin = 1
 		cfg.RateAccountBurst = 1
+		cfg.RateCreatePerMin = 600
+		cfg.RateCreateBurst = 600
 	}, nil)
 	user := ux8CreateUser(t, e, "me-limited@example.com", "correct-horse", coreauth.RoleUser)
 	if _, err := e.db.Exec(e.ctx,

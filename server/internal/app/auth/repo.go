@@ -55,6 +55,9 @@ type SessionRepo interface {
 	Resolve(ctx context.Context, tokenHash coreauth.TokenHash, now time.Time, idle time.Duration) (ResolvedSession, error)
 	Revoke(ctx context.Context, tokenHash coreauth.TokenHash, now time.Time) error
 	RevokeAllForUser(ctx context.Context, userID string, now time.Time) (int64, error)
+	// RevokeAllSessions 撤销全部用户的有效会话，报告变更行数。幂等。
+	// 事故止损用：实现必须让调用方能把吊销与审计放进同一事务。
+	RevokeAllSessions(ctx context.Context, now time.Time) (int64, error)
 	DeleteExpired(ctx context.Context, before time.Time, limit int) (int64, error)
 }
 

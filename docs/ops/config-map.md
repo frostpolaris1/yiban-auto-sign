@@ -66,7 +66,8 @@
 
 **非秘密（可写模板/文档）**
 
-- 监听地址、时区、并发/节流/窗口、`YIBAN_TRUSTED_PROXIES`、
+- 监听地址、`YIBAN_EDGE_MODE`（部署形态；非回环监听必须声明前置
+  TLS/VPN，否则启动失败）、时区、并发/节流/窗口、`YIBAN_TRUSTED_PROXIES`、
   `YIBAN_UI_DIR`、`YIBAN_DOCS_DIR`、`YIBAN_PHOTO_DIR`、`YIBAN_AUDIT_ANCHOR_FILE`、SMTP 主机/端口/模式、`YIBAN_BACKUP_HOST_DIR`。
 - `YIBAN_TURNSTILE_EXPECTED_HOSTNAME`、`YIBAN_TURNSTILE_EXPECTED_ACTION`
   （令牌绑定的公开期望值；不含秘密，空表示不校验）。

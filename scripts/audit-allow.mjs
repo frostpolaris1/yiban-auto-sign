@@ -49,7 +49,7 @@ function loadAllowlist(today) {
     if (line === '' || line.startsWith('#')) continue
     const [id, expires, ...reason] = line.split('\t')
     if (!id || !expires) fail(`白名单行格式错误：${line}`)
-    if (expires < today) {
+    if (expires <= today) {
       expired.push({ id, expires, reason: reason.join(' ') })
       continue
     }

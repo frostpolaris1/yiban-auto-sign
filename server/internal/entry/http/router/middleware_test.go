@@ -60,6 +60,33 @@ func TestSigningPathsAreIPRateLimited(t *testing.T) {
 	}
 }
 
+// 建号面必须在独立桶白名单内，且两表不得有交集（交集会静默走错桶），
+// 路由分发必须把建号路径指到 AllowCreateIP、其余受限路径指到 AllowIP。
+func TestCreatePathUsesSeparateIPGate(t *testing.T) {
+	if _, ok := createLimitedPaths["/api/accounts"]; !ok {
+		t.Fatal("/api/accounts 不在 createLimitedPaths 白名单内")
+	}
+	for path := range createLimitedPaths {
+		if _, overlap := rateLimitedPaths[path]; overlap {
+			t.Fatalf("%s 同时在通用桶与建号桶", path)
+		}
+	}
+	s := &server{}
+	if fn := s.ipGateFor(http.MethodPost, "/api/accounts"); fn == nil {
+		t.Fatal("POST /api/accounts 未被分发到任何 IP 闸")
+	}
+	// 建号闸只认 POST：同路径 GET 是列表读面，不得落进任何 IP 闸。
+	if fn := s.ipGateFor(http.MethodGet, "/api/accounts"); fn != nil {
+		t.Fatal("GET /api/accounts 不应命中 IP 闸（建号桶误盖读面）")
+	}
+	if fn := s.ipGateFor(http.MethodPost, "/api/auth/login"); fn == nil {
+		t.Fatal("/api/auth/login 未被分发到任何 IP 闸")
+	}
+	if fn := s.ipGateFor(http.MethodPost, "/api/accounts/whatever"); fn != nil {
+		t.Fatal("非限流路径不应有 IP 闸")
+	}
+}
+
 // cspWiringIssuer 是只满足 router.New 会话依赖的最小替身。
 // 本文件不断言会话行为；解析一律失败即可。
 type cspWiringIssuer struct{}

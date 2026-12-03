@@ -21,6 +21,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/app"
+	appaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/audit"
+	appuser "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/user"
+	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
 	coremail "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/mail"
 )
 
@@ -57,7 +62,7 @@ func TestResetTTLTextFollowsTokenTTL(t *testing.T) {
 		if got := resetTTLText(tc.ttl); got != tc.want {
 			t.Fatalf("resetTTLText(%v) = %q, want %q", tc.ttl, got, tc.want)
 		}
-		body := resetMailText("https://app.example.test/reset-password?token=x", tc.ttl)
+		body := resetMailText("https://app.example.test/reset-password?token=x", tc.ttl, "")
 		if !strings.Contains(body, tc.want) {
 			t.Fatalf("正文没有含 %q（ttl=%v）：\n%s", tc.want, tc.ttl, body)
 		}
@@ -66,10 +71,92 @@ func TestResetTTLTextFollowsTokenTTL(t *testing.T) {
 		}
 	}
 	// 当前令牌有效期落在整小时档，正文说法必须与它一致。
-	if got := resetTTLText(ResetTokenTTL); !strings.Contains(resetMailText("L", ResetTokenTTL), got) {
+	if got := resetTTLText(ResetTokenTTL); !strings.Contains(resetMailText("L", ResetTokenTTL, ""), got) {
 		t.Fatalf("正文与 ResetTokenTTL=%v 的说法不一致：%q", ResetTokenTTL, got)
 	}
 }
+
+// 重置邮件页脚是接线门：Deps.OfficialDomains → NewService → deliverReset。
+//
+// 刻意经 NewService 构造再走投递，不直接调 resetMailText——
+// 拼页脚的那行赋值（serviceFooter）删掉必须在这里红。
+// 页脚文本自身的形状由 core/mail 的门钉，此处只钉「它真的进了邮件」。
+func TestResetMailCarriesServiceFooter(t *testing.T) {
+	sender := &recordingSender{}
+	svc, err := NewService(Deps{
+		Users:           stubUsers{},
+		Sessions:        stubSessions{},
+		OtherSessions:   stubOthers{},
+		Resets:          stubResets{},
+		Registrations:   stubRegistrations{},
+		Audits:          stubAudits{},
+		Tx:              stubTx{},
+		Clock:           clock.System{},
+		Quota:           stubQuota{},
+		KDF:             stubKDF{},
+		HashPepper:      []byte("0123456789abcdef0123456789abcdef"), // 与 service_test.go testHashPepper 同值（internal 包不可见）
+		Mail:            sender,
+		MailBaseURL:     "https://app.example.test",
+		OfficialDomains: []string{"one.example.test", "two.example.test"},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	svc.deliverReset("ivy@example.test", "tok-123")
+	svc.mailWG.Wait()
+
+	messages := sender.all()
+	if len(messages) != 1 {
+		t.Fatalf("投递 = %d 封, want 1", len(messages))
+	}
+	if messages[0].To != "ivy@example.test" {
+		t.Fatalf("收件人 = %q", messages[0].To)
+	}
+	footer := coremail.ServiceFooter([]string{"one.example.test", "two.example.test"})
+	text := messages[0].Text
+	if !strings.Contains(text, "官方站点：one.example.test、two.example.test") {
+		t.Fatalf("正文缺官方站点行（接线断在 Deps→serviceFooter？）：\n%s", text)
+	}
+	if !strings.Contains(text, "本服务永久免费，不会索要密码") {
+		t.Fatalf("正文缺免费声明行：\n%s", text)
+	}
+	if !strings.HasSuffix(text, footer+"\n") {
+		t.Fatalf("页脚必须是正文收尾：\n%s", text)
+	}
+}
+
+// recordingSender 记录收到的邮件；用于投递面的形状断言。
+type recordingSender struct {
+	mu   sync.Mutex
+	msgs []coremail.Message
+}
+
+func (r *recordingSender) Send(_ context.Context, msg coremail.Message) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.msgs = append(r.msgs, msg)
+	return nil
+}
+
+func (r *recordingSender) all() []coremail.Message {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]coremail.Message(nil), r.msgs...)
+}
+
+// 页脚测试只用 NewService 的校验与投递路径；其余端口以嵌入接口占位，
+// 本用例不触发它们（deliverReset 只走 mail 端口与链接拼接）。
+type (
+	stubUsers         struct{ appuser.Repo }
+	stubSessions      struct{ coreauth.SessionIssuer }
+	stubOthers        struct{ OtherSessionRevoker }
+	stubResets        struct{ PasswordResetRepo }
+	stubRegistrations struct{ RegistrationStore }
+	stubAudits        struct{ appaudit.Repo }
+	stubTx            struct{ app.TxManager }
+	stubQuota         struct{ app.QuotaLimits }
+	stubKDF           struct{ coreauth.Hasher }
+)
 
 // blockingSender 阻塞在 Send，直到 release 关闭。
 // 它用 started 报告「已占用一个投递槽位」。

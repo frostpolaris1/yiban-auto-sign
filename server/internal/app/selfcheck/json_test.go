@@ -128,6 +128,45 @@ func TestJSONReportShape(t *testing.T) {
 	assertNoSecrets(t, string(body))
 }
 
+// TestJSONEdgeRowLineOrder 钉 edge 行的行内字段序：deploy/baremetal/update.sh
+// 的边缘门解析器（selfcheck_edge_row）按 "name→status→detail→(hint)" 逐行匹配，
+// 并靠 hint 行或收尾 `}` 判定该行读全。字段换序、中间插键或改单行序列化都会
+// 让解析器把完整行误判成截断——两侧必须同改，本测试先把耦合变成红灯。
+func TestJSONEdgeRowLineOrder(t *testing.T) {
+	f := newFixture()
+	f.opts.HTTPAddr = "0.0.0.0:8080" // 边缘判据 FAIL：强制 hint 字段出现
+	rep := f.run(t)
+	body, err := rep.JSON()
+	if err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	s := string(body)
+	i := strings.Index(s, `"name": "config.edge_mode"`)
+	if i < 0 {
+		t.Fatalf("no config.edge_mode row in report:\n%s", s)
+	}
+	rest := s[i:]
+	fields := []string{`"name": `, `"status": `, `"detail": `, `"hint": `}
+	pos := make([]int, len(fields))
+	start := 0
+	for n, key := range fields {
+		idx := strings.Index(rest[start:], key)
+		if idx < 0 {
+			t.Fatalf("edge row missing %q (field order drifted?):\n%s", key, rest)
+		}
+		pos[n] = start + idx
+		start = pos[n] + len(key)
+	}
+	for n := 1; n < len(pos); n++ {
+		if got := strings.Count(rest[pos[n-1]:pos[n]], "\n"); got != 1 {
+			t.Fatalf("edge row fields %q→%q are %d lines apart, want adjacent lines", fields[n-1], fields[n], got)
+		}
+	}
+	if !strings.Contains(rest[pos[1]:pos[2]], `"status": "FAIL"`) {
+		t.Fatalf("edge row should be FAIL with hint, got:\n%s", rest)
+	}
+}
+
 func TestJSONIsOnlyOutput(t *testing.T) {
 	body, err := goldenReport(t).JSON()
 	if err != nil {

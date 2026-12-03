@@ -239,7 +239,9 @@ either side drifts.
 | GET | `/api/announcement` | master/admin/user | 2ws A |
 |  |  |  | 所有已登录角色读同一正文；未设置或已清空回空文本与 null 时间。 |
 | GET | `/api/audit-logs` | master/admin | 2ws A |
-|  |  |  | 只读审计行：游标分页＋action/actor/from/to 筛选；actor 过滤值按写入同口径掩码；detail 出口过掩码口径；不校验链、不导出。可见面按调用者收窄：master 读全部（含 school_id 为 NULL 的行）；admin 只读绑定校（admin_schools）的行，NULL 行不可见，空绑定回空页而非全量；user 403。 |
+|  |  |  | 只读审计行：游标分页＋action/actor/actor_user_id/target/from/to 筛选；actor 过滤值按写入同口径掩码；actor_user_id 按账号 id 精确过滤到人（非 uuid 形状 400）；过滤词精确匹配、大小写敏感；detail 出口过掩码口径；不校验链，批量导出见 GET /api/admin/audit/export（仅 master）。可见面按调用者收窄：master 读全部（含 school_id 为 NULL 的行）；admin 只读绑定校（admin_schools）的行，NULL 行不可见，空绑定回空页而非全量；user 403。 |
+| GET | `/api/admin/audit/export` | master | b2a |
+|  |  |  | master 专属批量导出：与列表同名过滤参数（action/actor/actor_user_id/target/from/to），过滤词精确匹配不改写；响应 application/x-ndjson，每行 JSON 字段 id/at/action/actor/target/detail（detail 为转义字符串），掩码与列表同口径；上限 10000 行，超限截断并回 X-Export-Truncated: true；正文先收集满再另起事务写一行 `audit.export` 审计（并发新行可能不进本次导出），detail 只含生效过滤条件与行数——形状容不下的过滤词记 "unmatched"，绝不伪记改写值，追加失败则整个导出失败不吐正文；非 master 403 且不读链、不落审计行。 |
 | GET | `/api/admin/audit-status` | master | 2cu |
 |  |  |  | 按需巡检审计链：按 id 升序分窗读行（每窗 2000 行，内存 O(窗)），逐行复算 HMAC 并校验 prev_hash，跨窗用上一窗末行哈希作锚点；完好 200 `ok=true`＋链头哈希；断链 200 `ok=false`＋`broken_at`（首个不符行 id）；空链 200 `ok=false,empty=true`（零行没有证明任何事，不是通过）。仅 master；admin/user 403 且不读链。只回结论、行数与时刻，不回审计正文/actor/detail。 |
 | GET | `/api/me/diagnostics` | master/admin/user | P6 |

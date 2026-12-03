@@ -78,12 +78,55 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_EDGE_MODE": {
+    "type": "enum",
+    "domain": ["auto", "loopback", "proxy-tls", "tunnel", "vpn", "plain-http-dev"],
+    "default": "auto",
+    "group": ["部署"],
+    "doc": "部署形态：auto=未声明（非回环监听即拒绝启动）；loopback=只绑本机回环；proxy-tls=前置 TLS 反向代理；tunnel=前置隧道（源站隐藏）；vpn=前置 VPN/内网；plain-http-dev=仅 development/test 允许明文。回环监听不受本键限制",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_EGRESS_RATE": {
     "type": "float",
     "domain": [0.2, 4.0],
     "default": 1.0,
     "group": ["执行体"],
     "doc": "每出口目标速率（次尝试/s）：既是计划容量上界也是执行面令牌桶速率",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_EMAIL_DOMAIN_ALLOWLIST": {
+    "type": "string",
+    "default": "",
+    "group": ["安全"],
+    "doc": "注册邮箱域名白名单（逗号分隔）。非空即白名单制：仅精确命中的域名可注册，一次性域名黑名单不再参与；空则黑名单制。配了非空却解析不出有效域名时服务拒绝启动（fail-closed，防白名单静默失效）",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA": {
+    "type": "string",
+    "default": "",
+    "group": ["安全"],
+    "doc": "追加到内置一次性邮箱域名黑名单的域名表（逗号分隔，祖先域匹配，与内置表合并不替换）",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT": {
+    "type": "int",
+    "domain": [0, 1000],
+    "default": 5,
+    "group": ["节流"],
+    "doc": "同一邮箱域名滑动窗口内注册成功的账号上限，超限该域名注册回 429 并带 Retry-After；0=不限。单进程内存态，多副本各自计",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC": {
+    "type": "int",
+    "domain": [60, 86400],
+    "default": 600,
+    "group": ["节流"],
+    "doc": "邮箱域注册限流的滑动窗口秒数，仅在上限>0 时有意义",
     "sensitive": false,
     "scope": "server"
   },
@@ -187,6 +230,14 @@
     "sensitive": true,
     "scope": "server"
   },
+  "YIBAN_OFFICIAL_DOMAINS": {
+    "type": "string",
+    "default": "",
+    "group": ["部署"],
+    "doc": "官方站点域名表（逗号分隔，可空）。公开声明端点回显此表，重置/通知邮件页脚附官方站点行；空=声明端点回空列表、页脚省略该行，启动留一条 WARN。展示值：不做 DNS 校验，也不参与任何鉴权判定",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_PHOTO_CROP_ENABLE": {
     "type": "bool",
     "default": false,
@@ -226,6 +277,24 @@
     "default": 10,
     "group": ["节流"],
     "doc": "每个账号键每分钟允许的受限请求数（登录按邮箱、重置按令牌、其余按会话或账号 id）",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_RATE_CREATE_BURST": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 5,
+    "group": ["节流"],
+    "doc": "建号路径（POST /api/accounts）每个客户端 IP 的突发桶容量",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_RATE_CREATE_PER_MIN": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 10,
+    "group": ["节流"],
+    "doc": "建号路径（POST /api/accounts）每个客户端 IP 每分钟允许的请求数；独立于通用 IP 桶，超限 429",
     "sensitive": false,
     "scope": "server"
   },
@@ -269,6 +338,22 @@
     "default": false,
     "group": ["发布"],
     "doc": "Go 侧 SMTP 投递总开关（名称是历史遗留）：口令重置、测试邮件、通知与每日摘要邮件都受它控制。开启时须给发件凭据与非回环的 YIBAN_PUBLIC_BASE_URL",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_REPORT_CONTACT": {
+    "type": "string",
+    "default": "",
+    "group": ["部署"],
+    "doc": "举报联系方式文本（可空）。公开声明端点原样回显；只放对外联系渠道，不放凭据。空=端点回空串，表示未提供举报渠道",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_SERVICE_FREE": {
+    "type": "bool",
+    "default": true,
+    "group": ["部署"],
+    "doc": "服务免费声明。公开声明端点的 free 字段取本值；邮件页脚与公告的防诈文案（永久免费、不会索要密码）是固定文本，不随本值改写",
     "sensitive": false,
     "scope": "server"
   },

@@ -44,6 +44,7 @@ server/
 ├── internal/core/image        the only image preprocessing
 ├── internal/core/photo        photo value types and retention predicates
 ├── internal/core/location     geofence geometry predicates
+├── internal/core/edge         the only deployment-edge mode and plaintext-exposure judgment
 ├── internal/core/schedule     calendar, engine and stats read models
 ├── internal/core/mail         mail sender port and failure classes
 ├── internal/core/webhook      webhook push port and failure classes
@@ -300,6 +301,7 @@ Canonical runtime files:
 |---|---|---|---|
 | `YIBAN_ENV` | yes | — | `development`, `test`, `staging` or `production` |
 | `YIBAN_HTTP_ADDR` | no | `127.0.0.1:47183` | listen address |
+| `YIBAN_EDGE_MODE` | no | `auto` | deployment shape: `auto`, `loopback`, `proxy-tls`, `tunnel`, `vpn` or `plain-http-dev`. A non-loopback listen address refuses startup unless the mode declares a TLS reverse proxy, a tunnel or a VPN in front. `plain-http-dev` is accepted only in `development` and `test`. Loopback addresses pass under any mode. `yiban-cli selfcheck` and `doctor` apply the same rule. |
 | `YIBAN_DATABASE_URL` | **yes** in production; otherwise required unless `YIBAN_ALLOW_NO_DB=1` | empty | PostgreSQL 18 DSN. An empty value under `production` stops startup and names the key. The value carries a password: it never appears in logs, errors or the settings page. |
 | `YIBAN_ALLOW_NO_DB` | no | `false` | explicit opt-in to start without a database in `development`, `test` and `staging`. `production` rejects a true value: the deployment must give a DSN. |
 | `YIBAN_TZ` | no | `Asia/Shanghai` | business time zone |
@@ -338,6 +340,8 @@ Canonical runtime files:
 | `YIBAN_RATE_IP_BURST` | no | `20` | burst bucket per client IP |
 | `YIBAN_RATE_ACCOUNT_PER_MIN` | no | `10` | requests per minute per account key: normalized email, token digest, user id or account id |
 | `YIBAN_RATE_ACCOUNT_BURST` | no | `5` | burst bucket per account key |
+| `YIBAN_RATE_CREATE_PER_MIN` | no | `10` | requests per minute per client IP on `POST /api/accounts` only, in a bucket separate from `YIBAN_RATE_IP_*` so account-creation floods neither share nor starve the general inbound gate |
+| `YIBAN_RATE_CREATE_BURST` | no | `5` | burst bucket for that account-creation IP gate |
 | `YIBAN_TRUSTED_PROXIES` | no | empty | comma-separated CIDRs of reverse proxies allowed to set `X-Forwarded-For` and `X-Forwarded-Proto`. The proto decides the login origin scheme when TLS terminates outside the app. Empty trusts no header; a bare IP is a single-host prefix. An invalid value stops startup. |
 | `YIBAN_KDF_CONCURRENCY` | no | `4` | process-wide cap on concurrent Argon2id hashes (1..64). Each hash costs about 19 MiB, so the cap bounds memory. |
 | `YIBAN_TASK_LEASE_SEC` | no | `120` | lease in seconds for a claimed signing task (30..3600). A running row past its lease is returned to pending by the reclaim pass. Keep it well above the slowest provider round trip: it is the only bound that works when a provider ignores context cancellation. |
@@ -345,7 +349,7 @@ Canonical runtime files:
 | `YIBAN_ATTEMPT_BUDGET_SEC` | no | `0` | total deadline in seconds for one attempt (discovery + submit, 0..3600). `0` means derive `0.8 × YIBAN_TASK_LEASE_SEC` (96 s at the default lease); a value above the lease is rejected at startup; at run time the budget is further capped by the remaining lease. An exhausted budget settles as one `transient` attempt with reason `attempt_budget_exceeded`. If preceding stages already consumed the lease, the row is requeued without any platform request and without spending an attempt (reason `wait_lease_spent`). |
 | `YIBAN_WORKERS` | no | `4` | execution concurrency (1..64). The same number is the claim batch size, the capacity channel count and the in-batch parallelism. |
 | `YIBAN_AVG_ATTEMPT_SEC` | no | `3` | average duration of one account attempt in seconds (1..300); a capacity input. |
-| `YIBAN_EGRESS_RATE` | no | `1.0` | target attempts per second per egress (0.2..4.0). It caps the capacity formula and sets the execution rate gate: both read this one field. |
+| `YIBAN_EGRESS_RATE` | no | `1.0` | target attempts per second **per egress** (0.2..4.0). Each enabled `egresses` row with at least one `account_egress` binding is an independent GCRA bucket; plan capacity uses the sum `egress_rate × usable_egress_count`, while the execution gate enforces this rate on each bucket separately. |
 
 When human verification is active (`log` or `on`), the Content-Security-Policy
 also allows `https://challenges.cloudflare.com` for scripts, frames and
@@ -375,12 +379,24 @@ concurrent streams. The 11th connection gets 429 `rate_limited` with
 `Retry-After`; a slot is released as soon as any stream ends.
 
 Daily capacity is
-`sign window × min(workers / avg_attempt, egress_rate) × util`, with
-`util = 0.8`. The default window is 06:30–07:50 (80 minutes = 4,800 seconds),
+`sign window × min(workers / avg_attempt, egress_rate × usable_egress_count) × util`,
+with `util = 0.8`. Every enabled `egresses` row that has at least one
+`account_egress` binding is an independent GCRA bucket, so the aggregate egress
+throughput is the sum of their per-egress rates; with zero usable rows the count
+is treated as one and the formula is byte-for-byte the previous single-egress
+one. A newly inserted row contributes nothing until an account is bound to it
+(bindings are sticky and created on first use), so capacity grows only after
+bindings exist instead of over-committing a fresh row. The count is read on
+every preview and plan build, so assigning, binding or disabling rows takes
+effect on the next build without a restart. A lightly bound row still counts at
+the full per-egress rate; that residual optimism is an accepted boundary while
+the multi-egress feature stays suspended. The default window is 06:30–07:50
+(80 minutes = 4,800 seconds),
 not 24 hours: attempts can only run inside it. The default edge buffers give
 back 60 seconds at each end, so capacity is computed over the effective
 4,680 seconds. A window override stored in the DB changes the effective
-capacity for that plan; the startup report always uses the default parameters.
+capacity for that plan; the startup report always uses the default parameters
+and the single-egress rate (it runs before the database is open).
 The default configuration carries 3,744 attempts in that window, so 10,000
 needs either 10 workers at rate 3.0 or 9 workers at rate 2.7:
 
@@ -399,8 +415,8 @@ run more instances instead.
 
 A plan build does not refuse a capacity shortfall. When the demand exceeds
 what the window can carry at the configured concurrency, average duration and
-egress rate, the build degrades: it persists only the rows that fit and the
-request succeeds. The response and the preview keep the true numbers
+aggregate egress rate, the build degrades: it persists only the rows that fit
+and the request succeeds. The response and the preview keep the true numbers
 (`demand`, `capacity`, `shortfall`), and the shortfall publishes
 `capacity.changed` plus an administrator `capacity_rejected` notification
 that names the gap and, when raising concurrency within the 64-channel cap

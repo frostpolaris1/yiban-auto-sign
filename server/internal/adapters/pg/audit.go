@@ -358,6 +358,12 @@ func auditListWhere(query coreaudit.LogQuery) (string, []any, error) {
 		args = append(args, query.Actor)
 		where += fmt.Sprintf(" AND actor_label = $%d", len(args))
 	}
+	if query.ActorUserID != "" {
+		// actor_user_id 是 uuid 列：文本参数必须显式 cast，
+		// 形状由用例层（uuid 校验）与契约（format: uuid）双重保证。
+		args = append(args, query.ActorUserID)
+		where += fmt.Sprintf(" AND actor_user_id = $%d::uuid", len(args))
+	}
 	if query.Target != "" {
 		args = append(args, query.Target)
 		where += fmt.Sprintf(" AND target_id = $%d", len(args))

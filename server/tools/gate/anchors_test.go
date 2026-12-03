@@ -92,6 +92,7 @@ func TestCanonicalRuleIDsPinned(t *testing.T) {
 		"boundary.core.protocol", "boundary.core.contract",
 		"boundary.app.protocol", "boundary.entry.protocol",
 		"boundary.assembly",
+		"prometheus.import",
 		"cookie.set",
 		"kdf.argon.idkey", "kdf.argon.id",
 		"token.csrf.func", "token.new.func",
@@ -176,7 +177,14 @@ func TestCanonicalRuleRowsPinned(t *testing.T) {
 	// p2m/p2b：status.literal allow 增列 engine_snapshot_e2e_test.go、
 	// notify_release_claim_e2e_test.go、delivery_claim_test.go
 	// （既有任务态/账本态字面量断言，不是新词表）。
-	const want = "4b922724a1f42c4477d71ffb54de4e93ebd32f214e4f8c90a8218d38f0769b91"
+	// b1lock：env.get allow 增列 internal/assembly/startup_lock_e2e_test.go
+	// （启动单实例会话锁真库 e2e 沿用 loop/p12/engine_pause 的 os.Getenv 读测试 DSN 口径）。
+	// 2026-11-29 metrics：新增 prometheus.import——client_golang 只许
+	// internal/adapters/metrics/ 导入，core/app/entry 埋点面经端口注入保持纯。
+	// 2026-11-29 b3notify：clock.now allow 增列
+	// internal/app/notify/delivery_parallel_test.go
+	// （并发墙钟判据必须用真实墙钟计时，注入时钟量不出真实耗时）。
+	const want = "a39f5a129ba064e34afdd2788004854e333db376ad8d85979a7905fb3ff2f06c"
 
 	if got != want {
 		t.Fatalf("canonical 规则内容变了（hash %s）；确认改动后更新 TestCanonicalRuleRowsPinned 的哈希", got)

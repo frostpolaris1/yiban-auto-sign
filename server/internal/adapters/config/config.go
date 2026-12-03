@@ -19,6 +19,8 @@
 // 无数据库启动必须显式：YIBAN_DATABASE_URL 为空时只有
 // YIBAN_ALLOW_NO_DB=1 才放行（development/test/staging）；
 // production 既要求 DSN，也拒绝 YIBAN_ALLOW_NO_DB。
+// 非回环监听必须显式声明 YIBAN_EDGE_MODE（proxy-tls/tunnel/vpn）；
+// 未声明（auto）即启动错误，除非只在 development/test 用 plain-http-dev。
 // 缺省值与域的唯一登记处是嵌入名册 internal/configdata/registry.json，
 // registry_parity_test 双向钉住代码与名册。
 // 打开重置邮件投递（YIBAN_RESET_MAIL_ENABLE）时，YIBAN_PUBLIC_BASE_URL
@@ -39,6 +41,7 @@ import (
 	"strings"
 	"time"
 
+	coreedge "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/edge"
 	coremail "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/mail"
 	corerate "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/rate"
 )
@@ -89,8 +92,11 @@ func PrefixedKeys(src EnumeratedSource, prefix string) []string {
 //     轮换即走 kid 重加密，旧行仍可解密。
 //     凭据钥**不**从 pepper 派生：否则轮换 pepper 就是数据丢失。
 type Config struct {
-	Env             string
-	HTTPAddr        string
+	Env      string
+	HTTPAddr string
+	// EdgeMode 是部署形态（YIBAN_EDGE_MODE），与 HTTPAddr 一起决定
+	// 是否允许明文暴露。闭集见 core/edge；缺省 auto 在非回环地址上拒绝启动。
+	EdgeMode        string
 	DatabaseURL     string
 	Timezone        string
 	InsecureCookies bool
@@ -137,12 +143,27 @@ type Config struct {
 	// 空表示未提供文档：更新日志与协议页回退到内置文案，不报错。
 	DocsDir string
 
+	// OfficialDomains 是官方站点域名表（逗号分隔，可空）。
+	// 用途是公开声明与防钓鱼展示：空时声明端点回空列表、邮件页脚省略
+	// 官方站点行，并在启动日志留一条 WARN。展示值，不做 DNS 校验。
+	OfficialDomains []string
+	// ReportContact 是举报联系方式文本（可空）。
+	// 随公开声明端点回显；运营联系渠道，不得放凭据。
+	ReportContact string
+	// ServiceFree 是免费声明开关（缺省为真）。
+	// 只决定声明端点的 free 字段；邮件与公告的防诈文案是固定文本，
+	// 不随本值改写——关掉它不等于允许收费。
+	ServiceFree bool
+
 	// 入站限流面。默认开启；阈值与域见嵌入名册。
 	RateLimitEnabled  bool
 	RateIPPerMin      int
 	RateIPBurst       int
 	RateAccountPerMin int
 	RateAccountBurst  int
+	// RateCreate* 是建号路径的每 IP 桶，独立于通用 IP 桶，阈值更紧。
+	RateCreatePerMin int
+	RateCreateBurst  int
 	// TrustedProxies 是可信代理 CIDR 表（逗号分隔）。
 	// 空表示不信任任何 X-Forwarded-For。
 	TrustedProxies string
@@ -199,6 +220,19 @@ type Config struct {
 	// TurnstileMode 是定型后的档位，只取 TurnstileModeOff/Log/On。
 	// 输入键另接受 auto：两把密钥齐备即 on，否则 off。
 	TurnstileMode string
+
+	// EmailDomainAllowlist 是注册邮箱域名白名单（逗号分隔，精确匹配）。
+	// 非空即白名单制：只有名单内域名可注册，内置一次性域名表不再参与；
+	// 空则回落黑名单制（内置表 + EmailDomainBlocklistExtra，祖先域匹配）。
+	EmailDomainAllowlist string
+	// EmailDomainBlocklistExtra 是追加到内置一次性域名黑名单的域名表
+	// （逗号分隔）。与内置表合并，不替换。
+	EmailDomainBlocklistExtra string
+	// EmailDomainRegisterLimit 是同一邮箱域名滑动窗口内成功注册的上限。
+	// 0 = 不限。只计注册成功的账号，失败的占坑会释放。
+	EmailDomainRegisterLimit int
+	// EmailDomainRegisterWindowSec 是域限流窗口秒数，仅在上限 > 0 时有意义。
+	EmailDomainRegisterWindowSec int
 }
 
 // Turnstile 档位。auto 只在输入侧存在，定型后不会是 auto。
@@ -368,6 +402,7 @@ var (
 	keyEgressRate       = floatKey{"YIBAN_EGRESS_RATE", corerate.DefaultRate, corerate.RateMin, corerate.RateMax}
 	keyAllowTimePref    = boolKey{"YIBAN_ALLOW_TIME_PREF", false}
 	keyHTTPAddr         = stringKey{"YIBAN_HTTP_ADDR", DefaultHTTPAddr}
+	keyEdgeMode         = enumKey{"YIBAN_EDGE_MODE", coreedge.ModeAuto, coreedge.Modes()}
 	keyTimezone         = stringKey{"YIBAN_TZ", DefaultTimezone}
 	keyPhotoDir         = stringKey{"YIBAN_PHOTO_DIR", DefaultPhotoDir}
 	keyAuditAnchorFile  = stringKey{"YIBAN_AUDIT_ANCHOR_FILE", ""}
@@ -385,6 +420,12 @@ var (
 	keyMailTLSMode      = enumKey{"YIBAN_MAIL_TLS_MODE", "auto", mailTLSModes}
 	keyPublicBaseURL    = stringKey{"YIBAN_PUBLIC_BASE_URL", DefaultPublicBaseURL}
 
+	// 公开声明面三键：域名表与联系方式可空（空是合法部署形态，只留 WARN），
+	// 免费声明缺省为真。全部是非敏感的公开值。
+	keyOfficialDomains = stringKey{"YIBAN_OFFICIAL_DOMAINS", ""}
+	keyReportContact   = stringKey{"YIBAN_REPORT_CONTACT", ""}
+	keyServiceFree     = boolKey{"YIBAN_SERVICE_FREE", true}
+
 	// webhook 推送（serverchan/custom）五键：旧线 YIBAN_NOTIFY_* 不迁移。
 	keyWebhookEnable      = boolKey{"YIBAN_WEBHOOK_ENABLE", false}
 	keyWebhookType        = enumKey{"YIBAN_WEBHOOK_TYPE", "serverchan", webhookTypes}
@@ -397,6 +438,8 @@ var (
 	keyRateIPBurst       = intKey{"YIBAN_RATE_IP_BURST", 20, 1, 6000}
 	keyRateAccountPerMin = intKey{"YIBAN_RATE_ACCOUNT_PER_MIN", 10, 1, 600}
 	keyRateAccountBurst  = intKey{"YIBAN_RATE_ACCOUNT_BURST", 5, 1, 600}
+	keyRateCreatePerMin  = intKey{"YIBAN_RATE_CREATE_PER_MIN", 10, 1, 600}
+	keyRateCreateBurst   = intKey{"YIBAN_RATE_CREATE_BURST", 5, 1, 600}
 	keyTrustedProxies    = stringKey{"YIBAN_TRUSTED_PROXIES", ""}
 	keyKDFConcurrency    = intKey{"YIBAN_KDF_CONCURRENCY", 4, 1, 64}
 
@@ -407,6 +450,14 @@ var (
 	keyTurnstileExpectedHostname = stringKey{"YIBAN_TURNSTILE_EXPECTED_HOSTNAME", ""}
 	keyTurnstileExpectedAction   = stringKey{"YIBAN_TURNSTILE_EXPECTED_ACTION", ""}
 	keyTurnstileMode             = enumKey{"YIBAN_TURNSTILE_MODE", "auto", turnstileModes}
+
+	// 注册邮箱域名策略键。两个表键是逗号分隔的可空列表：ALLOWLIST 非空即
+	// 白名单制（优先于黑名单）；BLOCKLIST_EXTRA 与内置一次性域名表合并。
+	// 域限流上限 0=不限；窗口秒数只在上限>0 时有意义。
+	keyEmailDomainAllowlist      = stringKey{"YIBAN_EMAIL_DOMAIN_ALLOWLIST", ""}
+	keyEmailDomainBlocklistExtra = stringKey{"YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA", ""}
+	keyEmailDomainRegisterLimit  = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT", 5, 0, 1000}
+	keyEmailDomainRegisterWindow = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC", 600, 60, 86400}
 )
 
 // configSpecs 汇总静态缺省/域的读取规格。
@@ -426,6 +477,7 @@ func configSpecs() []keySpec {
 		keyEgressRate.spec(),
 		keyAllowTimePref.spec(),
 		keyHTTPAddr.spec(),
+		keyEdgeMode.spec(),
 		keyTimezone.spec(),
 		keyPhotoDir.spec(),
 		keyAuditAnchorFile.spec(),
@@ -441,6 +493,9 @@ func configSpecs() []keySpec {
 		keyMailFrom.spec(),
 		keyMailTLSMode.spec(),
 		keyPublicBaseURL.spec(),
+		keyOfficialDomains.spec(),
+		keyReportContact.spec(),
+		keyServiceFree.spec(),
 		keyWebhookEnable.spec(),
 		keyWebhookType.spec(),
 		keyWebhookSecret.spec(),
@@ -451,6 +506,8 @@ func configSpecs() []keySpec {
 		keyRateIPBurst.spec(),
 		keyRateAccountPerMin.spec(),
 		keyRateAccountBurst.spec(),
+		keyRateCreatePerMin.spec(),
+		keyRateCreateBurst.spec(),
 		keyTrustedProxies.spec(),
 		keyKDFConcurrency.spec(),
 		keyTurnstileSiteKey.spec(),
@@ -458,6 +515,10 @@ func configSpecs() []keySpec {
 		keyTurnstileExpectedHostname.spec(),
 		keyTurnstileExpectedAction.spec(),
 		keyTurnstileMode.spec(),
+		keyEmailDomainAllowlist.spec(),
+		keyEmailDomainBlocklistExtra.spec(),
+		keyEmailDomainRegisterLimit.spec(),
+		keyEmailDomainRegisterWindow.spec(),
 	}
 }
 
@@ -512,6 +573,20 @@ func LoadFrom(src Source) (*Config, error) {
 	}
 	if env == "production" && cfg.InsecureCookies {
 		return nil, errors.New("config: production refuses insecure cookies")
+	}
+	// 边缘形态：非回环监听必须显式声明前置 TLS/Tunnel/VPN。
+	// 闭集读取先报键形状；暴露判据再 fail-closed，缺省 auto 不把公网明文当合法。
+	edgeMode, err := keyEdgeMode.read(src)
+	if err != nil {
+		return nil, err
+	}
+	cfg.EdgeMode = edgeMode
+	if verdict := coreedge.Judge(cfg.HTTPAddr, cfg.EdgeMode, env); !verdict.Allowed {
+		return nil, fmt.Errorf(
+			"config: refusing plaintext edge exposure: YIBAN_HTTP_ADDR=%q with YIBAN_EDGE_MODE=%q (%s); "+
+				"listen on 127.0.0.1, or declare proxy-tls, tunnel or vpn (TLS/VPN must terminate in front); "+
+				"plain-http-dev is only allowed in development and test",
+			cfg.HTTPAddr, verdict.Mode, verdict.Reason)
 	}
 	rawPepper, pepperSet := src.Lookup("YIBAN_HASH_PEPPER")
 	if !pepperSet || len(strings.TrimSpace(rawPepper)) < 16 {
@@ -604,6 +679,12 @@ func LoadFrom(src Source) (*Config, error) {
 	if cfg.RateAccountBurst, err = keyRateAccountBurst.read(src); err != nil {
 		return nil, err
 	}
+	if cfg.RateCreatePerMin, err = keyRateCreatePerMin.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RateCreateBurst, err = keyRateCreateBurst.read(src); err != nil {
+		return nil, err
+	}
 	cfg.TrustedProxies = strings.TrimSpace(keyTrustedProxies.read(src))
 	if cfg.KDFConcurrency, err = keyKDFConcurrency.read(src); err != nil {
 		return nil, err
@@ -677,6 +758,16 @@ func LoadFrom(src Source) (*Config, error) {
 		cfg.TurnstileExpectedHostname, cfg.TurnstileExpectedAction); err != nil {
 		return nil, err
 	}
+	// 注册邮箱域名策略：表键只 trim 原文，解析与归一收口在 core/user 纯函数；
+	// 上限 0 = 域限流关闭（单进程内存态）。
+	cfg.EmailDomainAllowlist = strings.TrimSpace(keyEmailDomainAllowlist.read(src))
+	cfg.EmailDomainBlocklistExtra = strings.TrimSpace(keyEmailDomainBlocklistExtra.read(src))
+	if cfg.EmailDomainRegisterLimit, err = keyEmailDomainRegisterLimit.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.EmailDomainRegisterWindowSec, err = keyEmailDomainRegisterWindow.read(src); err != nil {
+		return nil, err
+	}
 	if cfg.ResetMailEnabled {
 		if cfg.MailHost == "" {
 			return nil, errors.New("config: YIBAN_RESET_MAIL_ENABLE requires YIBAN_MAIL_SMTP_HOST")
@@ -700,11 +791,29 @@ func LoadFrom(src Source) (*Config, error) {
 				problem, base)
 		}
 	}
+	// 公开声明面：三键都可空/取缺省，形状错误没有——域名表只归一化。
+	cfg.OfficialDomains = splitDomains(keyOfficialDomains.read(src))
+	cfg.ReportContact = strings.TrimSpace(keyReportContact.read(src))
+	if cfg.ServiceFree, err = keyServiceFree.read(src); err != nil {
+		return nil, err
+	}
 	// 无库启动必须显式。放在最后：键形状错误先报，修复顺序与 doctor 的清单一致。
 	if err := checkDatabasePresence(env, cfg.DatabaseURL, src); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// splitDomains 解析逗号分隔的域名表：逐项去首尾空白，丢弃空项。
+// 顺序原样保留；不做去重与形状校验——这是展示值，判错只会误伤运营。
+func splitDomains(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		if domain := strings.TrimSpace(item); domain != "" {
+			out = append(out, domain)
+		}
+	}
+	return out
 }
 
 // resolveTurnstileMode 把输入档位（含 auto）定型成 off/log/on。

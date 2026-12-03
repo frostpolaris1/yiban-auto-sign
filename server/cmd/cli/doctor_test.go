@@ -201,6 +201,10 @@ type faultCase struct {
 	skipWindows string // 非 Windows 才能注入时写明原因
 }
 
+// advisoryCheck 报告该检查是否设计上不阻断：注入后断言 WARN 并给出建议，
+// 而不是 FAIL。注册守卫是运维提示，公开注册无人机验证不拦 doctor 退出码。
+func advisoryCheck(name string) bool { return name == "db.registration_guard" }
+
 // faultCases 构造故障注入用例表。两个条目要用 t.TempDir()，
 // 所以是函数而不是包级变量；覆盖断言与注入测试共用同一张表。
 func faultCases(t *testing.T) []faultCase {
@@ -222,6 +226,13 @@ func faultCases(t *testing.T) []faultCase {
 			// 夹具键在运行期拼出：字面量形状会被 config-registry 门禁
 			// 当成生产键判红（.go 注释与字符串都计入扫描面）。
 			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64, "YIBAN_TZ": "UTC", "YIBAN_" + "TYPO_KEY": "1"}
+		}, ""},
+		{"env.edge_mode", func(p *probe, _ *fakeDB) {
+			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64, "YIBAN_HTTP_ADDR": "0.0.0.0:8080"}
+		}, ""},
+		{"edge.diagnosis", func(p *probe, _ *fakeDB) {
+			// tunnel 声明前置代理却不信任任何转发头：限流与审计退化到代理对端。
+			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64, "YIBAN_HTTP_ADDR": "0.0.0.0:8080", "YIBAN_EDGE_MODE": "tunnel"}
 		}, ""},
 		{"db.dsn", func(p *probe, _ *fakeDB) {
 			p.src = fakeSource{"YIBAN_ENV": "production", "YIBAN_HASH_PEPPER": testPepper, "YIBAN_CREDENTIAL_KEY": testKeyB64}
@@ -257,6 +268,19 @@ func faultCases(t *testing.T) []faultCase {
 				return dirInfo{owner: "postgres", group: "postgres", perm: 0o700}, true
 			}
 		}, ""},
+		{"db.registration_guard", func(p *probe, db *fakeDB) {
+			// 公开注册开启 + 人机验证 off + 公网绑定：命中 WARN。
+			db.rows["settings"] = 1
+			src := fakeSource{}
+			for k, v := range p.src.(fakeSource) {
+				src[k] = v
+			}
+			src["YIBAN_HTTP_ADDR"] = "0.0.0.0:8080"
+			// 合并 #433 后非回环绑定必须声明形态，否则 config 直接拒载，
+			// 本用例测的是 WARN 形状而非加载——补声明键保持夹具可达。
+			src["YIBAN_EDGE_MODE"] = "proxy-tls"
+			p.src = src
+		}, ""},
 		{"net.http_addr", func(p *probe, _ *fakeDB) {
 			p.tryListen = func(string) (closer, error) { return nil, errors.New("address already in use") }
 			p.httpGet = func(string, string) (int, error) { return 0, errors.New("refused") }
@@ -270,6 +294,25 @@ func faultCases(t *testing.T) []faultCase {
 	}
 }
 
+// TestDoctorEdgeDiagnosisRejectsEmptySegments 钉 ",," 形状：原文非空但
+// 解析后零条目，与空表同害，必须 FAIL。faultCases 表被覆盖断言钉死
+// 「每检查一用例」，同一检查的第二形状另立用例。
+func TestDoctorEdgeDiagnosisRejectsEmptySegments(t *testing.T) {
+	p, _ := healthyProbe(t)
+	src := fakeSource{}
+	for k, v := range p.src.(fakeSource) {
+		src[k] = v
+	}
+	src["YIBAN_EDGE_MODE"] = "tunnel"
+	src["YIBAN_TRUSTED_PROXIES"] = ",,"
+	p.src = src
+	rep := runChecks(context.Background(), p)
+	row := rowOf(t, rep, "edge.diagnosis")
+	if !row.fail {
+		t.Fatalf("want FAIL for YIBAN_TRUSTED_PROXIES=\",,\", got fail=%v warn=%v detail=%q", row.fail, row.warn, row.detail)
+	}
+}
+
 func TestDoctorFaultInjectionHitsEachCheck(t *testing.T) {
 	for _, tc := range faultCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,6 +323,18 @@ func TestDoctorFaultInjectionHitsEachCheck(t *testing.T) {
 			tc.inject(p, db)
 			rep := runChecks(context.Background(), p)
 			row := rowOf(t, rep, tc.name)
+			if advisoryCheck(tc.name) {
+				// 咨询级检查永不 FAIL：注入故障后命中 WARN 且带建议；
+				// fail 断言在此换成 warn 断言，退出码语义由 !row.fail 钉住。
+				if row.fail || row.skip || !row.warn {
+					t.Fatalf("%s: want WARN after injection, got fail=%v skip=%v warn=%v detail=%q",
+						tc.name, row.fail, row.skip, row.warn, row.detail)
+				}
+				if strings.TrimSpace(row.fix) == "" {
+					t.Fatalf("%s: WARN 也要给出修复建议", tc.name)
+				}
+				return
+			}
 			if !row.fail {
 				t.Fatalf("%s: want FAIL after injection, got detail=%q fix=%q", tc.name, row.detail, row.fix)
 			}
@@ -287,6 +342,134 @@ func TestDoctorFaultInjectionHitsEachCheck(t *testing.T) {
 				t.Fatalf("%s: FAIL must carry a fix command", tc.name)
 			}
 		})
+	}
+}
+
+func TestDoctorEdgeModeBranches(t *testing.T) {
+	cases := []struct {
+		name       string
+		addr       string
+		mode       string
+		env        string
+		wantFail   bool
+		wantDetail string
+	}{
+		{"loopback-auto", "127.0.0.1:47183", "", "production", false, "回环"},
+		{"public-proxy-tls", "0.0.0.0:8080", "proxy-tls", "production", false, "TLS/VPN"},
+		{"public-tunnel", "0.0.0.0:8080", "tunnel", "production", false, "TLS/VPN"},
+		{"public-vpn", "10.0.0.5:8080", "vpn", "production", false, "TLS/VPN"},
+		{"public-auto", "0.0.0.0:8080", "", "production", true, "未声明"},
+		{"public-plain-dev", "0.0.0.0:8080", "plain-http-dev", "development", false, "仅限开发/测试"},
+		{"public-plain-production", "0.0.0.0:8080", "plain-http-dev", "production", true, "plain-http-dev"},
+		{"public-mode-loopback", "0.0.0.0:8080", "loopback", "production", true, "loopback"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &probe{src: fakeSource{
+				"YIBAN_ENV":       tc.env,
+				"YIBAN_HTTP_ADDR": tc.addr,
+				"YIBAN_EDGE_MODE": tc.mode,
+			}}
+			row := checkEdgeMode(context.Background(), p)
+			if row.fail != tc.wantFail {
+				t.Fatalf("fail = %v, want %v; detail=%q fix=%q", row.fail, tc.wantFail, row.detail, row.fix)
+			}
+			if !strings.Contains(row.detail, tc.wantDetail) {
+				t.Fatalf("detail %q 缺 %q", row.detail, tc.wantDetail)
+			}
+			if tc.wantFail && strings.TrimSpace(row.fix) == "" {
+				t.Fatal("FAIL must carry a fix command")
+			}
+		})
+	}
+}
+
+// TestDoctorEdgeDiagnosisCombos 钉住边缘诊断的四组合判定：
+// proxy-tls/tunnel×空/非空代理表、loopback×非空、auto×非回环；
+// 另钉代理表坏值 FAIL（解析与启动同款）与跨界回环网段 WARN。
+// loopback×回环代理条目是裸机出厂形态（install.sh 写 loopback+127.0.0.1），
+// 必须 OK：诊断不得把正确配置报成可疑。
+func TestDoctorEdgeDiagnosisCombos(t *testing.T) {
+	cases := []struct {
+		name       string
+		addr       string
+		mode       string
+		proxies    string
+		wantFail   bool
+		wantWarn   bool
+		wantDetail string
+		wantFix    string
+	}{
+		{"tunnel-empty-proxies", "0.0.0.0:8080", "tunnel", "", true, false, "退化为代理对端", "YIBAN_TRUSTED_PROXIES"},
+		{"proxy-tls-empty-proxies", "0.0.0.0:8080", "proxy-tls", "", true, false, "退化为代理对端", "Caddy"},
+		{"proxy-tls-with-proxies", "0.0.0.0:8080", "proxy-tls", "173.245.48.0/20", false, false, "mTLS", ""},
+		{"tunnel-with-proxies", "0.0.0.0:8080", "tunnel", "127.0.0.1", false, false, "形态 tunnel，可信代理", ""},
+		{"loopback-mode-foreign-proxies", "127.0.0.1:47183", "loopback", "10.0.0.0/8", false, true, "非回环条目", "127.0.0.1/::1"},
+		{"loopback-mode-localhost-proxies", "127.0.0.1:47183", "loopback", "127.0.0.1", false, false, "一致", ""},
+		{"auto-public-undeclared", "0.0.0.0:8080", "", "", true, false, "未声明", "YIBAN_EDGE_MODE"},
+		// F1：代理表解析复用启动同款解析器，坏值与启动同判 FAIL。
+		{"proxy-tls-bad-cidr", "0.0.0.0:8080", "proxy-tls", "127.0.0.1/33", true, false, "解析失败", "127.0.0.1,::1"},
+		{"tunnel-bad-ip", "0.0.0.0:8080", "tunnel", "not-an-ip", true, false, "解析失败", "127.0.0.1,::1"},
+		// F1：回环判定按前缀覆盖范围，127.0.0.0/7（=126.0.0.0/7）罩住非回环 → WARN。
+		{"loopback-crossing-prefix", "127.0.0.1:47183", "loopback", "127.0.0.0/7", false, true, "非回环条目", "127.0.0.1/::1"},
+		// F1：裸机出厂表 loopback+127.0.0.1,::1 必须 OK，不得误报。
+		{"loopback-shipped-full-proxies", "127.0.0.1:47183", "loopback", "127.0.0.1,::1", false, false, "一致", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &probe{src: fakeSource{
+				"YIBAN_ENV":             "production",
+				"YIBAN_HTTP_ADDR":       tc.addr,
+				"YIBAN_EDGE_MODE":       tc.mode,
+				"YIBAN_TRUSTED_PROXIES": tc.proxies,
+			}}
+			row := checkEdgeDiagnosis(context.Background(), p)
+			if row.fail != tc.wantFail || row.warn != tc.wantWarn {
+				t.Fatalf("fail=%v warn=%v, want fail=%v warn=%v; detail=%q",
+					row.fail, row.warn, tc.wantFail, tc.wantWarn, row.detail)
+			}
+			if !strings.Contains(row.detail, tc.wantDetail) {
+				t.Fatalf("detail %q 缺 %q", row.detail, tc.wantDetail)
+			}
+			if tc.wantFix != "" && !strings.Contains(row.fix, tc.wantFix) {
+				t.Fatalf("修复文案 %q 缺 %q", row.fix, tc.wantFix)
+			}
+			if (tc.wantFail || tc.wantWarn) && strings.TrimSpace(row.fix) == "" {
+				t.Fatal("FAIL/WARN 必须带修复文案")
+			}
+		})
+	}
+}
+
+// TestDoctorWarnDoesNotFailExit 钉住 WARN 的退出码口径：
+// 可疑不拦门（有 FAIL 才退 1），但必须在报告里可见并带建议。
+func TestDoctorWarnDoesNotFailExit(t *testing.T) {
+	p, _ := healthyProbe(t)
+	p.src = fakeSource{
+		"YIBAN_ENV":             "production",
+		"YIBAN_HASH_PEPPER":     testPepper,
+		"YIBAN_CREDENTIAL_KEY":  testKeyB64,
+		"YIBAN_DATABASE_URL":    "postgres://u:p@127.0.0.1:5432/db",
+		"YIBAN_TZ":              "UTC",
+		"YIBAN_HTTP_ADDR":       "127.0.0.1:0",
+		"YIBAN_PHOTO_DIR":       photoDirOf(p),
+		"YIBAN_EDGE_MODE":       "loopback",
+		"YIBAN_TRUSTED_PROXIES": "10.0.0.0/8",
+	}
+	rep := runChecks(context.Background(), p)
+	row := rowOf(t, rep, "edge.diagnosis")
+	if !row.warn || row.fail {
+		t.Fatalf("want WARN not FAIL, got fail=%v warn=%v detail=%q", row.fail, row.warn, row.detail)
+	}
+	if rep.failed != 0 {
+		t.Fatalf("WARN 不得计入失败: failed=%d\n%s", rep.failed, rep.text())
+	}
+	out := rep.text()
+	if !strings.Contains(out, "[WARN] edge.diagnosis") || !strings.Contains(out, "建议:") {
+		t.Fatalf("WARN 行必须渲染 [WARN] 与建议:%s", out)
+	}
+	if !strings.Contains(out, "/ 1 警") {
+		t.Fatalf("汇总必须单列警数:%s", out)
 	}
 }
 
@@ -344,6 +527,150 @@ func TestDoctorFixTextCarriesRunnableCommand(t *testing.T) {
 	row := rowOf(t, rep, "env.pepper")
 	if !strings.Contains(row.fix, "openssl rand") {
 		t.Fatalf("env.pepper fix = %q, want an openssl command", row.fix)
+	}
+}
+
+// 注册守卫的形态分级（8 组合）：off×公网=WARN（直挂与代理基址两路都咬）；
+// off×回环=也 WARN——回环无法排除 Tunnel/反代前置，fail-closed；
+// off×私网=仅提示不告警；on=不告警；注册关=不告警；坏配置=SKIP。
+func TestDoctorRegistrationGuardCombinations(t *testing.T) {
+	base := func(over map[string]string) fakeSource {
+		src := fakeSource{
+			"YIBAN_ENV":            "production",
+			"YIBAN_HASH_PEPPER":    testPepper,
+			"YIBAN_CREDENTIAL_KEY": testKeyB64,
+			"YIBAN_DATABASE_URL":   "postgres://u:p@127.0.0.1:5432/db",
+			"YIBAN_TZ":             "UTC",
+			"YIBAN_HTTP_ADDR":      "127.0.0.1:0",
+		}
+		for k, v := range over {
+			src[k] = v
+		}
+		return src
+	}
+	cases := []struct {
+		name    string
+		src     fakeSource
+		enabled bool
+		warn    bool
+		skip    bool
+		needles []string
+	}{
+		{"off×公网直挂", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080", "YIBAN_EDGE_MODE": "proxy-tls"}), true, true, false,
+			[]string{"人机验证关闭", "YIBAN_TURNSTILE_MODE=on"}},
+		{"off×代理基址公网", base(map[string]string{"YIBAN_PUBLIC_BASE_URL": "https://yiban.example.com"}), true, true, false,
+			[]string{"可公网访问"}},
+		{"off×回环→fail-closed 告警", base(nil), true, true, false,
+			[]string{"回环监听", "Tunnel"}},
+		{"off×回环+显式回环基址→仍告警", base(map[string]string{
+			"YIBAN_PUBLIC_BASE_URL": "http://127.0.0.1:47183",
+		}), true, true, false, []string{"无法排除"}},
+		{"off×私网", base(map[string]string{"YIBAN_HTTP_ADDR": "10.8.0.5:8080", "YIBAN_EDGE_MODE": "vpn"}), true, false, false,
+			[]string{"私网"}},
+		{"on×公网", base(map[string]string{
+			"YIBAN_HTTP_ADDR":          "0.0.0.0:8080",
+			"YIBAN_EDGE_MODE":          "proxy-tls",
+			"YIBAN_TURNSTILE_MODE":     "on",
+			"YIBAN_TURNSTILE_SITE_KEY": "site-x",
+			"YIBAN_TURNSTILE_SECRET":   "secret-x",
+		}), true, false, false, []string{"已开人机验证"}},
+		{"注册关闭×公网", base(map[string]string{"YIBAN_HTTP_ADDR": "0.0.0.0:8080", "YIBAN_EDGE_MODE": "proxy-tls"}), false, false, false,
+			[]string{"未开启"}},
+		{"坏配置→SKIP", base(map[string]string{"YIBAN_HASH_PEPPER": "short"}), true, false, true,
+			[]string{"env.config"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, db := healthyProbe(t)
+			p.src = tc.src
+			if tc.enabled {
+				db.rows["settings"] = 1
+			} else {
+				delete(db.rows, "settings")
+			}
+			rep := runChecks(context.Background(), p)
+			row := rowOf(t, rep, "db.registration_guard")
+			if tc.skip {
+				if !row.skip || !strings.Contains(row.detail, tc.needles[0]) {
+					t.Fatalf("want SKIP 点名 %q, got skip=%v detail=%q", tc.needles[0], row.skip, row.detail)
+				}
+				return
+			}
+			if row.skip {
+				t.Fatalf("want 运行, got SKIP: %q", row.detail)
+			}
+			for _, needle := range tc.needles {
+				if !strings.Contains(row.detail+row.fix, needle) {
+					t.Fatalf("detail+fix = %q|%q, want 含 %q", row.detail, row.fix, needle)
+				}
+			}
+			if row.warn != tc.warn {
+				t.Fatalf("warn = %v, want %v (fail=%v detail=%q)", row.warn, tc.warn, row.fail, row.detail)
+			}
+			if row.fail {
+				t.Fatalf("advisory 检查不得 FAIL: %q", row.detail)
+			}
+		})
+	}
+}
+
+// 形态分类与边缘口径对齐：只认字面 localhost 与回环 IP 字面量；
+// 空主机/unspecified/公网 IP/域名都算可公网；*.localhost 不算回环。
+func TestDoctorListenerClassification(t *testing.T) {
+	cases := []struct {
+		host string
+		want reachClass
+	}{
+		{"", reachPublic},
+		{"localhost", reachLoopback},
+		{"LOCALHOST.", reachLoopback},
+		{"127.0.0.1", reachLoopback},
+		{"::1", reachLoopback},
+		{"0.0.0.0", reachPublic},
+		{"::", reachPublic},
+		{"203.0.113.7", reachPublic},
+		{"yiban.example.com", reachPublic},
+		{"app.localhost", reachPublic},
+		{"10.8.0.5", reachPrivate},
+		{"192.168.1.2", reachPrivate},
+		{"169.254.9.9", reachPrivate},
+		{"fc00::1", reachPrivate},
+	}
+	for _, tc := range cases {
+		if got := classifyHost(tc.host); got != tc.want {
+			t.Errorf("classifyHost(%q) = %d, want %d", tc.host, got, tc.want)
+		}
+	}
+	if got := listenerBindHost("127.0.0.1:47183"); got != "127.0.0.1" {
+		t.Fatalf("listenerBindHost 带端口 = %q", got)
+	}
+	if got := listenerBindHost(":8080"); got != "" {
+		t.Fatalf("listenerBindHost 空主机 = %q, want 空串", got)
+	}
+	if got := baseURLHost("https://yiban.example.com:8443/reset"); got != "yiban.example.com" {
+		t.Fatalf("baseURLHost = %q", got)
+	}
+	if got := baseURLHost("http://[::1]:47183"); got != "::1" {
+		t.Fatalf("baseURLHost IPv6 = %q", got)
+	}
+}
+
+// WARN 行渲染：[WARN] 标记、建议命令、汇总的警数独立计；不计败。
+func TestDoctorWarnRowRenders(t *testing.T) {
+	rep := report{rows: []checkRow{
+		{name: "db.registration_guard", title: "公开注册人机验证告警", warn: true,
+			detail: "公开注册已开启且人机验证关闭", fix: "配 YIBAN_TURNSTILE_MODE=on"},
+		{name: "env.pepper", title: "pepper", detail: "ok"},
+	}}
+	out := rep.text()
+	if !strings.Contains(out, "[WARN]") {
+		t.Fatalf("缺 [WARN] 标记:\n%s", out)
+	}
+	if !strings.Contains(out, "建议: 配 YIBAN_TURNSTILE_MODE=on") {
+		t.Fatalf("WARN 行缺建议:\n%s", out)
+	}
+	if !strings.Contains(out, "汇总：1 过 / 0 败 / 0 跳 / 1 警") {
+		t.Fatalf("汇总未把警独立计数:\n%s", out)
 	}
 }
 

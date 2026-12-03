@@ -39,6 +39,11 @@ var (
 	// 急停语义与执行面一致——暂停期间不产生任何平台动作或队列变化。
 	// 线缆 code 沿用 capacity_exceeded，入口层映射 503。
 	ErrPaused = coreerrs.NewPaused()
+	// ErrOwnerInactive 表示账号属主已停用或已软删：手动签到不再入队。
+	// 认领面已按同一属主谓词过滤（pg.ScheduleRepo.ClaimDue），入队若放行
+	// 只留下一条停用期间领不到的 pending 行，还给操作者一个 202 的空头承诺。
+	// 用通用 conflict 码：入口层映射 409，与「账号非 active」同形。
+	ErrOwnerInactive = coreerrs.New(coreerrs.CodeConflict, "account owner is not active")
 )
 
 // 内部等待原因（写入 sign_tasks.result）。
@@ -308,6 +313,7 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 		case coreerrs.CodeNotFound, coreerrs.CodeValidation,
 			coreerrs.CodeForbidden, coreerrs.CodeUnauthorized:
 			// 凭据读取即失败：还没进入计时阶段，duration_ms=0。
+			s.observeSettle(contract.OutcomeCredentialBad, 0)
 			return false, s.finishFailed(ctx, task, contract.OutcomeCredentialBad,
 				"账号不可用（已删除或停用），凭据读取失败", 0, nil, s.deps.Clock.Now())
 		default:
@@ -416,6 +422,9 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 			}
 		}
 		if !picked {
+			// 宿主自产 photo_missing（库空/未装配选图端口）与提供方结论
+			// 同词落账：观测同词记账，否则该族比账本少计这一档。
+			s.observeSettle(contract.OutcomePhotoMissing, s.deps.Clock.Now().Sub(attemptStart))
 			return false, s.finish(ctx, task, corestatus.TaskSkipped, string(contract.OutcomePhotoMissing))
 		}
 		image = &ref
@@ -454,6 +463,15 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 	return true, s.settleOutcome(ctx, task, win, result.Outcome, result.Message, s.deps.Clock.Now().Sub(attemptStart), result.Retry)
 }
 
+// observeSettle 把一次结算结论交给观测端口。未装配端口即返回：
+// 埋点是旁路，任何情况下不得改变结算返回。
+func (s *Service) observeSettle(outcome contract.Outcome, dur time.Duration) {
+	if s.deps.Settle == nil {
+		return
+	}
+	s.deps.Settle.ObserveSettle(string(outcome), dur)
+}
+
 // settleOutcome 按结论词表落终态或退避重排。
 //
 // 分档依据（与 core/retry.BudgetFor 一致）：
@@ -475,6 +493,9 @@ func (s *Service) settleOutcome(ctx context.Context, task corescheduleTask, win 
 	// 下一次 tick 立刻重试（预算截断本来就会把尝试拖长）；
 	// 关窗判定也会拿旧时刻比，把本该 failed 的行留成 pending 再去撞一次窗口。
 	settleAt := s.deps.Clock.Now()
+	// 观测面记账在进入分档之前：这里收到的是「结算结论词」的完整分布，
+	// 含退避重试等非终态档——积压与耗时都要看得见重试面，不只终态。
+	s.observeSettle(outcome, dur)
 	switch outcome {
 	case contract.OutcomeSuccess, contract.OutcomeAlreadyDone:
 		return s.finish(ctx, task, corestatus.TaskSuccess, string(outcome))
@@ -958,6 +979,8 @@ func (s *Service) authScene(ctx context.Context, task corescheduleTask, dur time
 // 失败由用户重试或下一次自动执行兜底。随机源可注入，未注入时用缺省随机源。
 //
 // 结论语义（与入口层错误码一一对应）：
+//   - 急停 → ErrPaused；属主停用或已软删 → ErrOwnerInactive（conflict，
+//     先于任务解析与建行）；
 //   - 关窗 → ErrWindowClosed；
 //   - 已成功 → ErrAlreadySigned（同账号同日任一任务 success 即拦下，
 //     先于 resolveTask，不为兄弟任务建行）；
@@ -979,6 +1002,17 @@ func (s *Service) Request(ctx context.Context, accountID string, actor appaudit.
 	}
 	if paused {
 		return "", ErrPaused
+	}
+	// 属主门先于任务解析与建行：判据与认领 SQL 的属主谓词同形
+	// （users.status='active' 且未软删）。查询故障上抛，不读成「属主有效」。
+	// 门是独立 SELECT：停用提交落在门与 EnsureTask 之间时仍可能建行，
+	// 该行由 ClaimDue 的同一谓词拦住，直到属主重新启用（与认领侧窄窗同形）。
+	ownerActive, err := s.deps.Store.AccountOwnerActive(ctx, accountID)
+	if err != nil {
+		return "", err
+	}
+	if !ownerActive {
+		return "", ErrOwnerInactive
 	}
 	now := s.deps.Clock.Now()
 	day := now.In(s.deps.Location).Format(dayLayout)

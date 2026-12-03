@@ -3361,6 +3361,28 @@ type AnnouncementSetParams struct {
 	XCSRFToken CSRFToken `json:"X-CSRF-Token"`
 }
 
+// AuditExportParams defines parameters for AuditExport.
+type AuditExportParams struct {
+	// Action Exact action word, e.g. auth.login.
+	Action *string `form:"action,omitempty" json:"action,omitempty"`
+
+	// Actor Actor filter. Masked with the writer's rule before matching, so
+	// a full address matches its stored masked label.
+	Actor *string `form:"actor,omitempty" json:"actor,omitempty"`
+
+	// ActorUserId Exact actor account id filter (UUID). A malformed value answers 400.
+	ActorUserId *openapi_types.UUID `form:"actor_user_id,omitempty" json:"actor_user_id,omitempty"`
+
+	// Target Exact target id filter.
+	Target *string `form:"target,omitempty" json:"target,omitempty"`
+
+	// From Inclusive lower bound on the row time (RFC3339).
+	From *time.Time `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Inclusive upper bound on the row time (RFC3339).
+	To *time.Time `form:"to,omitempty" json:"to,omitempty"`
+}
+
 // AdminAutoApproveSetParams defines parameters for AdminAutoApproveSet.
 type AdminAutoApproveSetParams struct {
 	// XCSRFToken CSRF token returned by GET /api/auth/me. Required on every
@@ -3487,6 +3509,11 @@ type AuditLogListParams struct {
 	// Actor Actor filter. Masked with the writer's rule before matching, so
 	// a full address matches its stored masked label.
 	Actor *string `form:"actor,omitempty" json:"actor,omitempty"`
+
+	// ActorUserId Exact actor account id filter (UUID). Unlike actor, this is not
+	// masked: it matches rows whose writer is exactly this account.
+	// A malformed value answers 400.
+	ActorUserId *openapi_types.UUID `form:"actor_user_id,omitempty" json:"actor_user_id,omitempty"`
 
 	// Target Exact target id filter. The value is whatever the action records:
 	// an account id, a user id, a settings/school word or a photo id.
@@ -4201,6 +4228,9 @@ type ServerInterface interface {
 	// AuditStatus Verify the audit chain end to end.
 	// (GET /api/admin/audit-status)
 	AuditStatus(c *gin.Context)
+	// AuditExport Download audit rows as NDJSON.
+	// (GET /api/admin/audit/export)
+	AuditExport(c *gin.Context, params AuditExportParams)
 	// AdminAutoApprove Read the global automatic approval switch.
 	// (GET /api/admin/auto-approve)
 	AdminAutoApprove(c *gin.Context)
@@ -5478,6 +5508,73 @@ func (siw *ServerInterfaceWrapper) AuditStatus(c *gin.Context) {
 	siw.Handler.AuditStatus(c)
 }
 
+// AuditExport operation middleware
+func (siw *ServerInterfaceWrapper) AuditExport(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AuditExportParams
+
+	// ------------- Optional query parameter "action" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "action", c.Request.URL.Query(), &params.Action, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter action: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "actor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor", c.Request.URL.Query(), &params.Actor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter actor: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "actor_user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor_user_id", c.Request.URL.Query(), &params.ActorUserId, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter actor_user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "target" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "target", c.Request.URL.Query(), &params.Target, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter target: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", c.Request.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter from: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", c.Request.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter to: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AuditExport(c, params)
+}
+
 // AdminAutoApprove operation middleware
 func (siw *ServerInterfaceWrapper) AdminAutoApprove(c *gin.Context) {
 
@@ -6122,6 +6219,14 @@ func (siw *ServerInterfaceWrapper) AuditLogList(c *gin.Context) {
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor", c.Request.URL.Query(), &params.Actor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
 	if err != nil {
 		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter actor: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "actor_user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "actor_user_id", c.Request.URL.Query(), &params.ActorUserId, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter actor_user_id: %w", err), http.StatusBadRequest)
 		return
 	}
 
@@ -8588,6 +8693,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.PUT(options.BaseURL+"/api/admin/auto-approve", wrapper.AdminAutoApproveSet)
 	router.GET(options.BaseURL+"/api/announcement", wrapper.AnnouncementGet)
 	router.GET(options.BaseURL+"/api/audit-logs", wrapper.AuditLogList)
+	router.GET(options.BaseURL+"/api/admin/audit/export", wrapper.AuditExport)
 	router.GET(options.BaseURL+"/api/admin/audit-status", wrapper.AuditStatus)
 	router.GET(options.BaseURL+"/api/me/diagnostics", wrapper.MeDiagnostics)
 	router.GET(options.BaseURL+"/api/accounts/:id/diagnostics", wrapper.AccountDiagnostics)

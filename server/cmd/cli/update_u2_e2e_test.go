@@ -236,6 +236,325 @@ exit 0
 	}
 }
 
+// fakeCLIWithChecks 是 selfcheck 桩的通用外壳：--json 原样输出 report，
+// 其余子命令缺省成功（migrate/healthcheck 靠 exit 0，backup 写 --out 空档）。
+func fakeCLIWithChecks(t *testing.T, dir, name, report string) string {
+	t.Helper()
+	body := `case "$1" in
+  selfcheck)
+    case "$2" in
+      --json) cat <<'JSON'
+` + report + `
+JSON
+        exit 0 ;;
+      --record-keys) echo "recorded"; exit 0 ;;
+    esac ;;
+  version) printf 'version: 0.0.0-test\ncommit: test\nbuild_time: test\n' ;;
+  backup)
+    out=""
+    for a in "$@"; do
+      case "$a" in --out=*) out="${a#--out=}" ;; esac
+    done
+    if [ -n "$out" ]; then : > "$out"; fi
+    echo "row counts: users=0"
+    exit 0 ;;
+esac
+exit 0
+`
+	return fakeBin(t, dir, name, body)
+}
+
+// fakeEdgeCLI 造一个「含边缘判据的新 CLI」桩：selfcheck --json 输出
+// schema_version=1 报告，其中 config.edge_mode 行的 status/detail/hint 由
+// 参数决定（MarshalIndent 行形状，update.sh 的 awk 按行解析；行序由
+// selfcheck 包 TestJSONEdgeRowLineOrder 钉死）。
+// 其余子命令与 fakeUpdateCLI 同缺省（migrate/backup/healthcheck 成功），
+// 让 PASS 用例能走完整升级流程。
+func fakeEdgeCLI(t *testing.T, dir, name, status, detail, hint string) string {
+	t.Helper()
+	report := `{
+  "schema_version": 1,
+  "checks": [
+    {
+      "name": "config.edge_mode",
+      "status": "` + status + `",
+      "detail": "` + detail + `"`
+	if hint != "" {
+		report += `,
+      "hint": "` + hint + `"`
+	}
+	report += `
+    }
+  ],
+  "summary": {"pass": 1, "fail": 0, "skip": 0, "exit_code": 0}
+}`
+	return fakeCLIWithChecks(t, dir, name, report)
+}
+
+// fakeEdgeCLITruncated 造「报告在 edge 行中途截断」的桩（CLI 被 kill 的
+// 形状）：schema 头正常，cut="status" 时只写到 status 行、cut="detail" 时
+// 写到 detail 行，收尾大括号永不出现。status 用 PASS 值——如果解析器按
+// 可见字段放行，坏形状会假绿；边缘门必须按 TRUNCATED 拦下。
+func fakeEdgeCLITruncated(t *testing.T, dir, name, cut string) string {
+	t.Helper()
+	head := `{
+  "schema_version": 1,
+  "checks": [
+    {
+      "name": "config.edge_mode",
+      "status": "PASS"`
+	if cut == "detail" {
+		head += `,
+      "detail": "监听 0.0.0.0:8080（非回环），形态 proxy-tls"`
+	}
+	head += "\n"
+	return fakeBin(t, dir, name, `case "$1" in
+  selfcheck)
+    case "$2" in
+      --json) cat <<'JSON'
+`+head+`JSON
+        exit 0 ;;
+      --record-keys) echo "recorded"; exit 0 ;;
+    esac ;;
+  version) printf 'version: 0.0.0-test\ncommit: test\nbuild_time: test\n' ;;
+  backup)
+    out=""
+    for a in "$@"; do
+      case "$a" in --out=*) out="${a#--out=}" ;; esac
+    done
+    if [ -n "$out" ]; then : > "$out"; fi
+    echo "row counts: users=0"
+    exit 0 ;;
+esac
+exit 0
+`)
+}
+
+// fakePreEdgeCLI 模拟早于边缘判据的发布件：合法 schema_version=1 报告，
+// 但没有 config.edge_mode 行（真实旧件同样会输出可解析的报告）。
+func fakePreEdgeCLI(t *testing.T, dir, name string) string {
+	t.Helper()
+	report := `{
+  "schema_version": 1,
+  "checks": [
+    {
+      "name": "config.http_addr",
+      "status": "PASS",
+      "detail": "监听 127.0.0.1:47183"
+    }
+  ],
+  "summary": {"pass": 1, "fail": 0, "skip": 0, "exit_code": 0}
+}`
+	return fakeCLIWithChecks(t, dir, name, report)
+}
+
+// fakeEdgeCLIPreRowTruncated 造「报告在 config.edge_mode 行之前就截短」的桩：
+// 与 edge 行内截断（fakeEdgeCLITruncated）不同，这里 awk 根本找不到 edge 行，
+// 旧实现会因「schema 在但无该行」WARN 放行。cut="schema" 截到 schema 行后、
+// cut="http_addr" 截到首条检查之后——两者都缺 summary/exit_code 尾部，
+// 正是「合法旧件」与「半截报告」的唯一区别，边缘门必须按截断拒绝。
+func fakeEdgeCLIPreRowTruncated(t *testing.T, dir, name, cut string) string {
+	t.Helper()
+	head := "{\n  \"schema_version\": 1,\n"
+	if cut == "http_addr" {
+		head += `  "checks": [
+    {
+      "name": "config.http_addr",
+      "status": "PASS",
+      "detail": "监听 127.0.0.1:47183"
+    },
+`
+	}
+	head += "\n"
+	return fakeBin(t, dir, name, `case "$1" in
+  selfcheck)
+    case "$2" in
+      --json) cat <<'JSON'
+`+head+`JSON
+        exit 0 ;;
+      --record-keys) echo "recorded"; exit 0 ;;
+    esac ;;
+  version) printf 'version: 0.0.0-test\ncommit: test\nbuild_time: test\n' ;;
+  backup)
+    out=""
+    for a in "$@"; do
+      case "$a" in --out=*) out="${a#--out=}" ;; esac
+    done
+    if [ -n "$out" ]; then : > "$out"; fi
+    echo "row counts: users=0"
+    exit 0 ;;
+esac
+exit 0
+`)
+}
+
+// TestUpdateShEdgeGateStopsFirstUpgrade 钉首升级假绿：
+// 主门用已装旧 CLI（无 config.edge_mode 行 ⇒ 假绿通过），边缘门必须改用
+// **已验签的暂存新 CLI** 再判一次。旧 env 形状（0.0.0.0:8080、无键）＋
+// 新件报 FAIL ⇒ exit 2、不停服、不备份、不建状态目录；
+// 非 PASS 状态（SKIP）同样拒绝——跳过 ≠ 绿；
+// 补键后新件报 PASS ⇒ 门放行，升级完整走完。
+func TestUpdateShEdgeGateStopsFirstUpgrade(t *testing.T) {
+	requireBash(t)
+	f := newU2Fixture(t)
+	envPath := filepath.Join(f.root, "etc/yiban/server.env")
+	body, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatalf("read env: %v", err)
+	}
+	// 首升级形状：非回环监听且无 YIBAN_EDGE_MODE。
+	body = append(body, []byte("\nYIBAN_HTTP_ADDR=0.0.0.0:8080\nYIBAN_ENV=production\n")...)
+	if err := os.WriteFile(envPath, body, 0o600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	newBin := fakeBin(t, f.binDir, "yiban-server-new", "echo NEW\n")
+
+	edgeFail := fakeEdgeCLI(t, f.binDir, "yiban-cli-edge-fail", "FAIL",
+		"监听 0.0.0.0:8080（非回环），但未声明 YIBAN_EDGE_MODE（auto）",
+		"改 YIBAN_HTTP_ADDR=127.0.0.1:47183 交本机反代，或声明 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn")
+	out, rc := runScript(t, scriptPath(t, "update.sh"), f.env,
+		"--server-bin", newBin, "--cli-bin", edgeFail, "--allow-unsigned")
+	if rc != 2 {
+		t.Fatalf("新件 edge FAIL 必须 exit 2：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "edge gate FAILED") || !strings.Contains(out, "未声明 YIBAN_EDGE_MODE") {
+		t.Fatalf("必须点名边缘门与新键：%s", out)
+	}
+	if !strings.Contains(out, "修复: 改 YIBAN_HTTP_ADDR") {
+		t.Fatalf("必须打印修复指令：%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "var/lib/yiban-updater")); err == nil {
+		t.Fatalf("边缘门失败不得创建状态目录")
+	}
+	if n := len(f.backupDirs(t)); n != 0 {
+		t.Fatalf("边缘门失败不得产生备份，got %d", n)
+	}
+	if b, err := os.ReadFile(f.sysctlLo); err == nil &&
+		(strings.Contains(string(b), "stop") || strings.Contains(string(b), "restart")) {
+		t.Fatalf("边缘门失败不得停服/重启：\n%s", b)
+	}
+
+	// 非 PASS 即拒：SKIP ≠ 绿。
+	edgeSkip := fakeEdgeCLI(t, f.binDir, "yiban-cli-edge-skip", "SKIP",
+		"前置 config.http_addr 未通过（监听地址为空）", "")
+	out, rc = runScript(t, scriptPath(t, "update.sh"), f.env,
+		"--server-bin", newBin, "--cli-bin", edgeSkip, "--allow-unsigned")
+	if rc != 2 || !strings.Contains(out, "edge gate FAILED") {
+		t.Fatalf("edge SKIP 必须同样拦下：rc=%d out=%s", rc, out)
+	}
+
+	// 补键后新件报 PASS（WARN 语义在 detail 里）：门放行，升级走完。
+	edgePass := fakeEdgeCLI(t, f.binDir, "yiban-cli-edge-pass", "PASS",
+		"监听 0.0.0.0:8080（非回环），形态 proxy-tls；WARN 前面必须有 TLS/VPN 终结", "")
+	out, rc = runScript(t, scriptPath(t, "update.sh"), f.env,
+		"--server-bin", newBin, "--cli-bin", edgePass, "--allow-unsigned")
+	if rc != 0 {
+		t.Fatalf("边缘门 PASS 后应完成升级：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "edge gate: ok") {
+		t.Fatalf("必须打印边缘门放行：%s", out)
+	}
+}
+
+// TestUpdateShEdgeGateTruncatedReport 钉截断 fail-open：报告 schema 正常但
+// 在 edge 行中途截断（status 行后 / detail 行后）。半行不可读，必须按
+// TRUNCATED 拦下（exit 2）——旧实现在这里输出空，被当成「无该行」WARN
+// 放行，等于给截断的 PASS 假绿。
+func TestUpdateShEdgeGateTruncatedReport(t *testing.T) {
+	requireBash(t)
+	f := newU2Fixture(t)
+	envPath := filepath.Join(f.root, "etc/yiban/server.env")
+	body, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatalf("read env: %v", err)
+	}
+	body = append(body, []byte("\nYIBAN_HTTP_ADDR=0.0.0.0:8080\nYIBAN_ENV=production\n")...)
+	if err := os.WriteFile(envPath, body, 0o600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	newBin := fakeBin(t, f.binDir, "yiban-server-new", "echo NEW\n")
+
+	for _, cut := range []string{"status", "detail"} {
+		stub := fakeEdgeCLITruncated(t, f.binDir, "yiban-cli-edge-cut-"+cut, cut)
+		out, rc := runScript(t, scriptPath(t, "update.sh"), f.env,
+			"--server-bin", newBin, "--cli-bin", stub, "--allow-unsigned")
+		if rc != 2 {
+			t.Fatalf("edge 行截到 %q 后必须 exit 2（不得当无行放行）：rc=%d out=%s", cut, rc, out)
+		}
+		if !strings.Contains(out, "edge gate FAILED") || !strings.Contains(out, "截断") {
+			t.Fatalf("截到 %q 必须报 TRUNCATED 截断：%s", cut, out)
+		}
+		if strings.Contains(out, "edge gate skipped") {
+			t.Fatalf("截到 %q 不得 WARN 成无 edge 行：%s", cut, out)
+		}
+	}
+
+	// 行前截断：报告在 config.edge_mode 行之前就断了，awk 找不到该行。
+	// 旧实现「schema 在但无 edge 行 → WARN 放行」正是这里的假绿；现按截断拒。
+	for _, cut := range []string{"schema", "http_addr"} {
+		stub := fakeEdgeCLIPreRowTruncated(t, f.binDir, "yiban-cli-prerow-cut-"+cut, cut)
+		out, rc := runScript(t, scriptPath(t, "update.sh"), f.env,
+			"--server-bin", newBin, "--cli-bin", stub, "--allow-unsigned")
+		if rc != 2 {
+			t.Fatalf("edge 行前截到 %q 必须 exit 2（不得冒充旧件）：rc=%d out=%s", cut, rc, out)
+		}
+		if !strings.Contains(out, "edge gate FAILED") {
+			t.Fatalf("edge 行前截断必须拒：%s", out)
+		}
+		if strings.Contains(out, "edge gate skipped") {
+			t.Fatalf("截到 %q 不得 WARN 成 pre-edge 旧件：%s", cut, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "var/lib/yiban-updater")); err == nil {
+		t.Fatalf("边缘门拦下后不得创建状态目录")
+	}
+	if n := len(f.backupDirs(t)); n != 0 {
+		t.Fatalf("边缘门拦下后不得产生备份，got %d", n)
+	}
+}
+
+// TestUpdateShEdgeGateWarnings 钉三条 WARN 放行路径（不误伤正常升级）：
+// 新件报告没有 config.edge_mode 行（早于边缘判据的发布件）⇒ edge gate
+// skipped；新件 selfcheck 静默无输出（rc=0 且无 stdout/stderr）⇒ cannot
+// judge 并明说不是绿；未给 --cli-bin 无新件可跑 ⇒ no --cli-bin given 并
+// 提示补键。三者 rc 仍为 0。
+func TestUpdateShEdgeGateWarnings(t *testing.T) {
+	requireBash(t)
+	f := newU2Fixture(t)
+	newBin := fakeBin(t, f.binDir, "yiban-server-new", "echo NEW\n")
+
+	preEdge := fakeUpdateCLI(t, f.binDir, "yiban-cli-preedge", "")
+	out, rc := runScript(t, scriptPath(t, "update.sh"), f.env,
+		"--server-bin", newBin, "--cli-bin", preEdge, "--allow-unsigned")
+	if rc != 0 {
+		t.Fatalf("pre-edge 新件不得拦升级：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "edge gate skipped") {
+		t.Fatalf("必须 WARN 说明无 edge 行：%s", out)
+	}
+
+	out, rc = runScript(t, scriptPath(t, "update.sh"), f.env,
+		"--server-bin", newBin, "--allow-unsigned")
+	if rc != 0 {
+		t.Fatalf("缺 --cli-bin 不得拦升级：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "no --cli-bin given") || !strings.Contains(out, "YIBAN_EDGE_MODE") {
+		t.Fatalf("必须 WARN 并提示补键：%s", out)
+	}
+
+	// 放最后：每次完整升级都会把 --cli-bin 桩装成「已装 CLI」，主门下一轮
+	// 用的就是它——静默桩会把后续任何一轮的主门带崩，本用例内它必须收尾。
+	silent := fakeBin(t, f.binDir, "yiban-cli-silent", "exit 0\n")
+	out, rc = runScript(t, scriptPath(t, "update.sh"), f.env,
+		"--server-bin", newBin, "--cli-bin", silent, "--allow-unsigned")
+	if rc != 0 {
+		t.Fatalf("静默无输出的新件不得拦升级（但必须明说不是绿）：rc=%d out=%s", rc, out)
+	}
+	if !strings.Contains(out, "no report at all") || !strings.Contains(out, "NOT green") {
+		t.Fatalf("静默桩必须 WARN 判不了且不是绿：%s", out)
+	}
+}
+
 // TestUpdateShSelfcheckOnlyIsReadOnly 钉 --selfcheck-only：不取锁、不写文件，
 // 退出码跟自检结论走（PASS=0，FAIL=2）。
 func TestUpdateShSelfcheckOnlyIsReadOnly(t *testing.T) {

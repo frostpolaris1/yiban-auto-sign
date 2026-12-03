@@ -74,6 +74,33 @@ func TestListMasksActorFilter(t *testing.T) {
 	}
 }
 
+// actor_user_id 过滤统一小写后下传；形状不符直接 400，不下发查询。
+func TestListActorUserIDFilter(t *testing.T) {
+	const want = "aa11bb22-cc33-4455-6677-889900aabbcc"
+	lister := &fakeLister{}
+	if _, err := newReader(t, lister).List(context.Background(), appaudit.ListFilter{
+		Scope: corescope.Master(), ActorUserID: " " + strings.ToUpper(want) + " ",
+	}); err != nil {
+		t.Fatalf("List(valid uuid): %v", err)
+	}
+	if lister.query.ActorUserID != want || lister.countQ.ActorUserID != want {
+		t.Fatalf("query id = %q / count id = %q, want %q", lister.query.ActorUserID, lister.countQ.ActorUserID, want)
+	}
+	for _, bad := range []string{"nope", want[:len(want)-1], "13800138000"} {
+		lister := &fakeLister{}
+		_, err := newReader(t, lister).List(context.Background(), appaudit.ListFilter{
+			Scope: corescope.Master(), ActorUserID: bad,
+		})
+		var appErr *errs.Error
+		if !errors.As(err, &appErr) || appErr.Code != errs.CodeValidation {
+			t.Fatalf("List(%q) err = %v, want validation", bad, err)
+		}
+		if lister.called != 0 || lister.countCalled != 0 {
+			t.Fatalf("List(%q) must not reach the repo", bad)
+		}
+	}
+}
+
 // detail 出口过掩码：手机号与邮箱不得原样回给客户端。
 func TestListMasksDetail(t *testing.T) {
 	lister := &fakeLister{rows: []coreaudit.LogRow{{
@@ -192,6 +219,32 @@ func TestListRejectsLongTarget(t *testing.T) {
 	}
 	if lister.called != 0 || lister.countCalled != 0 {
 		t.Fatal("invalid target reached the repository")
+	}
+}
+
+// SkipTotal 只省计数：行与游标照常返回，Total 归零，计数端口零调用。
+func TestListSkipTotal(t *testing.T) {
+	row := coreaudit.LogRow{ID: 7, TS: time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC), Action: "auth.login"}
+	lister := &fakeLister{rows: []coreaudit.LogRow{row}, next: "c-2", total: 99}
+	page, err := newReader(t, lister).List(context.Background(), appaudit.ListFilter{
+		Scope: corescope.Master(), SkipTotal: true,
+	})
+	if err != nil {
+		t.Fatalf("List(SkipTotal): %v", err)
+	}
+	if lister.countCalled != 0 {
+		t.Fatalf("CountLogs called %d times with SkipTotal, want 0", lister.countCalled)
+	}
+	if page.Total != 0 || len(page.Items) != 1 || page.Items[0].ID != 7 || page.NextCursor != "c-2" {
+		t.Fatalf("page = %+v, want row + cursor with zero total", page)
+	}
+	// 对照组：默认口径仍然计数。
+	lister = &fakeLister{rows: []coreaudit.LogRow{row}, total: 99}
+	if _, err := newReader(t, lister).List(context.Background(), appaudit.ListFilter{Scope: corescope.Master()}); err != nil {
+		t.Fatalf("List(default): %v", err)
+	}
+	if lister.countCalled != 1 || lister.query.Cursor != "" {
+		t.Fatalf("default path must still count once with a cursor-free query, got %d", lister.countCalled)
 	}
 }
 

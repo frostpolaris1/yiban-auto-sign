@@ -25,6 +25,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -34,8 +36,10 @@ import (
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	coreaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/audit"
 	coreclock "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
+	coreedge "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/edge"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/fsperm"
 	corestatus "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/status"
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/ratelimit"
 )
 
 // diskFloorBytes 是磁盘水位的下限：photo 目录所在卷剩余低于它即 FAIL。
@@ -45,13 +49,15 @@ const diskFloorBytes = uint64(1) << 30 // 1 GiB
 const clockSkewLimit = 2 * time.Second
 
 // checkRow 是一条检查的结果。
+// warn 是咨询级：渲染 [WARN] 并给出建议，但不计入 failed、不影响退出码。
 type checkRow struct {
 	name   string
 	title  string
 	fail   bool
 	skip   bool
+	warn   bool   // 不拦退出码：形态可疑但可用。WARN 渲染与 #436 同形
 	detail string // 事实与数字；SKIP 时是跳过原因
-	fix    string // 修复命令；FAIL 时必填
+	fix    string // 修复命令；FAIL 必填，WARN 时是建议
 }
 
 // report 是一次体检的汇总。
@@ -69,13 +75,29 @@ func (r report) text() string {
 			fmt.Fprintf(&b, "[FAIL] %-18s %s：%s\n       修复: %s\n", row.name, row.title, row.detail, row.fix)
 		case row.skip:
 			fmt.Fprintf(&b, "[SKIP] %-18s %s：%s\n", row.name, row.title, row.detail)
+		case row.warn:
+			fmt.Fprintf(&b, "[WARN] %-18s %s：%s\n", row.name, row.title, row.detail)
+			if strings.TrimSpace(row.fix) != "" {
+				fmt.Fprintf(&b, "       建议: %s\n", row.fix)
+			}
 		default:
 			fmt.Fprintf(&b, "[ OK ] %-18s %s：%s\n", row.name, row.title, row.detail)
 		}
 	}
-	fmt.Fprintf(&b, "汇总：%d 过 / %d 败 / %d 跳\n",
-		len(r.rows)-r.failed-countSkips(r.rows), r.failed, countSkips(r.rows))
+	fmt.Fprintf(&b, "汇总：%d 过 / %d 败 / %d 跳 / %d 警\n",
+		len(r.rows)-r.failed-countSkips(r.rows)-countWarns(r.rows),
+		r.failed, countSkips(r.rows), countWarns(r.rows))
 	return b.String()
+}
+
+func countWarns(rows []checkRow) int {
+	n := 0
+	for _, r := range rows {
+		if r.warn {
+			n++
+		}
+	}
+	return n
 }
 
 func countSkips(rows []checkRow) int {
@@ -262,6 +284,8 @@ var checks = []check{
 	{"env.tz_set", "YIBAN_TZ 显式设置", checkTZSet},
 	{"env.tz_name", "YIBAN_TZ 是合法时区名", checkTZName},
 	{"env.unknown_keys", "YIBAN_* 键全部登记在名册", checkUnknownKeys},
+	{"env.edge_mode", "边缘明文暴露判别", checkEdgeMode},
+	{"edge.diagnosis", "边缘形态与可信代理一致性", checkEdgeDiagnosis},
 	{"db.dsn", "数据库可连接", checkDSN},
 	{"db.schema_version", "schema 版本与二进制一致", checkSchemaVersion},
 	{"db.tables", "schema 表齐全", checkTables},
@@ -272,6 +296,7 @@ var checks = []check{
 	{"db.egress", "出口表非空", checkEgress},
 	{"db.school_tasks", "存在启用的签到任务", checkSchoolTasks},
 	{"db.no_running", "无 running 僵尸行", checkNoRunning},
+	{"db.registration_guard", "公开注册人机验证告警", checkRegistrationGuard},
 	{"fs.photo_dir", "photo 目录可写", checkPhotoDir},
 	{"fs.disk", "photo 目录所在盘水位", checkDisk},
 	{"fs.photo_owner", "photo 目录属主与服务用户一致", checkPhotoOwner},
@@ -331,6 +356,9 @@ func checkEnvConfig(_ context.Context, p *probe) checkRow {
 	case strings.Contains(msg, "YIBAN_INSECURE_COOKIES"):
 		return checkRow{fail: true, detail: msg,
 			fix: `删除 YIBAN_INSECURE_COOKIES 或设为 false（production 拒绝不安全 cookie）`}
+	case strings.Contains(msg, "YIBAN_EDGE_MODE"):
+		return checkRow{fail: true, detail: msg,
+			fix: `改 YIBAN_HTTP_ADDR=127.0.0.1:47183 由本机反代转发，或显式设 YIBAN_EDGE_MODE=proxy-tls|tunnel|vpn（前方必须有 TLS/VPN）`}
 	case strings.Contains(msg, "YIBAN_ALLOW_NO_DB is not allowed"):
 		return checkRow{fail: true, detail: msg,
 			fix: `删除 YIBAN_ALLOW_NO_DB，并在 /etc/yiban/server.env 写 YIBAN_DATABASE_URL（production 必须连库）`}
@@ -427,6 +455,127 @@ func checkUnknownKeys(_ context.Context, p *probe) checkRow {
 			fix: "从 /etc/yiban/server.env（容器：deploy/container/compose.env）删除上述键：Go 服务端不读它们"}
 	}
 	return checkRow{detail: "环境里的 YIBAN_* 键全部登记"}
+}
+
+// checkEdgeMode 判定非回环监听是否声明了前置 TLS/Tunnel/VPN。
+// 判据与 selfcheck 同源（core/edge）；监听地址缺省取本机回环。
+func checkEdgeMode(_ context.Context, p *probe) checkRow {
+	addr, ok := lookupStr(p.src, "YIBAN_HTTP_ADDR")
+	if !ok || addr == "" {
+		addr = config.DefaultHTTPAddr
+	}
+	mode, _ := lookupStr(p.src, "YIBAN_EDGE_MODE")
+	env, _ := lookupStr(p.src, "YIBAN_ENV")
+	verdict := coreedge.Judge(addr, mode, env)
+	detail, hint := coreedge.Explain(verdict, addr, env)
+	if verdict.Allowed {
+		return checkRow{detail: detail}
+	}
+	return checkRow{fail: true, detail: detail, fix: hint}
+}
+
+// checkEdgeDiagnosis 交叉诊断边缘形态与可信代理表。
+// 形态↔监听一致性复用 core/edge 的 Judge（与 env.edge_mode、selfcheck 同源）；
+// 代理表复用启动装配同款解析器 ratelimit.ParseTrustedProxies：
+// 启动会拒绝的坏值，这里同判 FAIL，不给「体检绿、启动炸」留缝。
+// 本函数再判一层「形态声明与代理表是否配套」：
+//   - 声明 proxy-tls/tunnel 却没配 YIBAN_TRUSTED_PROXIES：转发头一律不采信，
+//     客户端 IP 退化为代理对端地址，限流与审计全记同一来源 → FAIL。
+//   - 声明 loopback 却在代理表里配了覆盖非回环地址的条目：回环监听收不到
+//     这类对端，反代声明与形态不符 → WARN。同机反代填 127.0.0.1 是裸机
+//     正确形态，不 WARN。
+//   - proxy-tls 且代理表已配：提示确认源站只允许可信段直达（防火墙或 mTLS），
+//     否则绕过声明直连源站仍是明文。
+func checkEdgeDiagnosis(_ context.Context, p *probe) checkRow {
+	addr, ok := lookupStr(p.src, "YIBAN_HTTP_ADDR")
+	if !ok || addr == "" {
+		addr = config.DefaultHTTPAddr
+	}
+	mode, _ := lookupStr(p.src, "YIBAN_EDGE_MODE")
+	env, _ := lookupStr(p.src, "YIBAN_ENV")
+	proxies, _ := lookupStr(p.src, "YIBAN_TRUSTED_PROXIES")
+
+	verdict := coreedge.Judge(addr, mode, env)
+	if !verdict.Allowed {
+		detail, hint := coreedge.Explain(verdict, addr, env)
+		return checkRow{fail: true, detail: "形态与监听不一致：" + detail, fix: hint}
+	}
+	prefixes, perr := ratelimit.ParseTrustedProxies(proxies)
+	if perr != nil {
+		return checkRow{fail: true,
+			detail: "YIBAN_TRUSTED_PROXIES 解析失败（启动装配同款解析器会拒绝启动）：" + perr.Error(),
+			fix:    `逗号分隔裸 IP 或 CIDR，如 YIBAN_TRUSTED_PROXIES=127.0.0.1,::1；CF 段清单见 https://www.cloudflare.com/ips/`}
+	}
+	switch verdict.Mode {
+	case coreedge.ModeProxyTLS, coreedge.ModeTunnel:
+		if len(prefixes) == 0 {
+			// 按解析结果判空而非原文：",," 原文非空但解析后零条目，
+			// 转发头同样一律不采信——与空表同害，不得假绿。
+			return checkRow{fail: true,
+				detail: "形态 " + verdict.Mode + " 声明前置代理，但 YIBAN_TRUSTED_PROXIES 没有有效条目（空表或全空段）：转发头一律不采信，客户端 IP 退化为代理对端地址，限流与审计全记同一来源",
+				fix: `同机 Caddy/Nginx/cloudflared 写 YIBAN_TRUSTED_PROXIES=127.0.0.1,::1；` +
+					`前置在他机时填真实到源的网段（Cloudflare 段见 https://www.cloudflare.com/ips/，如 173.245.48.0/20,103.21.244.0/22）`}
+		}
+		if verdict.Mode == coreedge.ModeProxyTLS {
+			return checkRow{detail: "形态 proxy-tls，可信代理 " + proxies +
+				"；再确认源站只允许该段直达（防火墙只放行 CF/代理段，或源站启 mTLS），否则绕过声明直连源站仍是明文"}
+		}
+		return checkRow{detail: "形态 tunnel，可信代理 " + proxies}
+	case coreedge.ModeLoopback:
+		if offenders := nonLoopbackPrefixes(prefixes); len(offenders) > 0 {
+			return checkRow{warn: true,
+				detail: "形态 loopback 只绑回环监听，YIBAN_TRUSTED_PROXIES 却含非回环条目：" + strings.Join(offenders, " "),
+				fix:    `前置若是同机反代，代理表只保留 127.0.0.1/::1；确有跨机反代时改 YIBAN_EDGE_MODE=proxy-tls|tunnel 并相应放开 YIBAN_HTTP_ADDR`}
+		}
+	}
+	shipped := "未配置"
+	if proxies != "" {
+		shipped = proxies
+	}
+	return checkRow{detail: "形态 " + verdict.Mode + "，可信代理 " + shipped + "，与监听 " + addr + " 一致"}
+}
+
+// nonLoopbackPrefixes 返回解析后条目中覆盖非回环地址者。
+// 127.0.0.0/7 归一为 126.0.0.0/7、罩住 126.x，即计为非回环——只按
+// 基址判回环会漏报这种跨界网段。列名用归一化后的网段，与启动侧同形。
+func nonLoopbackPrefixes(prefixes []netip.Prefix) []string {
+	var out []string
+	for _, p := range prefixes {
+		if prefixWithinLoopback(p) {
+			continue
+		}
+		out = append(out, p.String())
+	}
+	return out
+}
+
+// 回环地址空间：v4 是 127.0.0.0/8 整段，v6 只有 ::1 单点。
+var (
+	loopbackV4 = netip.MustParsePrefix("127.0.0.0/8")
+	loopbackV6 = netip.MustParsePrefix("::1/128")
+)
+
+// prefixWithinLoopback 判定前缀是否只覆盖回环地址。
+// CIDR 块天然对齐，「p 完全落在 q 内」⟺ q 含 p 的基址且 p 不比你宽；
+// 因此 127.0.0.0/7（基址 126.0.0.0）不在 127/8 内，判非回环。
+// v4-mapped（::ffff:127.0.0.1）先还原成 v4 前缀再判，与 core/edge 回环口径一致。
+func prefixWithinLoopback(p netip.Prefix) bool {
+	if !p.IsValid() {
+		return false
+	}
+	if a := p.Addr(); a.Is4In6() {
+		if p.Bits() < 96 {
+			return false // v4-mapped 形态但短于 /96，必覆盖非回环空间
+		}
+		p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+	} else {
+		p = p.Masked()
+	}
+	return prefixWithin(p, loopbackV4) || prefixWithin(p, loopbackV6)
+}
+
+func prefixWithin(p, q netip.Prefix) bool {
+	return p.Bits() >= q.Bits() && q.Contains(p.Addr())
 }
 
 // openDBOrSkip 打开数据库探针；失败返回 SKIP 行并点名前置 db.dsn。
@@ -745,6 +894,124 @@ func checkNoRunning(ctx context.Context, p *probe) checkRow {
 	return checkRow{detail: "无 running 行"}
 }
 
+// registrationEnabledWhere 是 settings 表的登记读取形状（probe.go 白名单同名）。
+const registrationEnabledWhere = "key = $1 AND value = $2"
+
+// 建号守卫的 settings 事实源：adapters/pg/settings.go 的注册开关，
+// 值按 strconv.FormatBool 写入，判定口径与 booleanSetting 一致。
+const (
+	registrationKey  = "registration.enabled"
+	registrationOpen = "true"
+)
+
+// checkRegistrationGuard 是咨询级检查（永不 FAIL，不改注册强制逻辑）：
+// 公开注册开启 + 人机验证 off ⇒ WARN「公开注册却无人机验证」。
+// 可公网（绑定或声明基址）直接告警；回环双信号因无法排除 Tunnel/反代
+// 前置，按 fail-closed 也告警——形态区分要等 #433 合并后收编为
+// coreedge.Judge，不留双判据。
+// 私网/链路本地绑定（VPN、内网）仅提示，不告警。
+// 底本尚无 core/edge 形态键，公网可达由双信号推断：绑定地址与声明基址；
+// 反向代理/隧道形态监听常在回环后，只有 YIBAN_PUBLIC_BASE_URL 能看出来，
+// 两侧取「或」。
+func checkRegistrationGuard(ctx context.Context, p *probe) checkRow {
+	// 先过 db.dsn 前置：db.* 检查在库不可达时必须点名 db.dsn 再 SKIP。
+	h, skip := openDBOrSkip(ctx, p)
+	if h == nil {
+		return skip
+	}
+	defer h.Close()
+	cfg, err := config.LoadFrom(p.src)
+	if err != nil {
+		return checkRow{skip: true, detail: "跳过：配置不可加载（见 env.config）"}
+	}
+	n, err := h.Count(ctx, "settings", registrationEnabledWhere, registrationKey, registrationOpen)
+	if err != nil {
+		return checkRow{skip: true, detail: "跳过：读注册开关失败: " + err.Error()}
+	}
+	if n == 0 {
+		return checkRow{detail: "公开注册未开启，无人机验证风险面"}
+	}
+	switch cfg.TurnstileMode {
+	case config.TurnstileModeOn:
+		return checkRow{detail: "公开注册已开人机验证（on）"}
+	case config.TurnstileModeLog:
+		return checkRow{detail: "人机验证停在 log：只记不拦，链路核对无误后建议转 on"}
+	}
+	bind := classifyHost(listenerBindHost(cfg.HTTPAddr))
+	base := classifyHost(baseURLHost(cfg.PublicBaseURL))
+	if bind == reachPublic || base == reachPublic {
+		return checkRow{warn: true,
+			detail: fmt.Sprintf("公开注册已开启且人机验证关闭，部署形态可公网访问（绑定 %s / 基址 %s）",
+				cfg.HTTPAddr, cfg.PublicBaseURL),
+			fix: "配 YIBAN_TURNSTILE_MODE=on 与两把 YIBAN_TURNSTILE_* 密钥，或在管理端关闭公开注册"}
+	}
+	if bind == reachPrivate || base == reachPrivate {
+		return checkRow{detail: "回环外仅私网/链路本地（VPN 或内网形态），公网不可达：仅提示，可酌情开人机验证"}
+	}
+	// 纯回环且未声明对外基址：本机形态与「Tunnel/反代前置」在配置面上
+	// 不可区分（隧道连接器同样绑回环）。不确定即告警（fail-closed）。
+	return checkRow{warn: true,
+		detail: "回环监听且未声明对外基址：无法排除 Tunnel/反代前置，不能确认公网不可达（fail-closed 告警）",
+		fix: "有公网前置：配 YIBAN_PUBLIC_BASE_URL 指向对外源并建议开 YIBAN_TURNSTILE_MODE=on；" +
+			"纯本机使用：忽略本告警（不影响退出码），或在管理端关闭公开注册"}
+}
+
+// reachClass 是主机在「是否可被公网访问」维度上的分类。
+type reachClass int
+
+const (
+	reachPublic reachClass = iota
+	reachLoopback
+	reachPrivate
+)
+
+// classifyHost 把主机名/IP 归入回环、私网或公网。
+// 判据对齐边缘形态口径：只认字面 localhost 与回环 IP 字面量，
+// *.localhost 与解析失败不算回环（fail-closed 到公网一侧）；
+// 私网与链路本地算 VPN/LAN。
+func classifyHost(host string) reachClass {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if name == "" {
+		return reachPublic // 空主机（":8080"）绑全部接口
+	}
+	if name == "localhost" {
+		return reachLoopback
+	}
+	ip, err := netip.ParseAddr(name)
+	if err != nil {
+		return reachPublic // 域名或异常值：按可公网判
+	}
+	switch {
+	case ip.IsLoopback():
+		return reachLoopback
+	case ip.IsPrivate() || ip.IsLinkLocalUnicast():
+		return reachPrivate
+	default:
+		return reachPublic // 含 unspecified（0.0.0.0/::）与公网 IP
+	}
+}
+
+// listenerBindHost 取监听地址的主机段；无端口形态按整体是主机处理。
+func listenerBindHost(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return strings.Trim(addr, "[]")
+}
+
+// baseURLHost 取绝对基址的主机段（去端口与 IPv6 括号）；解析失败返回原串，
+// 交给 classifyHost 的 fail-closed 分支。
+func baseURLHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	if host, _, err := net.SplitHostPort(u.Host); err == nil {
+		return host
+	}
+	return strings.Trim(u.Host, "[]")
+}
+
 func checkPhotoDir(_ context.Context, p *probe) checkRow {
 	dir := photoDirOf(p)
 	svc := serviceUserOf(p)
@@ -971,6 +1238,12 @@ func doctorUsage(fs *flag.FlagSet, w io.Writer) {
   环境面: `, len(checks))
 	for _, c := range checks {
 		if strings.HasPrefix(c.name, "env.") {
+			_, _ = fmt.Fprintf(w, "%s ", c.name)
+		}
+	}
+	_, _ = fmt.Fprintf(w, "\n  边缘诊断面: ")
+	for _, c := range checks {
+		if strings.HasPrefix(c.name, "edge.") {
 			_, _ = fmt.Fprintf(w, "%s ", c.name)
 		}
 	}
