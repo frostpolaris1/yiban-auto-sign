@@ -94,6 +94,7 @@ func TestResetMailCarriesServiceFooter(t *testing.T) {
 		Clock:           clock.System{},
 		Quota:           stubQuota{},
 		KDF:             stubKDF{},
+		HashPepper:      []byte("0123456789abcdef0123456789abcdef"), // 与 service_test.go testHashPepper 同值（internal 包不可见）
 		Mail:            sender,
 		MailBaseURL:     "https://app.example.test",
 		OfficialDomains: []string{"one.example.test", "two.example.test"},
