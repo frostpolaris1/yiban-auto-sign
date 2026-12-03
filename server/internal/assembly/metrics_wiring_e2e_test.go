@@ -7,8 +7,9 @@ package assembly
 // 回退成裸桶或漏掉，单元测试仍全绿，指标面静默失守。
 //
 // 两道判据分工：
-//  1. 源钉（TestAssemblyWiresMetricsObservers）：读 assembly.go，
-//     钉住三条注入的正向与负向写法——改回裸实例即红，无库也跑。
+//  1. 源钉（TestAssemblyWiresMetricsObservers）：读本包全部装配源
+//     （assembly*.go，不含测试文件），钉住三条注入的正向与负向写法——
+//     改回裸实例即红，无库也跑。
 //  2. 运行时 e2e（TestBuildWiresMetricsObservers）：真调 Build 走全量
 //     装配，只用库面路径驱动三组指标，抓 /metrics 验证。
 //     缺 YIBAN_TEST_DATABASE_URL 时 SKIP；装配用独立 schema。
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,13 +35,37 @@ import (
 	corerate "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/rate"
 )
 
+// readAssemblySources 读本包全部装配源并拼接：接线行可能落在任一域文件。
+// 扫不到两个以上文件即失败：空扫描不得当绿。
+func readAssemblySources(t *testing.T) string {
+	t.Helper()
+	paths, err := filepath.Glob("assembly*.go")
+	if err != nil {
+		t.Fatalf("glob assembly sources: %v", err)
+	}
+	var b strings.Builder
+	read := 0
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		b.Write(raw)
+		b.WriteString("\n")
+		read++
+	}
+	if read < 2 {
+		t.Fatalf("assembly sources = %d files, want >= 2", read)
+	}
+	return b.String()
+}
+
 // TestAssemblyWiresMetricsObservers 钉住 Build 里的三条埋点注入。
 func TestAssemblyWiresMetricsObservers(t *testing.T) {
-	raw, err := os.ReadFile("assembly.go")
-	if err != nil {
-		t.Fatalf("read assembly.go: %v", err)
-	}
-	src := string(raw)
+	src := readAssemblySources(t)
 
 	wants := []struct {
 		name    string
