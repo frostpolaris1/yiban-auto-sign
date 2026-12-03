@@ -58,6 +58,8 @@ func main() {
 		code = runUser(os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case "audit":
 		code = runAudit(os.Args[2:], os.Stdout, os.Stderr)
+	case "sessions":
+		code = runSessions(os.Args[2:], os.Stdout, os.Stderr)
 	case "--help", "-h", "help":
 		usage(os.Stdout)
 	default:
@@ -85,6 +87,7 @@ func usage(w io.Writer) {
   restore      解密导入 + 迁移 + 行数对账（--force 或交互确认）
   user         建号；user create-master 是干净部署建第一个 master 的入口
   audit        审计链运维；audit anchor 把链头追加到库外锚点文件
+  sessions     会话运维；sessions revoke-all 是事故止损用的全局吊销
   help         打印本清单
 `)
 }
