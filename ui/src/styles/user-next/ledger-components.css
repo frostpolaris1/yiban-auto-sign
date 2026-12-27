@@ -1,7 +1,7 @@
 /*
  * user-next/ledger-components.css — Sign Ledger 设计层的组件规则。
  *
- * 来源：ui/lab/product/product.css（演示稿是设计源）。生成脚本：work/vision-review/scripts/gen-ledger-css.py。
+ * 来源：ui/lab/product/product.css（演示稿是设计源）。生成脚本：ui/lab/gen-ledger-css.py。
  * 只搬选择器里带 .d- 的规则，以及含这类规则的 @media / @supports / @starting-style；
  * 全局元素规则、@font-face、令牌块一律不搬（令牌走 tokens.css + ledger.css 的桥）。
  * 不要手改本文件：改演示稿后重新生成。

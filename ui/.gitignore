@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-showcase/
+dist-lab/
 test-results/
 playwright-report/
 blob-report/

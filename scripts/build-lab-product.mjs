@@ -3,13 +3,13 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const dist = join(root, 'work/vision-review/product-dist')
+const dist = join(root, 'ui/dist-lab')
 const outName = process.argv[2] || 'product-demo.html'
 const out = join(root, 'work/vision-review', outName)
 const files = readdirSync(dist)
 const cssName = files.find((f) => f.endsWith('.css'))
 const jsName = files.find((f) => f.endsWith('.js'))
-if (!cssName || !jsName) throw new Error('product-dist missing css/js: ' + files.join(', '))
+if (!cssName || !jsName) throw new Error('dist-lab missing css/js: ' + files.join(', '))
 
 let css = readFileSync(join(dist, cssName), 'utf8')
 let js = readFileSync(join(dist, jsName), 'utf8')

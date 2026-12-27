@@ -12,7 +12,7 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   build: {
-    outDir: fileURLToPath(new URL('../work/vision-review/product-dist', import.meta.url)),
+    outDir: fileURLToPath(new URL('./dist-lab', import.meta.url)),
     emptyOutDir: true,
     cssCodeSplit: false,
     minify: true,
