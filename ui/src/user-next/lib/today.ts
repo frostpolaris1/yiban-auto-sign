@@ -45,6 +45,14 @@ function businessMinutes(now: Date): number {
   return (pick('hour') % 24) * 60 + pick('minute')
 }
 
+/** 业务钟是否已过签到窗口结束时间。 */
+export function windowEnded(pref: TimePref | undefined, now: Date = new Date()): boolean {
+  if (!pref?.window) return false
+  const end = parseClock(pref.window.end)
+  if (end === null) return false
+  return businessMinutes(now) > end
+}
+
 export type RulerTick = {
   text: string
   left: number
@@ -152,7 +160,7 @@ function minuteGapText(chosenText: string | null, actualText: string | null): st
   const hours = Math.floor(absolute / 60)
   const minutes = absolute % 60
   const amount = hours > 0 ? `${hours} 小时${minutes > 0 ? ` ${minutes} 分钟` : ''}` : `${minutes} 分钟`
-  return diff > 0 ? `比预选时间晚 ${amount}` : `比预选时间早 ${amount}`
+  return diff > 0 ? `比设定 ${chosenText} 晚 ${amount}` : `比设定 ${chosenText} 早 ${amount}`
 }
 
 export function successDetail(
@@ -181,6 +189,8 @@ export function todayStory(
   attempts: number | null | undefined,
   chosenText: string | null,
   actualText: string | null,
+  nextRetryAt: string | null = null,
+  closed = false,
 ): TodayStory {
   const base = homeState(status, deleted, todayState, suggestion, null)
 
@@ -198,7 +208,7 @@ export function todayStory(
     return {
       ...base,
       title: '账号已删除',
-      note: '7 天内可以恢复；恢复后继续自动签到。',
+      note: '账号已移除；可自助恢复，恢复后从下一次开始。',
       detail: null,
       primary: 'restore',
       secondary: null,
@@ -274,15 +284,40 @@ export function todayStory(
         secondary: null,
       }
     case 'failed':
+      if (closed && suggestion === 're_arm') {
+        return {
+          ...base,
+          title: '今天没签上',
+          note: '今天的签到窗口已结束；需要先更新易班口令，明天才能自动继续。',
+          detail: null,
+          primary: 'password',
+          secondary: 'log',
+        }
+      }
+      if (closed) {
+        return {
+          ...base,
+          title: '今天没签上',
+          note: '今天的签到窗口已结束；明天会自动继续。',
+          detail: null,
+          primary: null,
+          secondary: suggestion === 'contact_admin' ? 'contact' : 'log',
+        }
+      }
       return {
         ...base,
         title: '今天没签上',
-        note:
-          suggestion === 'retry_now'
+        note: nextRetryAt
+          ? suggestion === 're_arm'
+            ? `需要先更新易班口令；系统会在 ${nextRetryAt} 再试一次。`
+            : `系统会在 ${nextRetryAt} 再试一次；现在也可以手动签。`
+          : suggestion === 'retry_now'
             ? '可以再试一次；系统也会在窗口内继续重试。'
-            : '系统会按计划继续重试；如果仍然失败，请联系管理员。',
+            : suggestion === 're_arm'
+              ? '账号需要重新登录才能继续；更新后系统会在窗口内再试。'
+              : '今天没完成签到；可以查看记录，或联系管理员。',
         detail: null,
-        primary: suggestion === 'retry_now' ? 'sign' : null,
+        primary: suggestion === 're_arm' ? 'password' : nextRetryAt || suggestion === 'retry_now' ? 'sign' : null,
         secondary: suggestion === 'contact_admin' ? 'contact' : 'log',
       }
     case 'skipped':

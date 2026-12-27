@@ -8,7 +8,7 @@
   align-items: center;
   gap: 6px;
   width: fit-content;
-  min-height: 32px;
+  min-height: 44px;
   color: var(--un-ink-soft);
   font-size: var(--un-text-sm);
   font-weight: 500;
@@ -364,9 +364,9 @@
   width: 100%;
   min-height: var(--un-touch);
   padding: 0 14px;
-  border: 1px solid var(--un-line);
+  border: 1px solid transparent;
   border-radius: var(--un-radius-md);
-  background: var(--un-surface);
+  background-color: var(--un-field);
   color: var(--un-ink);
   font-size: 0.9375rem;
   line-height: 1.4;
@@ -398,7 +398,8 @@
 .un-input:hover,
 .un-textarea:hover,
 .un-select:hover {
-  border-color: var(--un-line-strong);
+  border-color: transparent;
+  background-color: var(--un-field-hover);
 }
 
 .un-input:focus:not(:focus-visible),

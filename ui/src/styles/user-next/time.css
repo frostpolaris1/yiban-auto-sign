@@ -267,7 +267,7 @@
   left: 50%;
   width: 1px;
   height: 42px;
-  background: var(--un-line);
+  background: var(--un-line-strong);
   transform: translateX(-50%);
   transition: background-color var(--un-switch) var(--un-ease), height var(--un-switch) var(--un-ease);
 }

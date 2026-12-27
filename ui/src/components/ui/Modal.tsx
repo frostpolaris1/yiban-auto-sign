@@ -73,7 +73,10 @@ export function Modal({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay
-          className="app-modal-backdrop"
+          className={cx(
+            'app-modal-backdrop',
+            className?.split(/\s+/).includes('un-dialog') && 'un-dialog-backdrop',
+          )}
           data-closing={closing ? 'true' : undefined}
           style={{ zIndex: contentZ - 10 }}
         />

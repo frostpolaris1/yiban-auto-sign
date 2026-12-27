@@ -15,6 +15,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  Link,
   Outlet,
   redirect,
   useNavigate,
@@ -52,7 +53,7 @@ import { sanitizeRedirect } from '@/lib/redirect'
 
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
-  notFoundComponent: NotFoundPage,
+  notFoundComponent: RootNotFound,
 })
 
 /**
@@ -89,6 +90,29 @@ const userHomeRoute = createRoute({
   path: '/app',
   component: TodayPage,
 })
+
+function UserAppNotFound() {
+  return (
+    <div className="vn-notfound">
+      <p className="vn-notfound__code">404</p>
+      <h1 className="vn-notfound__title">这个页面不存在</h1>
+      <p className="vn-notfound__text">地址可能已经调整。回到今天，签到还在继续。</p>
+      <Link to="/app" className="vn-btn vn-btn--primary">回到今天</Link>
+    </div>
+  )
+}
+
+function RootNotFound() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  if (pathname.startsWith('/app')) {
+    return (
+      <div className="un-root vn-notfound-page">
+        <UserAppNotFound />
+      </div>
+    )
+  }
+  return <NotFoundPage />
+}
 
 const userHistoryRoute = createRoute({
   getParentRoute: () => userAppRoute,

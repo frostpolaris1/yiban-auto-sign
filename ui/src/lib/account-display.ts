@@ -34,7 +34,7 @@ export const USER_ACCOUNT_STATUS_LABELS: Record<AccountStatus, string> = {
   rejected: '已驳回',
   paused_admin: '已暂停',
   paused_user: '已暂停',
-  credential_error: '凭据异常',
+  credential_error: '口令失效',
 }
 
 export const ACCOUNT_STATUS_OPTIONS: Array<{ value: AccountStatus; label: string }> = (

@@ -5,7 +5,7 @@ import { USER_ACCOUNT, mockUserAppApi } from './support/fake-user-app-api'
  * 用户端七页行为契约。
  *
  * - 未登录落登录页并带回跳；
- * - <768 底栏、≥768 顶栏；两套导航互斥；
+ * - 全宽统一底部悬浮胶囊导航；指示丸随当前页滑动；
  * - user 只进用户端；admin/master 回管理台；
  * - 一人一号：成功、失败、待审核、无账号各有明确主文案；
  * - 今天 / 记录 / 我的 / 签到账号 / 添加账号 / 签到时间 / 修改密码
@@ -24,30 +24,54 @@ test('unauthenticated /app lands on login with redirect', async ({ page }) => {
   await expect(page).toHaveURL(/\/login\?redirect=%2Fapp$/)
 })
 
-test('portrait shows bottom tabs and reaches records', async ({ page }) => {
+test('portrait capsule nav reaches records', async ({ page }) => {
   await mockUserAppApi(page, { role: 'user' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/app')
 
-  await expect(page.locator('.uapp-bottom')).toBeVisible()
-  await expect(page.locator('.uapp-top-nav')).toBeHidden()
-  await expect(page.locator('.uapp-tab.active')).toContainText('今天')
+  const capsule = page.locator('.sl-capsule')
+  await expect(capsule).toBeVisible()
+  await expect(capsule.locator('[aria-current="page"]')).toContainText('今天')
+  // 胶囊固定在视口底部：底部 12px + 高度 64px
+  const box = await capsule.boundingBox()
+  expect(box).not.toBeNull()
+  expect(Math.round((box as { y: number; height: number }).y + (box as { height: number }).height)).toBeLessThanOrEqual(844)
 
-  await page.locator('.uapp-tab', { hasText: '记录' }).click()
+  await capsule.locator('a', { hasText: '记录' }).click()
   await expect(page).toHaveURL(/\/app\/history$/)
-  await expect(page.locator('.uapp-tab.active')).toContainText('记录')
+  await expect(capsule.locator('[aria-current="page"]')).toContainText('记录')
   await expect(page.getByRole('heading', { name: '签到记录' })).toBeVisible()
 })
 
-test('desktop shows top nav and reaches me', async ({ page }) => {
+test('desktop moves the three tabs into the top bar and reaches records', async ({ page }) => {
   await mockUserAppApi(page, { role: 'user' })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/app/me')
 
-  await expect(page.locator('.uapp-top-nav')).toBeVisible()
-  await expect(page.locator('.uapp-bottom')).toBeHidden()
-  await expect(page.locator('.uapp-top-link.active')).toContainText('我的')
+  const topNav = page.locator('.uapp-top-nav')
+  await expect(topNav).toBeVisible()
+  await expect(topNav.locator('[aria-current="page"]')).toContainText('我的')
+  // 同一时刻只给一套导航：宽屏顶栏页签，底部胶囊收起
+  await expect(page.locator('.sl-capsule')).toBeHidden()
   await expect(page.getByRole('heading', { name: '我的' })).toBeVisible()
+
+  await topNav.locator('a', { hasText: '记录' }).click()
+  await expect(page).toHaveURL(/\/app\/history$/)
+  await expect(topNav.locator('[aria-current="page"]')).toContainText('记录')
+  await expect(page.getByRole('heading', { name: '签到记录' })).toBeVisible()
+})
+
+test('navigation hands over at 768: capsule below, top tabs above', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.setViewportSize({ width: 767, height: 900 })
+  await page.goto('/app')
+
+  await expect(page.locator('.sl-capsule')).toBeVisible()
+  await expect(page.locator('.uapp-top-nav')).toBeHidden()
+
+  await page.setViewportSize({ width: 768, height: 900 })
+  await expect(page.locator('.uapp-top-nav')).toBeVisible()
+  await expect(page.locator('.sl-capsule')).toBeHidden()
 })
 
 test('admin visiting /app is sent back to the console', async ({ page }) => {
@@ -61,19 +85,24 @@ test('today success shows the calm result, chosen time and 7-day strip', async (
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/app')
 
-  await expect(page.locator('.un-result__status')).toHaveText('今天已签到')
-  await expect(page.locator('.un-result__clock')).toHaveText('07:02')
-  await expect(page.locator('.uapp-hero-name')).toHaveText('东区宿舍')
-  await expect(page.locator('.un-identity .un-chip')).toContainText('正常')
-  // 身份区头像应保持 48px；外层 40px 规则不能靠后覆盖它。
-  await expect(page.locator('.un-identity .un-avatar--lg')).toHaveCSS('width', '48px')
-  await expect(page.locator('.un-week')).toContainText('近 7 天')
-  await expect(page.locator('.un-ruler__range')).toContainText('06:30 – 07:50')
-  await expect(page.locator('.un-ruler__callout.is-chosen')).toContainText('06:45')
-  await expect(page.locator('.un-ruler__callout.is-actual')).toContainText('07:02')
-  await expect(page.locator('.un-week__day.is-today')).toBeVisible()
-  // 成功态不再给一个无意义的空操作区。
-  await expect(page.locator('.uapp-hero-actions button')).toHaveCount(0)
+  await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+  await expect(page.locator('.d-hero__time')).toHaveText('07:02')
+  await expect(page.locator('.d-account__name')).toHaveText('东区宿舍')
+  await expect(page.locator('.d-account-panel .d-chip')).toContainText('运行中')
+  // 身份区头像 42px 方形，与设计层其它头像同构。
+  await expect(page.locator('.d-account__avatar')).toHaveCSS('width', '38px')
+  await expect(page.locator('.d-week')).toContainText('最近 7 天')
+  // 表盘仍是窗口事实：起点、终点与设定时间都可见。
+  await expect(page.locator('.d-chrono__scale').nth(1)).toHaveText('06:30')
+  await expect(page.locator('.d-chrono__scale').nth(2)).toHaveText('07:50')
+  await expect(page.locator('.d-spec__val').first()).toContainText('06:45')
+  await expect(page.locator('.d-day.is-today')).toBeVisible()
+  // 成功态不给「再试一次」这类空操作；只留回执入口。
+  await expect(page.locator('.d-hero__acts')).not.toContainText('再试一次')
+  // 同一个钟点只说一次：设定时刻在底栏与表盘图例各有一份，摘要句不再重复。
+  await expect(page.locator('.d-hero__ev')).not.toContainText('06:45')
+  // 07:02 落在窗口内，已签完的盘面不挂「非签到时段」。
+  await expect(page.locator('.d-chrono__idle-label')).toHaveCount(0)
 
   const overflow = await page.evaluate(() => ({
     scroll: document.documentElement.scrollWidth,
@@ -111,11 +140,55 @@ test('today failure shows the retry action only when suggested', async ({ page }
       },
     ],
   })
+  await page.clock.setFixedTime(new Date('2026-11-11T07:30:00+08:00'))
   await page.goto('/app')
 
-  await expect(page.locator('.un-result__status')).toHaveText('今天没签上')
-  await expect(page.locator('.uapp-hero-actions')).toContainText('再试一次')
-  await expect(page.locator('.un-ruler__callout.is-actual')).toContainText('07:12')
+  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  await expect(page.locator('.d-hero__acts')).toContainText('再试一次')
+  // 下一次自动重试时间必须写在首屏，而不是只在日志里。
+  await expect(page.locator('.d-spec__val').last()).toContainText('07:20')
+  // 时线方向：07:20 已经发生（实心），07:50 还没到（空心）。
+  await expect(page.locator('.d-flow__item.is-future')).toHaveCount(1)
+  await expect(page.locator('.d-flow__item.is-future')).toContainText('07:50')
+})
+
+test('a closed window says so on the dial and leaves no future node', async ({ page }) => {
+  await mockUserAppApi(page, {
+    role: 'user',
+    signStatus: [
+      {
+        account_id: USER_ACCOUNT.id,
+        display_name: USER_ACCOUNT.display_name,
+        phone_masked: USER_ACCOUNT.phone_masked,
+        account_status: 'active',
+        state: 'failed',
+        run_at: '2026-11-11T07:49:00+08:00',
+        stale: false,
+      },
+    ],
+    diagnostics: [
+      {
+        account_id: USER_ACCOUNT.id,
+        display_name: USER_ACCOUNT.display_name,
+        phone_masked: USER_ACCOUNT.phone_masked,
+        account_status: 'active',
+        state: 'failed',
+        run_at: '2026-11-11T07:49:00+08:00',
+        attempts: 3,
+        result: '',
+        next_retry_at: null,
+        suggestion: 'retry_now',
+      },
+    ],
+  })
+  await page.clock.setFixedTime(new Date('2026-11-11T08:10:00+08:00'))
+  await page.goto('/app')
+
+  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  // 窗口已过才轮到「非签到时段」解释盘为什么停住；窗口内的盘面不该出现这行字。
+  await expect(page.locator('.d-chrono__idle-label')).toHaveText('非签到时段')
+  // 时线方向：窗口都过去了，没有还没到的节点。
+  await expect(page.locator('.d-flow__item.is-future')).toHaveCount(0)
 })
 
 test('today pending account shows review state and no retry', async ({ page }) => {
@@ -127,18 +200,19 @@ test('today pending account shows review state and no retry', async ({ page }) =
   })
   await page.goto('/app')
 
-  await expect(page.locator('.un-result__status')).toHaveText('账号正在审核')
-  await expect(page.locator('.uapp-hero-actions')).not.toContainText('再试一次')
-  await expect(page.locator('.un-ruler')).toHaveCount(0)
-  await expect(page.getByRole('link', { name: '查看进度' })).toBeVisible()
+  await expect(page.locator('.d-status-pill')).toHaveText('账号正在审核')
+  await expect(page.locator('.d-hero__acts')).not.toContainText('再试一次')
+  // 审核期间不假装「等待签到」：表盘不出现。
+  await expect(page.locator('.d-chrono')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '查看进度' })).toBeVisible()
 })
 
 test('today empty account shows create action', async ({ page }) => {
   await mockUserAppApi(page, { role: 'user', accounts: [], signStatus: [], diagnostics: [] })
   await page.goto('/app')
 
-  await expect(page.locator('.un-result__status')).toHaveText('还没有签到账号')
-  await expect(page.getByRole('link', { name: '新建账号' })).toBeVisible()
+  await expect(page.locator('.d-empty h2')).toHaveText('尚未绑定校园账号')
+  await expect(page.getByRole('button', { name: '绑定校园账号' })).toBeVisible()
 })
 
 test('announcement can be dismissed and its close target stays 44px', async ({ page }) => {
@@ -211,8 +285,17 @@ test('signing account page shows identity, device and controls', async ({ page }
   await expect(staticRow).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   const dangerRow = page.locator('.un-row--danger', { hasText: '删除签到账号' })
   await dangerRow.hover()
-  await expect(dangerRow).toHaveCSS('background-color', 'rgb(244, 229, 226)')
-  await expect(page.locator('.uapp-top-link.active')).toContainText('我的')
+  // 悬停底色取危险软色令牌，不写死哪个色号：调色板归一不该让这条断言变红。
+  const dangerSoft = await page.evaluate(() => {
+    const probe = document.createElement('div')
+    probe.style.backgroundColor = 'var(--un-danger-soft)'
+    document.body.appendChild(probe)
+    const value = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    return value
+  })
+  await expect(dangerRow).toHaveCSS('background-color', dangerSoft)
+  await expect(page.locator('.uapp-top-nav [aria-current="page"]')).toContainText('我的')
 })
 
 test('new account detect-first reaches confirm, photo and pending', async ({ page }) => {
@@ -309,18 +392,7 @@ test('records and me agree on pending, skipped and mixed days', async ({ page })
   await expect(successMixedCell).toHaveAttribute('aria-label', /1 个成功，1 个待确认/)
   await expect(successMixedCell.locator('.un-cal__dot.is-success')).toBeVisible()
 
-  await page.goto('/app/me')
-  const week = page.locator('.un-me__week[role="group"]')
-  await expect(week).toHaveAttribute('aria-label', /1 天有失败/)
-  await expect(week).toHaveAttribute('aria-label', /1 天待确认/)
-  await expect(week).toHaveAttribute('aria-label', /1 天未执行/)
-  await expect(page.locator('.un-me__week-mark.is-danger')).toHaveCount(1)
-  await expect(page.locator('.un-me__week-mark.is-pending')).toHaveCount(1)
-  await expect(page.locator('.un-me__week-mark.is-warning')).toHaveCount(1)
-  await expect(
-    page.locator('section[aria-labelledby="un-me-stats"] .un-me__section-note'),
-  ).toContainText('1 天待确认，1 天未执行')
-  await expect(page.locator('.un-me__week-legend')).toContainText('没有任务')
+  // 30 天聚合已收进「记录」页，这里不再重复校验热力条。
 })
 
 test('me shows account facts, preferences and toggles failure mail', async ({ page }) => {
@@ -330,7 +402,6 @@ test('me shows account facts, preferences and toggles failure mail', async ({ pa
   await expect(page.getByRole('heading', { name: '我的' })).toBeVisible()
   await expect(page.locator('.un-profile__facts')).toContainText('06:30–07:50')
   await expect(page.locator('.un-profile__facts')).toContainText('06:45')
-  await expect(page.locator('.un-me__week-mark')).toHaveCount(30)
 
   const toggle = page.getByRole('switch', { name: '失败邮件' })
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
@@ -339,6 +410,31 @@ test('me shows account facts, preferences and toggles failure mail', async ({ pa
 
   await page.getByLabel('照片保留期').selectOption('180')
   await expect(page.getByLabel('照片保留期')).toHaveValue('180')
+})
+
+test('me and today agree that an already-signed day points at tomorrow', async ({ page }) => {
+  // 早签：设定 06:45，06:31 就签成。此刻窗口与偏移都没过，只看时钟两页会写「今天」。
+  await mockUserAppApi(page, {
+    role: 'user',
+    signStatus: [
+      {
+        account_id: USER_ACCOUNT.id,
+        display_name: USER_ACCOUNT.display_name,
+        phone_masked: USER_ACCOUNT.phone_masked,
+        account_status: 'active',
+        state: 'success',
+        run_at: '2026-11-11T06:31:00+08:00',
+        stale: false,
+      },
+    ],
+  })
+  await page.clock.setFixedTime(new Date('2026-11-11T06:35:00+08:00'))
+
+  await page.goto('/app/me')
+  await expect(page.locator('.un-profile__facts')).toContainText('明天 06:45')
+
+  await page.goto('/app')
+  await expect(page.locator('.d-spec__val').last()).toContainText('明天 06:45')
 })
 
 test('me reaches time preference and password pages', async ({ page }) => {
@@ -359,7 +455,7 @@ test('me deletes the login account with the site password', async ({ page }) => 
   await mockUserAppApi(page, { role: 'user' })
   await page.goto('/app/me')
 
-  await page.locator('.un-security__item--danger').click()
+  await page.locator('.vn-row--danger').click()
   await page.locator('#uapp-reauth-password').fill('not-a-real-password')
   const request = page.waitForRequest(
     (req) => req.url().endsWith('/api/me/delete') && req.method() === 'POST',
@@ -386,6 +482,9 @@ test('time preference restores automatic allocation', async ({ page }) => {
   await page.goto('/app/me/time')
 
   await page.getByRole('button', { name: '恢复自动分配' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('会清除已选时间')
+  await dialog.getByRole('button', { name: '恢复自动分配' }).click()
   await expect(page.locator('.un-time__value')).toHaveText('自动分配')
 })
 
@@ -488,7 +587,7 @@ test('credential edit sends current_password and expected_updated_at', async ({ 
   await mockUserAppApi(page, { role: 'user' })
   await page.goto('/app/me/account')
 
-  await page.locator('.un-row', { hasText: '易班资料' }).click()
+  await page.locator('.un-row', { hasText: '易班口令与资料' }).click()
   await page.locator('#uapp-edit-password').fill('new-platform-pass')
   await page.locator('#uapp-edit-current').fill('not-a-real-password')
 
@@ -514,7 +613,7 @@ test('remark-only edit in the credentials sheet does not ask for the site passwo
   await mockUserAppApi(page, { role: 'user' })
   await page.goto('/app/me/account')
 
-  await page.locator('.un-row', { hasText: '易班资料' }).click()
+  await page.locator('.un-row', { hasText: '易班口令与资料' }).click()
   await page.locator('#uapp-edit-name').fill('新备注')
 
   const request = page.waitForRequest(
@@ -542,7 +641,7 @@ test('no-op save in the credentials sheet sends nothing', async ({ page }) => {
     }
   })
 
-  await page.locator('.un-row', { hasText: '易班资料' }).click()
+  await page.locator('.un-row', { hasText: '易班口令与资料' }).click()
   await page.getByRole('dialog').getByRole('button', { name: '保存' }).click()
   await expect(page.getByRole('dialog')).toContainText('没有需要保存的修改。')
   expect(patched).toBe(0)
@@ -558,7 +657,9 @@ test('restore deleted signing account sends the site password', async ({ page })
   await page.goto('/app/me/account')
 
   await expect(page.locator('.un-chip', { hasText: '已删除' })).toBeVisible()
-  await page.locator('.un-row--danger', { hasText: '恢复签到账号' }).click()
+  const restoreRow = page.locator('.un-row', { hasText: '恢复签到账号' })
+  await expect(restoreRow).not.toHaveClass(/un-row--danger/)
+  await restoreRow.click()
   await page.locator('#uapp-reauth-password').fill('not-a-real-password')
   const request = page.waitForRequest(
     (req) =>
@@ -685,12 +786,16 @@ test('password page clears must_change_password and handles session expiry', asy
   await expect(page.getByText('会话已过期，请重新登录')).toBeVisible()
 })
 
-test('new account manual school switch validates phone and password first', async ({ page }) => {
+test('new account manual school switch waits for phone and password', async ({ page }) => {
   await mockUserAppApi(page, { role: 'user', accounts: [], signStatus: [], diagnostics: [] })
   await page.goto('/app/me/account/new')
 
-  await page.getByRole('button', { name: '手动选择学校' }).click()
-  await expect(page.getByRole('alert')).toContainText('11 位易班手机号')
-  await expect(page.locator('#uapp-new-phone')).toBeFocused()
+  const manual = page.getByRole('button', { name: '手动选择学校' })
+  await expect(manual).toBeDisabled()
+  await page.locator('#uapp-new-phone').fill('1380000000')
+  await expect(manual).toBeDisabled()
+  await page.locator('#uapp-new-phone').fill('13800000000')
+  await page.locator('#uapp-new-password').fill('demo-passphrase')
+  await expect(manual).toBeEnabled()
   await expect(page.getByRole('heading', { name: '添加签到账号' })).toBeVisible()
 })

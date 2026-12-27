@@ -12,6 +12,7 @@
  */
 
 import { useRef, useState } from 'react'
+import { Icon } from '@/components/ui/Icon'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { notifySuccess } from '@/components/ui/toast'
@@ -61,6 +62,7 @@ export function AccountNewPage() {
   const [step, setStep] = useState<Step>(1)
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [detected, setDetected] = useState<AccountDetectResult | null>(null)
   const [schoolId, setSchoolId] = useState('')
   const [schoolQuery, setSchoolQuery] = useState('')
@@ -164,7 +166,7 @@ export function AccountNewPage() {
 
   if (accountsQuery.isPending) {
     return (
-      <div className="un-newacct" aria-busy="true">
+      <div className="un-newacct vn-newacct" aria-busy="true">
         <div className="un-skeleton" style={{ width: 180, height: 36 }} />
         <div className="un-skeleton" style={{ width: '100%', height: 260, marginTop: 24 }} />
       </div>
@@ -173,10 +175,10 @@ export function AccountNewPage() {
 
   if (accountsQuery.isError) {
     return (
-      <div className="un-newacct">
+      <div className="un-newacct vn-newacct">
         <header className="un-newacct__head">
           <Link className="un-page-back" to="/app/me/account">
-            <span aria-hidden="true">←</span> 返回账号
+            <Icon name="chevronLeft" size={16} /> 返回账号
           </Link>
           <h1 className="un-newacct__title">添加签到账号</h1>
         </header>
@@ -197,10 +199,10 @@ export function AccountNewPage() {
 
   if (live !== null && step !== 'pending') {
     return (
-      <div className="un-newacct">
+      <div className="un-newacct vn-newacct">
         <header className="un-newacct__head">
           <Link className="un-page-back" to="/app/me/account">
-            <span aria-hidden="true">←</span> 返回账号
+            <Icon name="chevronLeft" size={16} /> 返回账号
           </Link>
           <h1 className="un-newacct__title">已经连接过一个账号</h1>
           <p className="un-newacct__lede">
@@ -228,10 +230,10 @@ export function AccountNewPage() {
   }
 
   return (
-    <div className="un-newacct">
+    <div className="un-newacct vn-newacct">
       <header className="un-newacct__head">
         <Link className="un-page-back" to="/app/me/account">
-          <span aria-hidden="true">←</span> 返回账号
+          <Icon name="chevronLeft" size={16} /> 返回账号
         </Link>
         <h1 className="un-newacct__title">
           {step === 'pending'
@@ -244,7 +246,7 @@ export function AccountNewPage() {
         </h1>
         <p className="un-newacct__lede">
           {step === 1
-            ? '先用易班账号读取学校和设备。口令会加密保存，用于自动签到。'
+            ? '用易班账号读取学校和设备；口令会加密保存。'
             : step === 2
               ? '平台给出的资料只用于确认；你可以改备注名和机型。'
               : step === 3
@@ -311,15 +313,26 @@ export function AccountNewPage() {
               <label className="un-field__label" htmlFor="uapp-new-password">
                 易班登录口令
               </label>
-              <input
-                id="uapp-new-password"
-                className="un-input"
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                placeholder="用于后续自动签到"
-                onChange={(event) => setPassword(event.target.value)}
-              />
+              <div className="un-field__control">
+                <input
+                  id="uapp-new-password"
+                  className="un-input"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={password}
+                  placeholder="用于后续自动签到"
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="un-field__reveal"
+                  aria-label={showPassword ? '隐藏易班口令' : '显示易班口令'}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword((value) => !value)}
+                >
+                  {showPassword ? '隐藏' : '显示'}
+                </button>
+              </div>
               <p className="un-field__hint">
                 加密保存，只用于自动签到；不会展示给管理员。
               </p>
@@ -328,13 +341,14 @@ export function AccountNewPage() {
               <button
                 type="submit"
                 className="un-btn un-btn--primary"
-                disabled={detectMutation.isPending}
+                disabled={detectMutation.isPending || phone.length !== 11 || password === ''}
               >
                 {detectMutation.isPending ? '识别中…' : '识别我的账号'}
               </button>
               <button
                 type="button"
                 className="un-btn un-btn--ghost"
+                disabled={detectMutation.isPending || phone.length !== 11 || password === ''}
                 onClick={() => {
                   if (!validateCredentials()) return
                   setDetected(null)
@@ -653,7 +667,7 @@ export function AccountNewPage() {
               管理员会核对学校、手机号与现场照片；不会看到你的易班口令。
             </p>
             <p className="un-newacct__quiet">
-              提交后仍可撤回吗？不能撤回；但可以在账号页删除，7 天内恢复。
+              提交后不能撤回；可以在账号页移除，之后可自助恢复。
             </p>
           </aside>
         </div>

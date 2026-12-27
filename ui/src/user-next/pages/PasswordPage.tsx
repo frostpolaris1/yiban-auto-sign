@@ -10,13 +10,16 @@
  * 口令不留在页面关闭后的状态里；401 先经 me 探针定论。
  */
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { Icon } from '@/components/ui/Icon'
+import { Modal } from '@/components/ui/Modal'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { notifySuccess } from '@/components/ui/toast'
 import {
   changePassword,
   getPasswordPolicy,
+  logout,
   SessionExpiredError,
   type SessionUser,
 } from '@/lib/api/auth'
@@ -55,13 +58,16 @@ export function PasswordPage() {
   const [showCurrent, setShowCurrent] = useState(false)
   const [showNext, setShowNext] = useState(false)
   const [showConfirm, setShowConfirm] = useState(false)
+  const [forgotOpen, setForgotOpen] = useState(false)
+  const forgotTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const policy = policyQuery.data
   const classes = classCount(next)
   const charCount = Array.from(next).length
   const lengthOk = policy ? charCount >= policy.min_chars : false
   const classesOk = policy ? classes >= policy.min_classes : false
-  const bytesOk = policy ? byteLength(next) <= policy.max_bytes : false
+  const bytesOk = policy ? next.length > 0 && byteLength(next) <= policy.max_bytes : false
+  const confirmMismatch = confirm !== '' && next !== confirm
   const complete = current !== '' && next !== '' && confirm !== ''
 
   const mutation = useMutation({
@@ -92,12 +98,22 @@ export function PasswordPage() {
           return
         }
         if (err.status === 400) {
-          setError('新密码不符合规则，请按右侧提示修改。')
+          setError('新密码不符合规则，请按页面提示调整。')
           return
         }
       }
       setError('修改失败，请稍后重试。')
     },
+  })
+
+  // 已登录时 /login 会被弹回 /app，因此“忘记密码”必须先退出再走公开的邮箱重置。
+  const forgotMutation = useMutation({
+    mutationFn: logout,
+    onSuccess: () => {
+      queryClient.clear()
+      void navigate({ to: '/forgot-password', replace: true })
+    },
+    onError: () => setError('退出登录失败，请检查网络后再试。'),
   })
 
   const submit = () => {
@@ -119,7 +135,7 @@ export function PasswordPage() {
       return
     }
     if (!lengthOk || !classesOk) {
-      setError('新密码不符合规则，请按右侧提示修改。')
+      setError('新密码不符合规则，请按页面提示调整。')
       document.getElementById('un-pw-next')?.focus()
       return
     }
@@ -137,14 +153,14 @@ export function PasswordPage() {
   }
 
   return (
-    <div className="un-security-page">
+    <div className="un-security-page vn-password">
       <header className="un-security-page__head">
         <Link to="/app/me" className="un-page-back">
-          <span aria-hidden="true">←</span> 返回我的
+          <Icon name="chevronLeft" size={16} /> 返回我的
         </Link>
         <h1 className="un-security-page__title">修改密码</h1>
         <p className="un-security-page__lede">
-          修改后，下次登录请使用新密码。易班口令和本站密码互不影响。
+          修改后，下次登录请使用新密码。易班口令和本站登录密码互不影响。
         </p>
       </header>
 
@@ -207,6 +223,20 @@ export function PasswordPage() {
                 {currentError}
               </p>
             ) : null}
+            <p className="vn-password__forgot">
+              <button
+                type="button"
+                ref={forgotTriggerRef}
+                className="vn-password__forgot-btn"
+                disabled={forgotMutation.isPending}
+                onClick={() => {
+                  setError(null)
+                  setForgotOpen(true)
+                }}
+              >
+                {forgotMutation.isPending ? '正在退出…' : '忘记当前密码？退出并去邮箱重置'}
+              </button>
+            </p>
           </div>
 
           <div className="un-field">
@@ -222,7 +252,7 @@ export function PasswordPage() {
                 autoComplete="new-password"
                 value={next}
                 aria-invalid={attempted && (!lengthOk || !classesOk || !bytesOk) ? true : undefined}
-                aria-describedby={policy ? 'un-pw-policy' : undefined}
+                aria-describedby={policy ? 'un-pw-policy un-pw-inline' : undefined}
                 onChange={(event) => {
                   setNext(event.target.value)
                   setError(null)
@@ -238,6 +268,24 @@ export function PasswordPage() {
                 {showNext ? '隐藏' : '显示'}
               </button>
             </div>
+            {policy ? (
+              <div id="un-pw-inline" className="un-pw-inline" aria-label="密码规则">
+                <span className={lengthOk ? 'is-ok' : attempted ? 'is-bad' : ''}>
+                  至少 {policy.min_chars} 个字符
+                  <b>{charCount}/{policy.min_chars}</b>
+                </span>
+                <span className={classesOk ? 'is-ok' : attempted ? 'is-bad' : ''}>
+                  至少 {policy.min_classes} 类（大写、小写、数字或符号）
+                  <b>{classes}/{policy.min_classes}</b>
+                </span>
+                {next.length > 0 ? (
+                  <span className={bytesOk ? 'is-ok' : 'is-bad'}>
+                    长度上限
+                    <b>{byteLength(next)}/{policy.max_bytes} 字节</b>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           <div className="un-field">
@@ -245,10 +293,12 @@ export function PasswordPage() {
             <div className="un-field__control">
               <input
                 id="un-pw-confirm"
-                className="un-input"
+                className={'un-input' + (confirmMismatch ? ' has-error' : '')}
                 type={showConfirm ? 'text' : 'password'}
                 autoComplete="new-password"
                 value={confirm}
+                aria-invalid={confirmMismatch ? true : undefined}
+                aria-describedby={confirmMismatch ? 'un-pw-confirm-error' : undefined}
                 onChange={(event) => {
                   setConfirm(event.target.value)
                   setError(null)
@@ -264,6 +314,11 @@ export function PasswordPage() {
                 {showConfirm ? '隐藏' : '显示'}
               </button>
             </div>
+            {confirmMismatch ? (
+              <p id="un-pw-confirm-error" className="un-field__error" role="alert">
+                两次输入的新密码不一致。
+              </p>
+            ) : null}
           </div>
 
           <div className="un-security-page__actions">
@@ -283,16 +338,20 @@ export function PasswordPage() {
           {policy ? (
             <ul id="un-pw-policy" className="un-security-page__checks">
               <li className={lengthOk ? 'is-ok' : attempted ? 'is-bad' : ''}>
-                至少 {policy.min_chars} 个字符（当前 {charCount}）
+                <span>至少 {policy.min_chars} 个字符</span>
+                <span className="un-security-page__count">{charCount}/{policy.min_chars}</span>
                 <span className="un-sr-only">{lengthOk ? '，已满足' : '，尚未满足'}</span>
               </li>
               <li className={classesOk ? 'is-ok' : attempted ? 'is-bad' : ''}>
-                至少 {policy.min_classes} 类字符（大写、小写、数字、符号；空白算符号）
+                至少 {policy.min_classes} 类：大写、小写、数字或符号
                 <span className="un-security-page__count">{classes}/{policy.min_classes}</span>
                 <span className="un-sr-only">{classesOk ? '，已满足' : '，尚未满足'}</span>
               </li>
               <li className={bytesOk ? 'is-ok' : attempted ? 'is-bad' : ''}>
-                不超过 {policy.max_bytes} 字节（当前 {byteLength(next)}）
+                <span>长度不超过系统上限</span>
+                {next.length > 0 ? (
+                  <span className="un-security-page__count">{byteLength(next)}/{policy.max_bytes} 字节</span>
+                ) : null}
                 <span className="un-sr-only">{bytesOk ? '，已满足' : '，尚未满足'}</span>
               </li>
             </ul>
@@ -300,10 +359,45 @@ export function PasswordPage() {
             <p className="un-security-page__quiet">正在读取规则…</p>
           )}
           <p className="un-security-page__quiet">
-            如果忘记本站密码，可以在登录页走邮箱重置；不要用易班口令代替。
+            忘记本站登录密码时，先退出登录，再在登录页用邮箱重置；不要用易班口令代替。
           </p>
         </aside>
       </div>
+
+      <Modal
+        open={forgotOpen}
+        onOpenChange={setForgotOpen}
+        title="退出当前登录？"
+        description="退出后才能用邮箱重置本站登录密码；本页未保存的修改会丢失。"
+        className="un-dialog"
+        returnFocusTo={forgotTriggerRef.current}
+        footer={
+          <>
+            <button
+              type="button"
+              className="un-btn un-btn--primary"
+              onClick={() => setForgotOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="un-btn un-btn--secondary"
+              disabled={forgotMutation.isPending}
+              onClick={() => {
+                setForgotOpen(false)
+                forgotMutation.mutate()
+              }}
+            >
+              {forgotMutation.isPending ? '正在退出…' : '退出并去重置'}
+            </button>
+          </>
+        }
+      >
+        <p className="un-security-page__quiet">
+          重置完成后，用新密码重新登录；不会影响易班口令。
+        </p>
+      </Modal>
     </div>
   )
 }

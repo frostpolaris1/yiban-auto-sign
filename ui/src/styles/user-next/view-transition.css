@@ -13,12 +13,20 @@ html[data-un-vt="identity"] .un-shared-identity {
   animation-timing-function: var(--un-ease);
 }
 
+/* 名称与时长都走变量：主题圆形擦除时两层快照都不做淡入淡出，
+   旧快照原样垫底、新快照只被圆裁切扫过去。 */
 ::view-transition-old(root) {
-  animation: un-vt-out 120ms var(--un-ease) both;
+  animation-name: var(--un-vt-old-name, un-vt-out);
+  animation-duration: var(--un-vt-old-dur, 120ms);
+  animation-timing-function: var(--un-ease);
+  animation-fill-mode: both;
 }
 
 ::view-transition-new(root) {
-  animation: un-vt-in 180ms var(--un-ease) both;
+  animation-name: var(--un-vt-new-name, un-vt-in);
+  animation-duration: var(--un-vt-new-dur, 180ms);
+  animation-timing-function: var(--un-ease);
+  animation-fill-mode: both;
 }
 
 ::view-transition-old(un-identity),

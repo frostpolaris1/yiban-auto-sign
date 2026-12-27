@@ -1,0 +1,79 @@
+/*
+ * user-next/flat.css — 无描边收尾层。
+ *
+ * 最晚加载。凡是原先靠 1px 描边被看见的控件，这里改成色调填充；
+ * 静态卡片靠画布与卡面的明度差分层，浮层才用投影。
+ * 无原始颜色：全部经 --un-* 解析。
+ */
+
+/* 次级按钮与导出：白卡上的按钮改用色调填充，不再描边 */
+.d-btn--subtle,
+.vn-records__export {
+  background-color: var(--un-surface-sunken);
+}
+
+.d-btn--subtle:hover,
+.vn-records__export:hover {
+  background-color: var(--un-c-sunken-hover);
+}
+
+/* 表单域已是色调填充；聚焦仍给一圈可见的蓝色环 */
+.un-input:focus-visible,
+.un-textarea:focus-visible,
+.un-select:focus-visible {
+  border-color: var(--un-blue);
+}
+
+/* 一级面：主面板在画布上用极浅投影起边；小瓦片不起，避免卡片汤 */
+.d-stage,
+.un-cal,
+.vn-month,
+.vn-day {
+  box-shadow: var(--un-shadow-sm);
+}
+
+/* 设定时间是全站最高频的入口，却和旁边的只读项同字重同底色，读起来像说明文字。
+   给它与输入框同族的色调块，读出可点，仍不加描边。 */
+.d-spec--btn {
+  margin: 6px 8px;
+  padding: 6px 12px;
+  border-radius: var(--un-radius-sm);
+  background: var(--un-field);
+}
+
+.d-spec--btn:hover {
+  background: var(--un-field-hover);
+}
+
+/* 箭头取动作蓝：这一格是全站最高频入口，去掉描边后只剩一个 14px 的灰箭头当线索，
+   不够。蓝只给箭头，不铺整格，避免与主按钮抢权重。 */
+.d-spec--btn .d-spec__val svg {
+  color: var(--un-blue);
+}
+
+/* 账号面板底部两个动作原来是无底纯文字，同样读成静态标签。 */
+.d-account-panel__foot .d-inline-act {
+  background: var(--un-field);
+}
+
+.d-account-panel__foot .d-inline-act:hover {
+  background: var(--un-field-hover);
+}
+
+/* 悬浮胶囊：半透明加模糊，压在白卡上仍读作浮层，不再像被切断 */
+.sl-capsule {
+  background: var(--un-c-nav-surface);
+  -webkit-backdrop-filter: saturate(1.4) blur(14px);
+  backdrop-filter: saturate(1.4) blur(14px);
+}
+
+/* 胶囊底衬：视口底部留一条渐隐，压在胶囊下的内容不再从模糊边缘半露 */
+.un-root::after {
+  content: '';
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 44;
+  height: 88px;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--un-canvas) 40%, transparent);
+}

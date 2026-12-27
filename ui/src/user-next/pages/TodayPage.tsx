@@ -1,42 +1,30 @@
 /**
  * **功能**
- * 用户端「今天」页：结果、窗口标尺、近七日、身份与提示。
+ * 用户端「今天」页：把 Sign Ledger 设计层接到真实接口上。
  *
  * **归属**
- * user-next/pages 路由页；取数仍复用 features/me 的查询钩子。
+ * user-next 页面层。视觉一律来自 ../ledger（由 ui/lab/product 同源复制）；
+ * 本文件只做数据映射与动作接线，不改标记与类名。
  *
  * **口径**
- * 一屏先回答「今天签上了吗」；无账号、异常、读取失败都给出下一步。
+ * 生命周期优先于当天状态：待审核、已驳回、已暂停、凭据失效各自有明确文案，
+ * 不冒充「等待签到」。时刻、窗口、尝试次数全部来自 sign-status 与 diagnostics。
  */
 
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { Link } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Modal } from '@/components/ui/Modal'
+import { Icon } from '@/components/ui/Icon'
 import { notifySuccess } from '@/components/ui/toast'
-import { cx } from '@/lib/cx'
 import { pauseAccount, signAccount } from '@/lib/api/account'
-import { photoBytesPath } from '@/lib/api/photo'
-import {
-  displayName,
-  parseTodayState,
-  userStatusLabel,
-  userStatusTone,
-} from '@/lib/account-display'
-import {
-  calendarDayTone,
-  nextRunText,
-  schoolLabel,
-  todayKey,
-  weekdayLabel,
-  type CalendarDayTone,
-} from '@/features/me/display'
+import { displayName, parseTodayState } from '@/lib/account-display'
 import { formatClock } from '@/lib/format'
+import { schoolLabel, todayKey, weekdayLabel } from '@/features/me/display'
 import {
   ME_KEYS,
   useAnnouncement,
   useDiagnostics,
-  useLatestPhoto,
   useMyAccounts,
   useSchools,
   useSignCalendar,
@@ -44,56 +32,40 @@ import {
   useTimePref,
 } from '@/features/me/queries'
 import { pauseErrorText, signErrorText } from '../lib/errors'
-import {
-  rulerGeometry,
-  successDetail,
-  todayStory,
-  type RulerGeometry,
-} from '../lib/today'
-
-const DAY_MS = 24 * 60 * 60 * 1000
-
-const WEEK_OUTCOME: Record<CalendarDayTone, string> = {
-  success: '成功',
-  danger: '有失败',
-  pending: '待确认',
-  warning: '未执行',
-  none: '无记录',
-}
-
-function clearFastTimer(timer: { current: number | null }): void {
-  if (timer.current !== null) {
-    window.clearTimeout(timer.current)
-    timer.current = null
-  }
-}
+import { windowEnded } from '../lib/today'
+import { LedgerToday, type FlowRow, type TodayCopy } from '../ledger/Today'
+import type { Account, Day, DemoState, FailureKind, DayStatus } from '../ledger/types'
 
 function shiftDay(key: string, delta: number): string {
-  const date = new Date(key + 'T12:00:00+08:00')
-  return new Date(date.getTime() + delta * DAY_MS).toISOString().slice(0, 10)
+  const [y, m, d] = key.split('-').map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  date.setUTCDate(date.getUTCDate() + delta)
+  return date.toISOString().slice(0, 10)
 }
 
-function primaryLabel(primary: ReturnType<typeof todayStory>['primary']): string {
-  switch (primary) {
-    case 'sign':
-      return '再试一次'
-    case 'resume':
-      return '恢复签到账号'
-    case 'edit':
-      return '修改资料'
-    case 'password':
-      return '更新易班口令'
-    case 'restore':
-      return '恢复签到账号'
-    case 'create':
-      return '新建账号'
+function clockOfTotal(total: number): string {
+  return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0')
+}
+
+/** 当天结论一句话：只描述已发生的事实，不预测、不承诺。 */
+function suggestionLine(suggestion: string | null, failed: boolean, closed: boolean): string {
+  if (!failed) return ''
+  if (closed) return '窗口已结束，明天按设定时间继续。'
+  switch (suggestion) {
+    case 'retry_now':
+      return '可以先手动签到一次，或等自动重试。'
+    case 're_arm':
+      return '需要先更新易班口令，恢复后立即自动重试。'
+    case 'contact_admin':
+      return '先把账号尾号与失败时间发给管理员。'
     default:
-      return ''
+      return '系统会在窗口内继续自动重试。'
   }
 }
 
 export function TodayPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const accountsQuery = useMyAccounts()
   const schoolsQuery = useSchools()
   const timePrefQuery = useTimePref()
@@ -101,12 +73,20 @@ export function TodayPage() {
   const fastTimer = useRef<number | null>(null)
   const signStatusQuery = useSignStatus(fast)
   const diagnosticsQuery = useDiagnostics(fast)
-  const today = todayKey(new Date())
-  const calendarQuery = useSignCalendar(shiftDay(today, -6), today)
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = globalThis.setInterval(() => setNow(new Date()), 30_000)
+    return () => globalThis.clearInterval(timer)
+  }, [])
+  const today = todayKey(now)
+  const calendarQuery = useSignCalendar(shiftDay(today, -29), today)
   const announcementQuery = useAnnouncement()
   const [announcementDismissed, setAnnouncementDismissed] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+  const [evidenceOpen, setEvidenceOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const helpReturnFocus = useRef<HTMLElement | null>(null)
+  const evidenceReturnFocus = useRef<HTMLElement | null>(null)
 
   const items = accountsQuery.data?.items ?? []
   const liveAccounts = items.filter((item) => item.deleted_at === null)
@@ -120,95 +100,25 @@ export function TodayPage() {
   const diagnosticItem = current
     ? diagnosticsQuery.data?.items.find((item) => item.account_id === current.id)
     : undefined
+
   const todayState = parseTodayState(statusItem?.state)
   const timePref = timePrefQuery.data
-  const geometry =
-    current &&
-    current.deleted_at === null &&
-    current.status === 'active' &&
-    todayState !== null
-      ? rulerGeometry(timePref, statusItem?.run_at ?? null)
-      : null
-  // 预选时间只依赖偏好；paused/pending 也要显示，不跟着今日状态一起消失。
-  const chosenText =
-    geometry?.chosenText ?? rulerGeometry(timePref, null)?.chosenText ?? ''
+  const closed = windowEnded(timePref, now)
+  const attempts = diagnosticItem?.attempts ?? null
+  const suggestion = diagnosticItem?.suggestion ?? null
+
+  const chosenText = (() => {
+    if (!timePref?.window || timePref.offset_min === null || timePref.offset_min === undefined) return null
+    const [hour, minute] = timePref.window.start.split(':').map(Number)
+    return clockOfTotal(hour * 60 + minute + timePref.offset_min)
+  })()
   const actualText = formatClock(statusItem?.run_at ?? null)
-  const story = current
-    ? todayStory(
-        current.status,
-        current.deleted_at !== null,
-        todayState,
-        diagnosticItem?.suggestion ?? null,
-        diagnosticItem?.attempts ?? 0,
-        chosenText,
-        actualText,
-      )
-    : null
-  const detail =
-    story?.tone === 'success'
-      ? successDetail(
-          diagnosticItem?.attempts ?? 0,
-          chosenText,
-          actualText,
-        )
-      : story?.detail ?? story?.note ?? null
-  const showClock =
-    statusItem !== undefined &&
-    statusItem.state !== null &&
-    statusItem.state !== 'pending' &&
-    statusItem.state !== 'running'
-  const running = todayState === 'running'
-  const photoQuery = useLatestPhoto(account?.id ?? null)
-  const photo = photoQuery.data?.items[0] ?? null
-  const photoUrl = photo ? photoBytesPath(photo.id) : null
-  const schoolName = schoolLabel(
-    schoolsQuery.data,
-    schoolsQuery.isError,
-    current?.school_id,
-  )
-  const announcement = announcementQuery.data
-  const showAnnouncement =
-    !announcementDismissed &&
-    announcement !== undefined &&
-    announcement.text.trim() !== ''
-
-  const days = calendarQuery.data?.days ?? []
-  let streak = 0
-  let streakIndex = days.length - 1
-  while (streakIndex >= 0 && days[streakIndex].total === 0) streakIndex -= 1
-  for (; streakIndex >= 0; streakIndex -= 1) {
-    const day = days[streakIndex]
-    if (day.total > 0 && day.success > 0 && day.failed === 0) streak += 1
-    else break
-  }
-  const weekDays = days.slice(-7)
-  const weekRecorded = weekDays.filter((day) => day.total > 0)
-  const weekSuccessDays = weekRecorded.filter((day) => day.success > 0 && day.failed === 0).length
-
-  useEffect(() => {
-    return () => clearFastTimer(fastTimer)
-  }, [])
-
-  useEffect(() => {
-    clearFastTimer(fastTimer)
-    if (running) {
-      setFast(true)
-      return
-    }
-    // A finished run can turn into a pending one; keep the faster cadence for
-    // one more minute after the status changes, then fall back to the normal poll.
-    fastTimer.current = window.setTimeout(() => {
-      fastTimer.current = null
-      setFast(false)
-    }, 60_000)
-    return () => clearFastTimer(fastTimer)
-  }, [running])
-
-  const armFast = () => {
-    setFast(true)
-    clearFastTimer(fastTimer)
-    fastTimer.current = window.setTimeout(() => setFast(false), 60_000)
-  }
+  const nextRetryText = formatClock(diagnosticItem?.next_retry_at ?? null)
+  const estimatedText = formatClock(timePref?.estimated ?? null)
+  /* 重试时刻只能来自后端 next_retry_at；没有就直说「窗口内」，不拿计划时刻顶替。 */
+  const hasRetryAt = todayState === 'failed' && !closed && nextRetryText !== '—'
+  const windowEndText = timePref?.window?.end ?? null
+  const windowText = timePref?.window ? timePref.window.start + '–' + timePref.window.end : ''
 
   const signMutation = useMutation({
     mutationFn: (id: string) => signAccount(id),
@@ -234,557 +144,505 @@ export function TodayPage() {
     onError: (error) => setActionError(pauseErrorText(error)),
   })
 
-  const busy = signMutation.isPending || resumeMutation.isPending
-
-  const primaryClick = () => {
-    if (!current) return
-    if (story?.primary === 'resume') {
-      resumeMutation.mutate(current.id)
-      return
+  useEffect(() => {
+    return () => {
+      if (fastTimer.current !== null) window.clearTimeout(fastTimer.current)
     }
-    if (story?.primary === 'sign') signMutation.mutate(current.id)
-  }
+  }, [])
 
-  const nextTitle =
-    diagnosticItem?.next_retry_at && todayState === 'failed'
-      ? '下次重试 ' + formatClock(diagnosticItem.next_retry_at)
-      : current?.status === 'pending'
-        ? '审核通过后自动开始'
-        : current?.status === 'paused_admin' || current?.status === 'paused_user'
-          ? '恢复后从下一次开始'
-          : nextRunText(timePref)
+  useEffect(() => {
+    if (fastTimer.current !== null) {
+      window.clearTimeout(fastTimer.current)
+      fastTimer.current = null
+    }
+    if (!fast) return
+    fastTimer.current = window.setTimeout(() => {
+      fastTimer.current = null
+      setFast(false)
+    }, 60_000)
+    return () => {
+      if (fastTimer.current !== null) {
+        window.clearTimeout(fastTimer.current)
+        fastTimer.current = null
+      }
+    }
+  }, [fast])
 
-  const helpReturnFocus = useRef<HTMLElement | null>(null)
-  const openHelp = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    helpReturnFocus.current = event.currentTarget
-    setHelpOpen(true)
+  function armFast() {
+    setFast(true)
+    if (fastTimer.current !== null) window.clearTimeout(fastTimer.current)
+    fastTimer.current = window.setTimeout(() => setFast(false), 60_000)
   }
 
   if (accountsQuery.isPending) {
     return (
-      <div className="un-today">
-        <div className="un-today__dateline">
-          <span className="un-skeleton un-skeleton--line" />
-        </div>
-        <div className="un-skeleton un-skeleton--hero" />
+      <div className="d-container d-today-page sl-page" aria-busy="true" aria-label="正在读取今天">
+        <div className="d-panel d-today-skeleton" />
       </div>
     )
   }
 
   if (accountsQuery.isError) {
     return (
-      <div className="un-today">
-        <div className="un-today__dateline">
-          <p className="un-eyebrow">今天</p>
-        </div>
-        <section className="un-result un-result--danger" aria-label="读取失败">
-          <h1 className="un-result__status">账号读取失败</h1>
-          <p className="un-result__detail">请检查网络后重试；这不代表今天不用签到。</p>
-          <div className="un-result__actions">
-            <button
-              type="button"
-              className="un-btn un-btn--secondary"
-              onClick={() => void accountsQuery.refetch()}
-            >
-              重试
-            </button>
-          </div>
+      <div className="d-container d-today-page sl-page">
+        <section className="d-panel d-empty" aria-labelledby="d-load-fail">
+          <h1 id="d-load-fail">账号读取失败</h1>
+          <p>请检查网络后重试；这不代表今天不用签到。</p>
+          <button type="button" className="d-btn d-btn--primary" onClick={() => void accountsQuery.refetch()}>
+            重新读取
+          </button>
         </section>
       </div>
     )
   }
 
-  if (signStatusQuery.isPending) {
-    return (
-      <div className="un-today">
-        <div className="un-today__dateline">
-          <span className="un-skeleton un-skeleton--line" />
-        </div>
-        <div
-          className="un-skeleton un-skeleton--hero"
-          aria-busy="true"
-          aria-label="正在读取今天的签到状态"
-        />
-      </div>
-    )
+  const announcement = announcementQuery.data
+  const showAnnouncement =
+    !announcementDismissed && announcement !== undefined && announcement.text.trim() !== ''
+
+  /* ---------- 账本视图的状态映射 ---------- */
+  const ledgerState: DemoState =
+    todayState === 'success' ? 'signed' : todayState === 'failed' ? 'failed' : 'waiting'
+
+  const fail: FailureKind = (() => {
+    if (current?.status === 'credential_error') return 'auth'
+    if (todayState !== 'failed') return 'auth'
+    if (closed) return 'missed'
+    if (suggestion === 're_arm') return 'auth'
+    if (suggestion === 'contact_admin') return 'captcha'
+    return 'timeout'
+  })()
+
+  const lifecycle = !current
+    ? 'empty'
+    : current.deleted_at !== null
+      ? 'deleted'
+      : current.status === 'pending'
+        ? 'pending'
+        : current.status === 'rejected'
+          ? 'rejected'
+          : current.status === 'paused_user' || current.status === 'paused_admin'
+            ? 'paused'
+            : 'live'
+
+  const dialVisible = lifecycle === 'live' || lifecycle === 'paused'
+  const stageTone =
+    lifecycle === 'pending'
+      ? ('pending' as const)
+      : lifecycle === 'rejected'
+        ? ('danger' as const)
+        : lifecycle === 'paused' || lifecycle === 'deleted'
+          ? ('muted' as const)
+          : undefined
+
+  const copy: TodayCopy = (() => {
+    if (lifecycle === 'deleted') {
+      return {
+        label: '账号已删除',
+        time: null,
+        timeSub: null,
+        evidence: '账号已移除，不会执行签到；自助恢复后从下一次开始。',
+        nextSummary: '恢复后继续',
+        failTitle: '账号已删除',
+        failBody: '账号已移除，今天不会签到。恢复后从下一次签到开始，不补今天。',
+        failNote: '恢复需要验证本站登录密码',
+        failAction: '去恢复账号',
+      }
+    }
+    if (lifecycle === 'pending') {
+      return {
+        label: '账号正在审核',
+        time: null,
+        timeSub: null,
+        evidence: '审核通过后自动开始签到，不需要重复提交。',
+        nextSummary: '通过后自动开始',
+      }
+    }
+    if (lifecycle === 'rejected') {
+      return {
+        label: '审核未通过',
+        time: null,
+        timeSub: null,
+        evidence: '审核未通过时不执行签到；修改资料后可重新提交。',
+        nextSummary: '修改资料后重新提交',
+        failTitle: '账号资料未通过审核',
+        failBody: '审核未通过，自动签到未启用。修改资料后重新提交即可。',
+        failNote: '驳回理由在账号详情里',
+        failAction: '去修改资料',
+      }
+    }
+    if (lifecycle === 'paused') {
+      return {
+        label: current?.status === 'paused_admin' ? '管理员已暂停' : '已暂停',
+        evidence:
+          current?.status === 'paused_admin'
+            ? '账号被管理员暂停，只有管理员能恢复。'
+            : '自动签到已暂停，恢复后明天起按设定时间继续。',
+        nextSummary: current?.status === 'paused_admin' ? '等待管理员恢复' : '恢复后明天继续',
+      }
+    }
+    if (todayState === 'success') {
+      return {
+        time: actualText !== '—' ? actualText : null,
+        timeSub: '北京时间',
+        evidence:
+          attempts !== null && attempts > 1
+            ? '第 ' + attempts + ' 次自动签到成功，结果已写入回执。'
+            : '1 次自动签到完成，结果已写入回执。',
+        nextSummary: closed ? '明天继续' : chosenText ? '明天 ' + chosenText : '按窗口安排',
+      }
+    }
+    if (todayState === 'failed') {
+      const failedClosed = closed || fail === 'missed'
+      return {
+        failTitle:
+          fail === 'auth'
+            ? '易班登录过期'
+            : fail === 'captcha'
+              ? '需要人工验证'
+              : fail === 'missed'
+                ? '今日窗口已过'
+                : '签到平台响应超时',
+        failBody: suggestionLine(suggestion, true, failedClosed),
+        failNote: failedClosed
+          ? '窗口已截止，明天按设定时间继续'
+          : hasRetryAt
+            ? nextRetryText + ' 会再试一次，不用手动操作'
+            : windowEndText
+              ? '截止 ' + windowEndText + ' 前不用操作，结果会自动写进回执'
+              : '窗口内自动重试，不用手动操作',
+        failAction:
+          fail === 'auth'
+            ? '去更新口令'
+            : fail === 'captcha'
+              ? '查看处理方式'
+              : fail === 'missed'
+                ? '查看今日记录'
+                : '再试一次',
+        nextSummary: failedClosed
+          ? '明天继续'
+          : hasRetryAt
+            ? nextRetryText + ' 自动重试'
+            : windowEndText
+              ? '重试至 ' + windowEndText
+              : '自动重试中',
+      }
+    }
+    return {
+      time: estimatedText !== '—' ? estimatedText : null,
+      timeSub: '预计 · 北京时间',
+      evidence:
+        estimatedText !== '—'
+          ? '预计 ' + estimatedText + ' 自动签到，可离开页面。'
+          : '到点自动签到并生成回执。',
+      nextSummary: estimatedText !== '—' ? estimatedText + ' 自动签到' : '按窗口安排',
+    }
+  })()
+
+  const dialNow =
+    actualText !== '—' ? actualText : estimatedText !== '—' ? estimatedText : undefined
+  const dialExpected = estimatedText !== '—' ? estimatedText : chosenText ?? undefined
+  /* 时线排先后要用此刻，不能用表盘的针：针是数据时刻（完成或最后一次尝试），
+     等待态下它落在未来，会把还没到的节点标成已过。 */
+  const flowClock = formatClock(now.toISOString())
+
+  const ledgerAccount: Account | undefined = current
+    ? {
+        id: current.id,
+        name: displayName(current.display_name, current.phone_masked),
+        school: schoolLabel(schoolsQuery.data, schoolsQuery.isError, current.school_id),
+        phone: current.phone_masked,
+        status: current.status,
+        preferred: chosenText ?? '—',
+        todayPreferred: chosenText ?? '',
+        window: windowText || '—',
+        nextRun: copy.nextSummary ?? '—',
+        today: { label: '', time: null, tone: 'pending' },
+      }
+    : undefined
+
+  /* sign-status 比日历新：今天失败时日历可能还写着「已签到」，以状态为准。 */
+  const calendarDays = (calendarQuery.data?.days ?? []).map((day) => {
+    if (day.day !== today) return day
+    if (todayState === 'failed')
+      return { ...day, success: 0, failed: Math.max(1, attempts ?? 1), total: Math.max(1, day.total) }
+    if (todayState === 'success') return { ...day, success: Math.max(1, day.success), failed: 0 }
+    return day
+  })
+  const calendarByDay = new Map(calendarDays.map((day) => [day.day, day]))
+  // 始终给满 7 天：日历还没回来时也不能让页面空掉或崩掉。
+  const weekDays: Day[] = Array.from({ length: 7 }, (_, index) => {
+    const key = shiftDay(today, index - 6)
+    const [, m, d] = key.split('-').map(Number)
+    const row = calendarByDay.get(key)
+    /* 今天以 sign-status 为准：窗口内失败＝重试中，窗口过了才是漏签。 */
+    const status: DayStatus = (() => {
+      if (key === today && todayState === 'failed')
+        return closed || fail === 'missed' ? 'missed' : 'pending'
+      if (!row) return key > today ? 'future' : 'none'
+      if (row.future) return 'future'
+      if (row.failed > 0) return 'missed'
+      if (row.success > 0) return 'signed'
+      if (row.total > 0) return 'pending'
+      return 'none'
+    })()
+    return {
+      key,
+      month: m,
+      date: d,
+      weekday: weekdayLabel(key),
+      fullDate: m + ' 月 ' + d + ' 日',
+      status,
+      time: key === today && actualText !== '—' ? actualText : null,
+      isToday: key === today,
+    }
+  })
+
+  const flowRows: FlowRow[] = (() => {
+    const rows: FlowRow[] = []
+    const start = timePref?.window?.start
+    const end = timePref?.window?.end
+    if (start) {
+      rows.push({ time: start, title: '可签到窗口开启', detail: '进入每日可签到窗口', tone: 'muted' })
+    }
+    if (lifecycle !== 'live' && lifecycle !== 'paused') {
+      if (end) rows.push({ time: end, title: '可签到窗口截止', detail: '今日不执行签到', tone: 'muted' })
+      return rows
+    }
+    if (todayState === 'failed') {
+      rows.push({
+        time: actualText !== '—' ? actualText : chosenText ?? '—',
+        title: attempts !== null ? '第 ' + attempts + ' 次尝试失败' : '签到失败',
+        detail: suggestionLine(suggestion, true, closed || fail === 'missed').replace(/。$/, ''),
+        tone: 'danger',
+        current: true,
+      })
+      /* 只有后端给了真实重试时刻才排这一行；没有就只写到窗口截止，不编时刻。 */
+      if (hasRetryAt) {
+        rows.push({ time: nextRetryText, title: '计划自动重试', detail: '窗口内继续尝试', tone: 'pending' })
+      }
+    } else if (todayState === 'success') {
+      if (chosenText) {
+        rows.push({ time: chosenText, title: '到达设定时间', detail: '排入当次队列', tone: 'muted' })
+      }
+      rows.push({
+        time: actualText !== '—' ? actualText : '—',
+        title: '签到完成',
+        detail: attempts !== null ? '第 ' + attempts + ' 次尝试成功' : '首次尝试成功',
+        tone: 'success',
+        current: true,
+      })
+    } else {
+      if (chosenText) {
+        rows.push({ time: chosenText, title: '到达设定时间', detail: '排入当次队列', tone: 'muted' })
+      }
+      if (estimatedText !== '—') {
+        rows.push({
+          time: estimatedText,
+          title: '预计自动签到',
+          detail: '等待队列触发执行',
+          tone: 'pending',
+          current: true,
+        })
+      }
+    }
+    if (end) {
+      rows.push({
+        time: end,
+        title: '可签到窗口截止',
+        detail: todayState === 'success' ? '今日回执已归档' : '截止后停止自动重试',
+        tone: 'muted',
+      })
+    }
+    return rows
+  })()
+
+  const streakDays = (() => {
+    const days = calendarDays
+    let streak = 0
+    let index = days.length - 1
+    /* 今天还没判定成功时不打断连续记录，从昨天往前数；否则 6/7 与「0 天」自相矛盾。 */
+    if (index >= 0 && days[index].day === today && todayState !== 'success') index -= 1
+    while (index >= 0 && days[index].total === 0 && !days[index].future) index -= 1
+    for (; index >= 0; index -= 1) {
+      const day = days[index]
+      if (day.total > 0 && day.success > 0 && day.failed === 0) streak += 1
+      else break
+    }
+    return streak
+  })()
+
+  const primaryAction =
+    lifecycle === 'paused' && current?.status === 'paused_user'
+      ? { label: '恢复自动签到', onClick: () => resumeMutation.mutate(current.id) }
+      : lifecycle === 'pending' || lifecycle === 'rejected'
+        ? { label: '查看进度', onClick: () => void navigate({ to: '/app/me/account' }) }
+        : undefined
+
+  const onAction = () => {
+    if (!current) return
+    if (fail === 'timeout' && todayState === 'failed' && !closed) {
+      signMutation.mutate(current.id)
+      return
+    }
+    if (fail === 'missed' || fail === 'captcha') {
+      void navigate({ to: '/app/history' })
+      return
+    }
+    void navigate({ to: '/app/me/account' })
   }
+
+  const openHelp = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    helpReturnFocus.current = event.currentTarget
+    setHelpOpen(true)
+  }
+
+  const tail = (current?.phone_masked ?? '').slice(-4)
+  const tailLabel = tail ? '账号尾号 ' + tail : '账号信息'
+  const helpCopy = anomaly
+    ? {
+        description: '先把「发现多个签到账号」和' + tailLabel + ' 发给部署方管理员；不要发送易班口令。',
+        body: '多个账号同时存在时，系统不会猜测要签哪一个；处理前不会自动签到。',
+      }
+    : {
+        description: '把' + tailLabel + ' 发给部署方管理员；不要发送易班口令。',
+        body: '遇到持续失败，先看今天的时间证据，再把情况告诉管理员。',
+      }
 
   return (
-    <div className="un-today">
-      <div className="un-today__dateline">
-        <p className="un-today__date">{formatDateLine(new Date())}</p>
-        {timePref?.window ? (
-          <p className="un-today__window">
-            晨间窗口 {timePref.window.start}–{timePref.window.end}
-          </p>
+    <>
+      <div className="d-container d-today-page sl-page">
+        {showAnnouncement ? (
+          <div className="vn-announcement uapp-announcement" role="status">
+            <span className="vn-announcement__dot" aria-hidden="true" />
+            <p>{announcement.text}</p>
+            <button
+              type="button"
+              className="vn-announcement__close uapp-announcement-close"
+              aria-label="关闭公告"
+              onClick={() => setAnnouncementDismissed(true)}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
         ) : null}
+
+        {anomaly ? (
+          <div className="vn-callout vn-callout--warning" role="status">
+            <Icon name="alertCircle" size={16} />
+            <p>发现 {liveAccounts.length} 个签到账号。系统不会自动挑一个，请先联系管理员。</p>
+            <button type="button" className="vn-textbtn" onClick={openHelp}>
+              处理方式
+            </button>
+          </div>
+        ) : null}
+
+        {statusItem?.stale ? (
+          <div className="vn-callout vn-callout--warning" role="status">
+            <Icon name="clock" size={16} />
+            <p>状态更新可能延迟，最后同步 {formatClock(statusItem.run_at)}。</p>
+            <button type="button" className="vn-textbtn" onClick={() => void signStatusQuery.refetch()}>
+              刷新
+            </button>
+          </div>
+        ) : null}
+
+        <LedgerToday
+          state={ledgerState}
+          fail={fail}
+          days={weekDays}
+          account={ledgerAccount}
+          copy={copy}
+          flowRows={flowRows}
+          dial={dialVisible}
+          stageTone={stageTone}
+          action={primaryAction}
+          actionError={actionError}
+          dialNow={dialNow}
+          dialExpected={dialExpected}
+          flowNow={flowClock}
+          onReceipt={() => void navigate({ to: '/app/history' })}
+          onAction={onAction}
+          onAttempts={() => setEvidenceOpen(true)}
+          onBind={() => void navigate({ to: '/app/me/account/new' })}
+          onOpenAccount={() => void navigate({ to: '/app/me/account' })}
+          onEditTime={() => void navigate({ to: '/app/me/time' })}
+          onOpenSettings={() => void navigate({ to: '/app/me' })}
+          onDay={() => void navigate({ to: '/app/history' })}
+          onRecords={() => void navigate({ to: '/app/history' })}
+        />
+
+        <p className={current ? 'd-today-page__foot' : 'd-today-page__foot d-today-page__foot--center'}>
+          {!current ? null : (
+            <span className="d-today-page__sent">
+              {streakDays > 0
+                ? '最近 30 天里连续 ' + streakDays + ' 天签到成功。'
+                : '最近 30 天还没有连续签到记录。'}
+            </span>
+          )}
+          <span className="d-today-page__sent">回执只保留结果，不保存平台原文。</span>
+        </p>
       </div>
-
-      {showAnnouncement ? (
-        <div className="un-announcement uapp-announcement" role="status">
-          <span className="un-announcement__dot" aria-hidden="true" />
-          <p>{announcement.text}</p>
-          <button
-            type="button"
-            className="un-announcement__close uapp-announcement-close"
-            aria-label="关闭公告"
-            onClick={() => setAnnouncementDismissed(true)}
-          >
-            ×
-          </button>
-        </div>
-      ) : null}
-
-      {anomaly ? (
-        <section className="un-result un-result--warning" aria-labelledby="un-anomaly-title">
-          <p className="un-eyebrow">需要处理</p>
-          <h1 id="un-anomaly-title" className="un-result__status uapp-hero-title">
-            发现多个账号
-          </h1>
-          <p className="un-result__detail">
-            同时存在多个账号会让自动签到不确定。请保留一个，其余联系管理员处理。
-          </p>
-          <div className="un-result__actions">
-            <button
-              type="button"
-              className="un-btn un-btn--secondary"
-              onClick={() => void accountsQuery.refetch()}
-            >
-              重新检查
-            </button>
-            <button
-              type="button"
-              className="un-btn un-btn--ghost"
-              onClick={openHelp}
-            >
-              联系管理员
-            </button>
-          </div>
-        </section>
-      ) : !current ? (
-        <section className="un-result un-result--empty" aria-labelledby="un-empty-title">
-          <p className="un-eyebrow">第一步</p>
-          <h1 id="un-empty-title" className="un-result__status uapp-hero-title">
-            还没有签到账号
-          </h1>
-          <p className="un-result__detail">
-            绑定易班账号并选择时间窗口，之后每天由系统自动签到。
-          </p>
-          <div className="un-result__actions">
-            <Link to="/app/me/account/new" className="un-btn un-btn--primary">
-              新建账号
-            </Link>
-            <button
-              type="button"
-              className="un-btn un-btn--ghost"
-              onClick={openHelp}
-            >
-              先了解流程
-            </button>
-          </div>
-        </section>
-      ) : signStatusQuery.isError ? (
-        <section className="un-result un-result--danger" aria-labelledby="un-status-error">
-          <p className="un-eyebrow">今天</p>
-          <h1 id="un-status-error" className="un-result__status uapp-hero-title">
-            签到状态读取失败
-          </h1>
-          <p className="un-result__detail">
-            这不等于今天不用签到；请重试，或到「我的」查看账号状态。
-          </p>
-          <div className="un-result__actions">
-            <button
-              type="button"
-              className="un-btn un-btn--secondary"
-              onClick={() => void signStatusQuery.refetch()}
-            >
-              重试
-            </button>
-            <Link to="/app/me/account" className="un-btn un-btn--ghost">
-              查看账号
-            </Link>
-          </div>
-        </section>
-      ) : (
-        <div className="un-today__grid">
-          <div className="un-today__primary">
-            <section
-              className={cx('un-result', 'uapp-hero')}
-              aria-labelledby="un-result-title"
-              data-tone={story?.tone ?? 'info'}
-            >
-              <div className="un-result__head">
-                <h1 id="un-result-title" className="un-result__status uapp-hero-title uapp-greeting">
-                  <span
-                    className={cx('un-result__dot', 'uapp-status', 'uapp-status--' + (story?.tone ?? 'info'))}
-                    data-tone={story?.tone ?? 'info'}
-                    aria-hidden="true"
-                  />
-                  {story?.title}
-                </h1>
-                <Link
-                  to="/app/history"
-                  search={{ day: today }}
-                  className="un-result__log"
-                >
-                  今天的记录 <span aria-hidden="true">→</span>
-                </Link>
-              </div>
-
-              {showClock ? (
-                <div className="un-result__time">
-                  <time className="un-result__clock un-serif uapp-hero-time" dateTime={statusItem?.run_at ?? undefined}>
-                    {formatClock(statusItem?.run_at ?? null)}
-                  </time>
-                  <span className="un-result__zone">上海时间</span>
-                </div>
-              ) : (
-                <p className="un-result__pending">
-                  {todayState === 'running' ? '正在签到，结果马上回来。' : '今天还没有执行记录。'}
-                </p>
-              )}
-
-              <p className="un-result__detail">{detail}</p>
-
-              {actionError ? (
-                <p className="un-result__error" role="alert">
-                  {actionError}
-                </p>
-              ) : null}
-
-              <div className="un-result__actions uapp-hero-actions">
-                {story?.primary ? (
-                  story.primary === 'create' ? (
-                    <Link to="/app/me/account/new" className="un-btn un-btn--primary">
-                      {primaryLabel(story.primary)}
-                    </Link>
-                  ) : story.primary === 'sign' || story.primary === 'resume' ? (
-                    <button
-                      type="button"
-                      className="un-btn un-btn--primary"
-                      disabled={busy}
-                      onClick={primaryClick}
-                    >
-                      {busy ? '执行中…' : primaryLabel(story.primary)}
-                    </button>
-                  ) : (
-                    <Link to="/app/me/account" className="un-btn un-btn--primary">
-                      {primaryLabel(story.primary)}
-                    </Link>
-                  )
-                ) : null}
-                {story?.secondary === 'contact' ? (
-                  <button
-                    type="button"
-                    className="un-btn un-btn--ghost"
-                    onClick={openHelp}
-                  >
-                    联系管理员
-                  </button>
-                ) : story?.secondary === 'progress' ? (
-                  <Link to="/app/me/account" className="un-btn un-btn--ghost">
-                    查看进度
-                  </Link>
-                ) : null}
-              </div>
-            </section>
-
-            {geometry ? (
-              <Ruler
-                geometry={geometry}
-                failed={story?.tone === 'danger'}
-                running={running}
-              />
-            ) : null}
-
-            {weekDays.length > 0 ? (
-              <section className="un-week" aria-labelledby="un-week-title">
-                <header className="un-week__head">
-                  <h2 id="un-week-title" className="un-week__title">
-                    近 7 天
-                  </h2>
-                  <p className="un-week__summary">
-                    <span className="un-week__count">{weekSuccessDays}</span>
-                    <span className="un-week__of">/{weekDays.length}</span>
-                    <span className="un-week__cap">天全部成功</span>
-                    {streak > 0 ? (
-                      <span className="un-week__streak">· 连续 {streak} 天</span>
-                    ) : null}
-                  </p>
-                </header>
-                <ol className="un-week__days">
-                  {weekDays.map((day) => {
-                    const isToday = day.day === today
-                    const tone = calendarDayTone(day)
-                    const outcome = WEEK_OUTCOME[tone]
-                    return (
-                      <li
-                        key={day.day}
-                        className={cx('un-week__day', isToday && 'is-today')}
-                      >
-                        <Link
-                          to="/app/history"
-                          search={{ day: day.day }}
-                          className="un-week__link"
-                          aria-label={day.day + ' 的记录，' + outcome}
-                        >
-                          <span className="un-week__weekday">{weekdayLabel(day.day)}</span>
-                          <span className="un-week__date un-serif">{day.day.slice(8)}</span>
-                          <span
-                            className={cx('un-week__dot', 'is-' + tone)}
-                            aria-hidden="true"
-                          />
-                        </Link>
-                      </li>
-                    )
-                  })}
-                </ol>
-              </section>
-            ) : null}
-          </div>
-
-          <aside className="un-today__aside" aria-label="账号与提示">
-            <Link
-              to="/app/me/account"
-              className="un-identity uapp-identity un-shared-identity"
-              aria-label="查看签到账号"
-            >
-              <div className="un-identity__head">
-                <span className="un-avatar un-avatar--lg" aria-hidden="true">
-                  {photoUrl ? (
-                    <img src={photoUrl} alt="" className="un-avatar__img" />
-                  ) : (
-                    <span className="un-serif">{monogram(current.name)}</span>
-                  )}
-                </span>
-                <div className="un-identity__name-wrap">
-                  <h2 className="un-identity__name uapp-hero-name">
-                    {displayName(current.name, current.phone_masked)}
-                  </h2>
-                  <span
-                    className={cx(
-                      'un-chip',
-                      'uapp-status',
-                      'un-chip--' + chipTone(userStatusTone(current.status, current.deleted_at !== null)),
-                    )}
-                  >
-                    {userStatusLabel(current.status, current.deleted_at !== null)}
-                  </span>
-                </div>
-              </div>
-              <dl className="un-identity__rows">
-                <div>
-                  <dt>学校</dt>
-                  <dd title={schoolName}>{schoolName}</dd>
-                </div>
-                <div>
-                  <dt>绑定手机</dt>
-                  <dd>{current.phone_masked}</dd>
-                </div>
-                <div>
-                  <dt>预选时间</dt>
-                  <dd>
-                    {chosenText ? chosenText + ' 左右' : '按窗口安排'}
-                  </dd>
-                </div>
-                <div>
-                  <dt>下次执行</dt>
-                  <dd>{nextTitle}</dd>
-                </div>
-              </dl>
-              <span className="un-identity__foot">
-                签到账号 <span aria-hidden="true">›</span>
-              </span>
-            </Link>
-
-            <aside className="un-note">
-              <p className="un-note__label">今日提示</p>
-              <p className="un-note__text">{noteLine(story?.tone, todayState, photo !== null)}</p>
-            </aside>
-          </aside>
-        </div>
-      )}
 
       <Modal
         open={helpOpen}
         onOpenChange={setHelpOpen}
         title="联系管理员"
         returnFocusTo={helpReturnFocus.current}
-        className="un-dialog"
-        description="把账号手机号后四位与失败时间发给部署方管理员；不要发送易班口令。"
+        className="un-dialog vn-dialog"
+        description={helpCopy.description}
         footer={
-          <button
-            type="button"
-            className="un-btn un-btn--secondary"
-            onClick={() => setHelpOpen(false)}
-          >
+          <button type="button" className="vn-btn vn-btn--secondary" onClick={() => setHelpOpen(false)}>
             知道了
           </button>
         }
       >
-        <p className="un-dialog__copy">
-          管理端看不到你的易班口令或完整手机号。遇到持续失败，先重试一次，再把时间告诉管理员。
-        </p>
+        <p className="vn-dialog__copy">管理端看不到你的易班口令或完整手机号。{helpCopy.body}</p>
       </Modal>
-    </div>
-  )
-}
 
-function chipTone(tone: string): string {
-  return tone === 'info' ? 'blue' : tone
-}
-
-function monogram(name: string): string {
-  const first = Array.from(name.trim())[0]
-  return first ?? '我'
-}
-
-function noteLine(
-  tone: string | undefined,
-  todayState: string | null,
-  hasPhoto: boolean,
-): string {
-  if (todayState === 'running') return '正在执行；结果会在几秒内更新，不需要刷新。'
-  if (todayState === 'failed') return '先重试一次；如果仍然失败，把失败时间告诉管理员。'
-  if (tone === 'warning') return '审核或资料处理完成后，系统会按窗口自动开始。'
-  if (tone === 'success') {
-    return hasPhoto
-      ? '现场照片已就绪；签到时间可在「我的」调整。'
-      : '还没有现场照片；可在账号页补一张，供审核时核对。'
-  }
-  return '系统会在每天的时间窗口内自动执行；这里只展示结果。'
-}
-
-function formatDateLine(date: Date): string {
-  const month = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: 'long',
-    day: 'numeric',
-  }).format(date)
-  const weekday = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    weekday: 'long',
-  }).format(date)
-  return month + ' ' + weekday
-}
-
-function Ruler({
-  geometry,
-  failed,
-  running,
-}: {
-  geometry: RulerGeometry
-  failed: boolean
-  running: boolean
-}) {
-  return (
-    <section className="un-ruler uapp-window" aria-labelledby="un-ruler-title">
-      <div className="un-ruler__head">
-        <h2 id="un-ruler-title" className="un-ruler__title">
-          可签到窗口
-        </h2>
-        <p className="un-ruler__range">
-          {geometry.start} – {geometry.end}
-        </p>
-      </div>
-      <div className="un-ruler__track uapp-window-scale">
-        <span
-          className="un-ruler__band"
-          style={{
-            left: geometry.bandLeft + '%',
-            width: geometry.bandWidth + '%',
-          }}
-          aria-hidden="true"
-        />
-        {geometry.nowLeft !== null ? (
-          <span
-            className="un-ruler__now"
-            style={{ left: geometry.nowLeft + '%' }}
-            aria-hidden="true"
-          />
-        ) : null}
-        {geometry.chosenLeft !== null && geometry.chosenText !== null ? (
-          <span
-            className="un-ruler__callout is-chosen"
-            style={{ left: geometry.chosenLeft + '%' }}
-            aria-hidden="true"
-          >
-            {geometry.chosenText}
-          </span>
-        ) : null}
-        {geometry.actualLeft !== null && geometry.actualText !== null ? (
-          <span
-            className="un-ruler__callout is-actual"
-            style={{ left: geometry.actualLeft + '%' }}
-            aria-hidden="true"
-          >
-            {geometry.actualText}
-          </span>
-        ) : null}
-        {geometry.nowLeft !== null ? (
-          <span
-            className="un-ruler__callout is-now"
-            style={{ left: geometry.nowLeft + '%' }}
-            aria-hidden="true"
-          >
-            现在
-          </span>
-        ) : null}
-        {geometry.chosenLeft !== null ? (
-          <span
-            className={cx('un-ruler__pin', 'is-chosen', running && 'is-running')}
-            style={{ left: geometry.chosenLeft + '%' }}
-            aria-hidden="true"
-          />
-        ) : null}
-        {geometry.actualLeft !== null ? (
-          <span
-            className={cx('un-ruler__pin', 'is-actual', failed && 'is-failed')}
-            style={{ left: geometry.actualLeft + '%' }}
-            aria-hidden="true"
-          />
-        ) : null}
-        {geometry.ticks.map((tick) => (
-          <span
-            key={tick.text}
-            className={cx(
-              'un-ruler__tick',
-              'uapp-ruler-tick',
-              tick.major && 'is-major',
-              tick.bound && 'is-bound',
-              tick.left <= 0 && 'is-start',
-              tick.left >= 100 && 'is-end',
-            )}
-            style={{ left: tick.left + '%' }}
-          >
-            <span className="un-ruler__tick-mark" aria-hidden="true" />
-            <span className="un-ruler__tick-text">{tick.text}</span>
-          </span>
-        ))}
-      </div>
-      <div className="un-ruler__legend uapp-window-legend">
-        {geometry.chosenText !== null ? (
-          <span className="un-ruler__legend-item">
-            <span className="un-ruler__key is-chosen" aria-hidden="true" />
-            你选 {geometry.chosenText}
-          </span>
-        ) : (
-          <span className="un-ruler__legend-item is-muted">
-            <span className="un-ruler__key is-chosen" aria-hidden="true" />
-            系统按窗口自动分配
-          </span>
-        )}
-        <span className="un-ruler__legend-item">
-          <span className="un-ruler__key is-actual" aria-hidden="true" />
-          实际 {geometry.actualText ?? '—'}
-        </span>
-        {geometry.nowLeft !== null ? (
-          <span className="un-ruler__legend-item is-muted">
-            <span className="un-ruler__key is-now" aria-hidden="true" />
-            现在
-          </span>
-        ) : null}
-      </div>
-    </section>
+      <Modal
+        open={evidenceOpen}
+        onOpenChange={setEvidenceOpen}
+        title="今天的时间证据"
+        returnFocusTo={evidenceReturnFocus.current}
+        className="un-dialog vn-dialog"
+        description="只展示脱敏后的执行结果，不包含平台原文、验证码或凭据。"
+        footer={
+          <button type="button" className="vn-btn vn-btn--secondary" onClick={() => setEvidenceOpen(false)}>
+            关闭
+          </button>
+        }
+      >
+        <dl className="vn-dialog__rows">
+          <div>
+            <dt>状态</dt>
+            <dd>{copy.label ?? '自动签到'}</dd>
+          </div>
+          <div>
+            <dt>设定时间</dt>
+            <dd className="tnum">{chosenText ?? '按窗口安排'}</dd>
+          </div>
+          <div>
+            <dt>窗口</dt>
+            <dd className="tnum">{windowText || '—'}</dd>
+          </div>
+          <div>
+            <dt>实际 / 最后尝试</dt>
+            <dd className="tnum">{actualText}</dd>
+          </div>
+          <div>
+            <dt>尝试次数</dt>
+            <dd className="tnum">{attempts !== null ? attempts + ' 次' : '—'}</dd>
+          </div>
+          {todayState === 'failed' && diagnosticItem?.next_retry_at && !closed ? (
+            <div>
+              <dt>下次重试</dt>
+              <dd className="tnum">{formatClock(diagnosticItem.next_retry_at)}</dd>
+            </div>
+          ) : null}
+        </dl>
+        <p className="vn-dialog__copy">{suggestionLine(suggestion, todayState === 'failed', closed)}</p>
+      </Modal>
+    </>
   )
 }

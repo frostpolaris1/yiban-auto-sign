@@ -4,6 +4,14 @@
  */
 
 @font-face {
+  font-family: "Fraunces Num";
+  src: url("/fonts/Fraunces-num.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Noto Sans SC";
   src: url("/fonts/NotoSansSC-VF-subset.woff2") format("woff2");
   font-weight: 100 900;
@@ -11,50 +19,19 @@
   font-display: swap;
 }
 
-@font-face {
-  font-family: "Fraunces";
-  src: url("/fonts/Fraunces-subset.woff2") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
 .un-root {
   min-height: 100dvh;
-  background-color: var(--un-canvas);
-  background-image:
-    radial-gradient(1100px 520px at 16% -8%, color-mix(in srgb, var(--un-pearl-b) 38%, transparent), transparent 64%),
-    radial-gradient(900px 460px at 88% 0%, color-mix(in srgb, var(--un-pearl-a) 26%, transparent), transparent 60%),
-    radial-gradient(760px 520px at 100% 100%, color-mix(in srgb, var(--un-pearl-c) 18%, transparent), transparent 66%);
-  background-repeat: no-repeat;
+  background: var(--un-canvas);
   color: var(--un-ink);
   font-family: var(--un-font-sans);
   font-size: var(--un-text-body);
   line-height: var(--un-leading-body);
   font-weight: 400;
-  letter-spacing: 0.005em;
+  letter-spacing: 0;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   isolation: isolate;
-}
-
-.un-root::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-image:
-    radial-gradient(circle at 1px 1px, var(--un-ink) 0.45px, transparent 0.55px),
-    radial-gradient(circle at 3px 2px, var(--un-ink) 0.32px, transparent 0.46px);
-  background-size: 4px 4px, 7px 7px;
-  opacity: var(--un-grain-opacity);
-  mix-blend-mode: multiply;
-}
-
-:root[data-theme="dark"] .un-root::before {
-  mix-blend-mode: screen;
 }
 
 .un-root *,
@@ -104,7 +81,7 @@
   color: var(--un-ink);
 }
 
-.un-root :focus-visible {
+:is(.un-root, .un-dialog) :focus-visible {
   outline: 2px solid var(--un-focus);
   outline-offset: 3px;
 }
@@ -142,10 +119,10 @@
 }
 
 .un-serif {
-  font-family: var(--un-font-serif);
+  font-family: var(--un-font-sans);
   font-variant-numeric: lining-nums tabular-nums;
   font-feature-settings: "lnum" 1, "tnum" 1;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.03em;
 }
 
 .un-mono {
@@ -186,13 +163,10 @@
 @media (max-width: 767px) {
   .un-root {
     font-size: var(--un-text-body);
-    background-image:
-      radial-gradient(700px 380px at 50% -10%, color-mix(in srgb, var(--un-pearl-b) 34%, transparent), transparent 68%),
-      radial-gradient(520px 360px at 110% 4%, color-mix(in srgb, var(--un-pearl-a) 22%, transparent), transparent 70%);
   }
 
   .un-container {
-    width: min(100% - 40px, var(--un-container));
+    width: min(100% - 32px, var(--un-container));
   }
 }
 
@@ -205,4 +179,13 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* 原生控件跟随主题；token 文件只放自定义属性（token-gate 约定） */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }

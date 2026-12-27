@@ -11,24 +11,23 @@
  * 顶栏与底栏都不使用玻璃、发光或胶囊堆叠；状态只靠字重、细线与雾蓝。
  */
 
-import { useEffect, type MouseEvent } from 'react'
+import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react'
 import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { Icon } from '@/components/ui/Icon'
-import { cx } from '@/lib/cx'
 import { useMe, useSessionExpired } from '@/lib/session'
 import { originFromEvent, useTheme } from '@/lib/theme'
-import { withViewTransition } from './lib/viewTransition'
 
 type NavItem = {
   to: '/app' | '/app/history' | '/app/me'
   label: string
   title: string
+  icon: 'home' | 'calendar' | 'user'
 }
 
 const NAV: readonly NavItem[] = [
-  { to: '/app', label: '今天', title: '今天' },
-  { to: '/app/history', label: '记录', title: '记录' },
-  { to: '/app/me', label: '我的', title: '我的' },
+  { to: '/app', label: '今天', title: '今天', icon: 'home' },
+  { to: '/app/history', label: '记录', title: '记录', icon: 'calendar' },
+  { to: '/app/me', label: '我的', title: '我的', icon: 'user' },
 ]
 
 const TITLES: Record<string, string> = {
@@ -44,7 +43,7 @@ const TITLES: Record<string, string> = {
 function titleFor(pathname: string): string {
   if (TITLES[pathname]) return TITLES[pathname]
   if (pathname.startsWith('/app/history')) return '记录'
-  if (pathname.startsWith('/app/me')) return '我的'
+  if (pathname.startsWith('/app/me')) return '账号'
   return '签到助手'
 }
 
@@ -83,9 +82,16 @@ export function UserNextShell() {
   const meQuery = useMe()
   const expired = useSessionExpired()
   const { theme, toggleTheme } = useTheme()
+  /* 点击即置位：指示丸从按下那一刻开始滑，不等路由渲染完再动。 */
+  const [pendingTo, setPendingTo] = useState<string | null>(null)
 
   useEffect(() => {
     document.title = `${titleFor(pathname)} · 签到助手`
+  }, [pathname])
+
+  /* 路由落地后交还给真实地址，避免点空或跳转失败时指示丸停在错的位置。 */
+  useEffect(() => {
+    setPendingTo(null)
   }, [pathname])
 
   if (meQuery.isPending) return <ShellLoading />
@@ -104,10 +110,12 @@ export function UserNextShell() {
   if (me.role !== 'user') return <Navigate to="/" replace />
 
   const nextTheme = theme === 'dark' ? '浅色' : '深色'
-  const pageTitle = titleFor(pathname)
+  const routeTo = NAV.find((item) => navActive(item, pathname))?.to ?? NAV[0].to
+  const activeTo = pendingTo ?? routeTo
+  const activeIndex = Math.max(0, NAV.findIndex((item) => item.to === activeTo))
 
   return (
-    <div className="un-root uapp">
+    <div className="un-root uapp sl-scope">
       <a className="un-skip uapp-skip" href="#uapp-main">
         跳到正文
       </a>
@@ -116,34 +124,24 @@ export function UserNextShell() {
         <div className="un-container un-bar__inner">
           <div className="un-bar__brand-group">
             <Link to="/app" className="un-brand uapp-brand" aria-label="签到助手 · 今天">
-              <Icon name="scrollText" size={20} className="un-brand__glyph" />
+              <Icon name="check" size={20} className="un-brand__glyph" />
               <span className="un-brand__text">签到助手</span>
             </Link>
-            <span className="un-bar__page-title" aria-hidden="true">
-              {pageTitle}
-            </span>
           </div>
 
+          {/* 桌面与横屏平板用顶栏页签；窄屏由 nav.css 收起，只留底部胶囊。 */}
           <nav className="un-nav uapp-top-nav" aria-label="主导航">
-            {NAV.map((item) => {
-              const active = navActive(item, pathname)
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  className={cx('un-nav__link', 'uapp-top-link', active && 'active')}
-                  activeOptions={{ exact: item.to !== '/app/me' }}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={(event) => {
-                    if (active || !plainLeftClick(event)) return
-                    event.preventDefault()
-                    withViewTransition('page', () => navigate({ to: item.to }))
-                  }}
-                >
-                  {item.label}
-                </Link>
-              )
-            })}
+            {NAV.map((item) => (
+              <Link
+                key={item.to}
+                to={item.to}
+                className="un-nav__link"
+                activeOptions={{ exact: item.to !== '/app/me' }}
+                aria-current={item.to === activeTo ? 'page' : undefined}
+              >
+                {item.label}
+              </Link>
+            ))}
           </nav>
 
           <div className="un-bar__actions uapp-bar-actions">
@@ -157,20 +155,6 @@ export function UserNextShell() {
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
             </button>
 
-            <Link
-              to="/app/me"
-              className="un-avatar-link"
-              aria-label="打开我的档案"
-              onClick={(event) => {
-                if (pathname === '/app/me' || !plainLeftClick(event)) return
-                event.preventDefault()
-                withViewTransition('identity', () => navigate({ to: '/app/me' }))
-              }}
-            >
-              <span className="un-avatar un-avatar--sm" aria-hidden="true">
-                我
-              </span>
-            </Link>
           </div>
         </div>
       </header>
@@ -179,7 +163,7 @@ export function UserNextShell() {
         <div className="un-container">
           {me.must_change_password ? (
             <div className="un-notice" role="status">
-              <span>登录口令需要重置。</span>
+              <span>本站登录密码需要重置。</span>
               <Link to="/app/me/password" className="un-link">
                 去修改
               </Link>
@@ -190,28 +174,52 @@ export function UserNextShell() {
         </div>
       </main>
 
-      <nav className="un-bottom uapp-bottom" aria-label="主导航">
-        {NAV.map((item) => {
-          const active = navActive(item, pathname)
+      <nav
+        className="sl-capsule"
+        aria-label="主导航"
+        style={{
+          '--sl-nav-index': String(activeIndex),
+          '--sl-nav-count': String(NAV.length),
+          /* 白字层要反向退同样的格数：父 +1 格、子 -1 格，位移之和恒为 0 */
+          '--sl-on-shift': (-activeIndex * 100) / NAV.length + '%',
+        } as CSSProperties}
+      >
+        <span className="sl-capsule__pill" aria-hidden="true">
+          {/* 同一排图标与标签在丸内再画一遍：丸内恒纯白、丸外恒次要色，
+              父子用同一条弹簧反向走，逐帧必然重合。 */}
+          <span className="sl-capsule__onrow">
+            {NAV.map((item) => (
+              <span key={item.to} className="sl-capsule__item sl-capsule__item--on">
+                <Icon name={item.icon} size={20} />
+                <span className="sl-capsule__label">{item.label}</span>
+              </span>
+            ))}
+          </span>
+        </span>
+        {NAV.map((item, index) => {
+          const active = item.to === activeTo
           return (
             <Link
               key={item.to}
               to={item.to}
-              className={cx('un-bottom__item', 'uapp-tab', active && 'active')}
+              className="sl-capsule__item"
               activeOptions={{ exact: item.to !== '/app/me' }}
               aria-current={active ? 'page' : undefined}
               onClick={(event) => {
                 if (active || !plainLeftClick(event)) return
                 event.preventDefault()
-                withViewTransition('page', () => navigate({ to: item.to }))
+                setPendingTo(item.to)
+                /* 不走整页叠化：根快照会连底栏一起淡入淡出，
+                   中途出现两个指示丸重影；指示丸自己滑过去就够了。 */
+                void navigate({ to: item.to })
               }}
             >
-              <span className="un-bottom__dot" aria-hidden="true" />
-              <span className="un-bottom__label">{item.label}</span>
+              <Icon name={item.icon} size={20} />
+              <span className="sl-capsule__label">{item.label}</span>
+              <span className="un-sr-only">{index + 1} / {NAV.length}</span>
             </Link>
           )
         })}
-      </nav>
-    </div>
+      </nav>    </div>
   )
 }

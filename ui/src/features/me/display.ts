@@ -162,9 +162,17 @@ export function windowGeometry(
  * 判据取业务钟（Asia/Shanghai）当天的当前分钟，与 `todayKey` 同一时区来源，
  * 不读机器时区。窗口起点尚未到（`now < start`）即今天还能签。
  *
+ * **当天已经签成，就必须说「明天」。** 早签（设定 06:45，06:31 就完成）之后，
+ * 窗口与偏移都还没过，只看时钟会写「今天 06:45」——那天不会再有第二次执行。
+ * 调用方拿到当日成功事实时传 signedToday，本函数不自己猜。
+ *
  * 下游只把它当提示，不参与任何调度：执行时刻由窗口与平台决定。
  */
-export function nextRunText(pref: TimePref | undefined, now: Date = new Date()): string {
+export function nextRunText(
+  pref: TimePref | undefined,
+  now: Date = new Date(),
+  signedToday = false,
+): string {
   const start = pref?.window ? clockMinutes(pref.window.start) : null
   if (start === null) {
     if (!pref?.window) return '明天早上'
@@ -175,7 +183,7 @@ export function nextRunText(pref: TimePref | undefined, now: Date = new Date()):
   const hour = String(Math.floor(minutes / 60)).padStart(2, '0')
   const minute = String(minutes % 60).padStart(2, '0')
   const clock = `${hour}:${minute}`
-  return businessNowMinutes(now) <= minutes ? `今天 ${clock} 左右` : `明天 ${clock} 左右`
+  return !signedToday && businessNowMinutes(now) <= minutes ? `今天 ${clock}` : `明天 ${clock}`
 }
 
 /** 业务钟（Asia/Shanghai）当天的分钟数；不读机器时区。 */
@@ -188,6 +196,36 @@ function businessNowMinutes(now: Date): number {
   }).formatToParts(now)
   const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? '0')
   return pick('hour') * 60 + pick('minute')
+}
+
+/**
+ * 账号卡与事实行的“下一次”口径：状态先于时间。
+ *
+ * 暂停、待审核、被驳回、凭据失效时不再显示一个不会发生的签到时刻，
+ * 避免用户刚暂停就看见“明天 06:45”而以为操作没生效。
+ * 仅 active 账号走 nextRunText 的今天/明天计算；当天已签成时结果落到「明天」。
+ */
+export function nextRunSummary(
+  status: AccountStatus | undefined,
+  deleted: boolean,
+  pref: TimePref | undefined,
+  signedToday = false,
+): string {
+  if (deleted) return '已移除'
+  switch (status) {
+    case 'pending':
+      return '审核通过后自动开始'
+    case 'rejected':
+      return '修改资料后重审'
+    case 'paused_admin':
+      return '管理员已暂停'
+    case 'paused_user':
+      return '已暂停'
+    case 'credential_error':
+      return '更新易班口令后继续'
+    default:
+      return nextRunText(pref, new Date(), signedToday)
+  }
 }
 
 export type HomeTone = 'success' | 'warning' | 'danger' | 'info'
@@ -229,7 +267,7 @@ export function homeState(
   if (deleted) {
     return {
       title: '账号已删除',
-      note: '7 天内可以恢复；恢复后继续自动签到。',
+      note: '账号已移除；可自助恢复，恢复后从下一次开始。',
       time: null,
       tone: 'info',
       primary: 'restore',

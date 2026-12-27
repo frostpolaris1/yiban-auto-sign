@@ -13,7 +13,6 @@
 
 import { useEffect, useState } from 'react'
 import { Alert } from '@/components/ui/Alert'
-import { PasswordInput } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 
 type ReauthDialogProps = {
@@ -44,9 +43,13 @@ export function ReauthDialog({
   danger = false,
 }: ReauthDialogProps) {
   const [password, setPassword] = useState('')
+  const [visible, setVisible] = useState(false)
 
   useEffect(() => {
-    if (!open) setPassword('')
+    if (!open) {
+      setPassword('')
+      setVisible(false)
+    }
   }, [open])
 
   return (
@@ -56,11 +59,12 @@ export function ReauthDialog({
       title={title}
       returnFocusTo={returnFocusTo}
       description={description}
+      className="un-dialog"
       footer={
         <>
           <button
             type="button"
-            className="uapp-button uapp-button--ghost"
+            className="un-btn un-btn--ghost"
             disabled={pending}
             onClick={() => onOpenChange(false)}
           >
@@ -69,7 +73,7 @@ export function ReauthDialog({
           <button
             type="submit"
             form="uapp-reauth-form"
-            className={danger ? 'uapp-button uapp-button--danger' : 'uapp-button uapp-button--primary'}
+            className={danger ? 'un-btn un-btn--danger' : 'un-btn un-btn--primary'}
             disabled={pending || password.trim() === ''}
           >
             {pending ? '处理中…' : confirmLabel}
@@ -86,15 +90,31 @@ export function ReauthDialog({
           onConfirm(password)
         }}
       >
-        <PasswordInput
-          id="uapp-reauth-password"
-          label="本站登录口令"
-          name="current_password"
-          autoComplete="current-password"
-          placeholder="输入你登录本站用的口令"
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-        />
+        <div className="un-field">
+          <label className="un-field__label" htmlFor="uapp-reauth-password">本站登录密码</label>
+          <div className="un-field__control">
+            <input
+              id="uapp-reauth-password"
+              className="un-input"
+              autoFocus
+              type={visible ? 'text' : 'password'}
+              name="current_password"
+              autoComplete="current-password"
+              placeholder="输入你登录本站用的密码"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+            <button
+              type="button"
+              className="un-field__reveal"
+              aria-label={visible ? '隐藏本站登录密码' : '显示本站登录密码'}
+              aria-pressed={visible}
+              onClick={() => setVisible((value) => !value)}
+            >
+              {visible ? '隐藏' : '显示'}
+            </button>
+          </div>
+        </div>
         {error ? (
           <div className="uapp-alert-block">
             <Alert tone="danger">{error}</Alert>

@@ -719,11 +719,13 @@ const USER_APP_VIEWS = [
 /** 用户端新壳的视觉锚点：等真实数据态，不把骨架拍进基线。 */
 async function expectUserAppData(page: Page, name: (typeof USER_APP_VIEWS)[number]['name']) {
   if (name === 'today') {
-    await expect(page.locator('.un-result__clock')).toHaveText('07:02')
+    // 锚今天页的时钟：旧选择器 .un-result__clock 已不存在于 d-hero 结构，改成实际的 d-hero__time。
+    await expect(page.locator('.d-hero__time')).toHaveText('07:02')
   } else if (name === 'records') {
     await expect(page.locator('.un-day-card')).toContainText('东区宿舍')
   } else if (name === 'me') {
-    await expect(page.locator('.un-stats')).toContainText('30')
+    // 近 30 天统计按设计只在「记录」页出现，我的页改为锚账号名，仍等价于“数据已就位”。
+    await expect(page.locator('.vn-me__account-name')).toContainText('东区宿舍')
   } else if (name === 'account') {
     await expect(page.getByRole('heading', { name: '资料' })).toBeVisible()
   } else if (name === 'account-new') {
@@ -794,7 +796,7 @@ test('user app has no horizontal overflow at four widths', async ({ page }) => {
     await mockUserAppApi(page, { role: 'user' })
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
     await page.goto('/app')
-    await expect(page.locator('.un-result__clock')).toHaveText('07:02')
+    await expect(page.locator('.d-hero__time')).toHaveText('07:02')
     const overflow = await page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,
       inner: window.innerWidth,

@@ -345,9 +345,15 @@ test('auth: the portrait backdrop hands over to the desktop split at 901', async
   await expect(page.locator('.auth-aside .auth-brand')).toBeVisible()
   const split = await page.locator('.auth-aside').boundingBox()
   expect(split).not.toBeNull()
-  // 桌面分栏：左栏占屏约三成（实测 436/901=0.48），天空退进这一列，不再铺满视口。
+  // 桌面分栏：左栏占屏约一半（实测 461/901=0.51），天空退进这一列，不再铺满视口。
   expect(split!.width / 901).toBeGreaterThan(0.25)
   expect(split!.width / 901).toBeLessThan(0.55)
+  // 通栏：两栏各自贴到视口边缘，中间没有外框留白。984px 纸面卡曾把两侧各留 24px+，
+  // 只在桌面 ≥901 出现，遍历式截图能拍到、但这道断言负责把「又收成卡」挡在合并前。
+  expect(split!.x).toBe(0)
+  const mainBox = await page.locator('.auth-main').boundingBox()
+  expect(mainBox).not.toBeNull()
+  expect(mainBox!.x + mainBox!.width).toBeCloseTo(901, 0)
   const splitSky = await page.locator('.auth-sky').boundingBox()
   expect(splitSky).not.toBeNull()
   expect(splitSky!.width).toBeLessThan(901 * 0.55)
