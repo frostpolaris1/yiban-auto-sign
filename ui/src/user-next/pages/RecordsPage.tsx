@@ -212,6 +212,7 @@ export function RecordsPage({
   const [filter, setFilter] = useState<DayFilter>('all')
   const [monthExpanded, setMonthExpanded] = useState(false)
   const [exportNote, setExportNote] = useState('')
+  const [pickTick, setPickTick] = useState(0)
   const lastSelected = useRef(selected)
   const exportTimer = useRef<number | undefined>(undefined)
 
@@ -290,42 +291,51 @@ export function RecordsPage({
   const dayRef = useRef<HTMLElement>(null)
   const scrollOnPick = useRef(false)
   const initialScrollDone = useRef(false)
+  const scrollTimer = useRef<number | undefined>(undefined)
+
+  const scrollToDay = (delay: number) => {
+    if (!window.matchMedia('(max-width: 959px)').matches) return
+    const target = dayRef.current
+    if (!target) return
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (scrollTimer.current) window.clearTimeout(scrollTimer.current)
+    scrollTimer.current = window.setTimeout(() => {
+      scrollTimer.current = undefined
+      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+    }, delay)
+  }
 
   const pick = (next: string) => {
     if (next > today) return
     if (monthOf(next) !== month) setMonth(monthOf(next))
     scrollOnPick.current = true
     onDayChange(next)
+    // 重点击同一天时 selected 不变；用 tick 确保滚动反馈仍然触发。
+    setPickTick((value) => value + 1)
   }
 
   useEffect(() => {
     if (!scrollOnPick.current) return
     scrollOnPick.current = false
-    if (!window.matchMedia('(max-width: 900px)').matches) return
-    const target = dayRef.current
-    if (!target) return
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const timer = globalThis.setTimeout(() => {
-      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
-    }, 120)
-    return () => globalThis.clearTimeout(timer)
-  }, [selected])
+    scrollToDay(120)
+  }, [selected, pickTick])
 
   // 从“查看当天记录”带 ?day= 进来时，首屏直接落到当天明细，
   // 而不是停在月历上让用户自己往下找。
   useEffect(() => {
     if (initialScrollDone.current) return
     if (!new URLSearchParams(window.location.search).get('day')) return
-    if (!window.matchMedia('(max-width: 900px)').matches) return
+    if (!window.matchMedia('(max-width: 959px)').matches) return
+    if (!dayRef.current) return
     initialScrollDone.current = true
-    const target = dayRef.current
-    if (!target) return
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const timer = globalThis.setTimeout(() => {
-      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
-    }, 160)
-    return () => globalThis.clearTimeout(timer)
+    scrollToDay(160)
   }, [selected])
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimer.current) window.clearTimeout(scrollTimer.current)
+    }
+  }, [])
 
   const goMonth = (delta: number) => {
     const next = shiftMonth(month, delta)

@@ -377,36 +377,6 @@ export function MePage() {
                   </span>
                   <Icon name="chevronRight" size={16} className="vn-row__chevron" />
                 </Link>
-                <Link
-                  to={account ? '/app/me/account' : '/app/me/account/new'}
-                  hash={
-                    account && account.deleted_at !== null
-                      ? 'restore'
-                      : account
-                        ? 'credentials'
-                        : undefined
-                  }
-                  className="vn-row"
-                >
-                  <span className="vn-row__icon"><Icon name="key" size={18} /></span>
-                  <span className="vn-row__copy">
-                    <span className="vn-row__label">
-                      {!account
-                        ? '连接易班账号'
-                        : account.deleted_at !== null
-                          ? '恢复签到账号'
-                          : '易班口令与资料'}
-                    </span>
-                    <span className="vn-row__sub">
-                      {!account
-                        ? '绑定后可管理易班口令与资料'
-                        : account.deleted_at !== null
-                          ? '恢复后可更新易班口令与资料'
-                          : '在账号页更新、验证或改手机号'}
-                    </span>
-                  </span>
-                  <Icon name="chevronRight" size={16} className="vn-row__chevron" />
-                </Link>
                 <button
                   type="button"
                   className="vn-row vn-row--button"

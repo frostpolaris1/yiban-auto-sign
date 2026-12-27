@@ -453,12 +453,6 @@
   white-space: nowrap;
 }
 
-/* ---- 图例「无记录」圆点太淡：小图形按 3:1 给 ---- */
-.sl-scope .un-cal__legend .is-none,
-.sl-scope .vn-cal__legend .is-none {
-  background: var(--un-c-line-strong);
-}
-
 /* ---- 卡距全站统一：桌面 20，移动 20 ---- */
 .sl-scope .vn-me__main,
 .sl-scope .vn-me__side,
@@ -483,6 +477,15 @@
   .sl-scope .vn-records__layout,
   .sl-scope .vn-me__grid {
     gap: 20px;
+  }
+
+  /* 记录页单列断点与其余 user-next 页面对齐到 959：窄屏当日明细落到月历下方。 */
+  .sl-scope .vn-records__layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sl-scope .vn-day {
+    position: static;
   }
 }
 
@@ -636,4 +639,46 @@
   border-radius: var(--un-t-r-sm);
   padding-left: 10px;
   padding-right: 10px;
+}
+
+/* 移动端首卡：圆环缩到短屏档、收紧间距，并隐藏与首行/底栏重复的图例。
+   只在常规移动高度（>720）生效：≤720 已有短屏重排，避免两套规则互相覆盖。 */
+@media (max-width: 640px) and (min-height: 721px) {
+  .sl-scope .d-today-page .d-stage__grid {
+    gap: 12px;
+    padding: 16px 16px 12px;
+  }
+
+  .sl-scope .d-today-page .d-stage__dial {
+    padding-top: 10px;
+  }
+
+  .sl-scope .d-today-page .d-chrono {
+    width: 176px;
+  }
+
+  .sl-scope .d-today-page .d-chrono__dial {
+    width: 176px;
+    height: 153px;
+  }
+
+  .sl-scope .d-today-page .d-chrono__caption {
+    display: none;
+  }
+
+  .sl-scope .d-today-page .d-hero__clock {
+    margin-top: 10px;
+  }
+
+  .sl-scope .d-today-page .d-hero__ev {
+    margin-top: 8px;
+  }
+
+  .sl-scope .d-today-page .d-hero__acts {
+    margin-top: 12px;
+  }
+
+  .sl-scope .d-today-page .d-spec {
+    padding: 9px 12px;
+  }
 }

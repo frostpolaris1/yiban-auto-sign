@@ -1674,31 +1674,48 @@
   position: absolute;
   bottom: 9px;
   left: 50%;
-  width: 5px;
-  height: 5px;
+  display: block;
+  width: 6px;
+  height: 6px;
+  border: 0 solid transparent;
   border-radius: 50%;
   background: var(--un-line-strong);
   transform: translateX(-50%);
 }
 
+/* 五种状态用形状＋颜色双编码：圆 / 菱形 / 横条 / 空心环 / 空心方。
+   形状与图例共用同一组类名；不只靠颜色区分。 */
 .vn-cal__dot.is-success {
+  border-radius: 50%;
   background: var(--un-success);
 }
 
 .vn-cal__dot.is-danger {
+  border-radius: 0;
   background: var(--un-danger);
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
 }
 
 .vn-cal__dot.is-warning {
+  width: 10px;
+  height: 3px;
+  border-radius: 999px;
   background: var(--un-warning);
 }
 
 .vn-cal__dot.is-pending {
-  background: var(--un-pending);
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--un-pending);
+  border-radius: 50%;
+  background: transparent;
 }
 
+/* 无记录空心方：边框用 line-strong 令牌，格子与图例同一事实源，非文本对比 ≥3:1。 */
 .vn-cal__dot.is-none {
-  background: var(--un-line-strong);
+  border: 1px solid var(--un-c-line-strong);
+  border-radius: 1px;
+  background: transparent;
 }
 
 .vn-cal__legend {
@@ -1722,8 +1739,7 @@
 .vn-cal__legend .vn-cal__dot {
   position: static;
   display: inline-block;
-  width: 5px;
-  height: 5px;
+  flex: none;
   transform: none;
 }
 
@@ -2107,14 +2123,7 @@
 }
 
 @media (max-width: 899px) {
-  .vn-records__layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .vn-day {
-    position: static;
-  }
-
+  /* 栅格已由 ledger.css 在 ≤959px 统一收成单列；这里只保留月列表高度。 */
   .vn-month__list {
     max-height: 340px;
   }
@@ -2195,8 +2204,6 @@
 
   .vn-cal__dot {
     bottom: 6px;
-    width: 4px;
-    height: 4px;
   }
 
   .vn-cal__legend {

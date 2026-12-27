@@ -111,6 +111,40 @@ test('today success shows the calm result, chosen time and 7-day strip', async (
   expect(overflow.scroll).toBe(overflow.inner)
 })
 
+test('today hero fits the first screen on mobile', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/app')
+  await expect(page.locator('.d-stage')).toBeVisible()
+
+  const metrics = await page.evaluate(() => {
+    const rect = (selector: string) => {
+      const el = document.querySelector(selector)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { top: r.top, bottom: r.bottom, height: r.height }
+    }
+    return {
+      stage: rect('.d-stage'),
+      weekHead: rect('.d-week .d-panel__head'),
+      capsule: rect('.sl-capsule'),
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    }
+  })
+  expect(metrics.overflow).toBe(0)
+  expect(metrics.stage).not.toBeNull()
+  expect(metrics.stage?.height).toBeLessThanOrEqual(540)
+  expect(metrics.weekHead).not.toBeNull()
+  expect(metrics.capsule).not.toBeNull()
+  expect((metrics.weekHead as { bottom: number }).bottom).toBeLessThanOrEqual(
+    (metrics.capsule as { top: number }).top,
+  )
+  // 信息不丢：三格事实仍在，移动端隐藏的是重复的盘下图例。
+  await expect(page.locator('.d-spec')).toHaveCount(3)
+  await expect(page.locator('.d-hero__time')).toHaveText('07:02')
+  await expect(page.locator('.d-chrono__caption')).toBeHidden()
+})
+
 test('today failure shows the retry action only when suggested', async ({ page }) => {
   await mockUserAppApi(page, {
     role: 'user',
@@ -141,10 +175,15 @@ test('today failure shows the retry action only when suggested', async ({ page }
     ],
   })
   await page.clock.setFixedTime(new Date('2026-11-11T07:30:00+08:00'))
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/app')
 
   await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
   await expect(page.locator('.d-hero__acts')).toContainText('再试一次')
+  await expect(page.getByRole('button', { name: '再试一次' })).toBeInViewport()
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBe(0)
   // 下一次自动重试时间必须写在首屏，而不是只在日志里。
   await expect(page.locator('.d-spec__val').last()).toContainText('07:20')
   // 时线方向：07:20 已经发生（实心），07:50 还没到（空心）。
@@ -198,13 +237,17 @@ test('today pending account shows review state and no retry', async ({ page }) =
     signStatus: [],
     diagnostics: [],
   })
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/app')
 
   await expect(page.locator('.d-status-pill')).toHaveText('账号正在审核')
   await expect(page.locator('.d-hero__acts')).not.toContainText('再试一次')
   // 审核期间不假装「等待签到」：表盘不出现。
   await expect(page.locator('.d-chrono')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '查看进度' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '查看进度' })).toBeInViewport()
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBe(0)
 })
 
 test('today empty account shows create action', async ({ page }) => {
@@ -395,6 +438,245 @@ test('records and me agree on pending, skipped and mixed days', async ({ page })
   // 30 天聚合已收进「记录」页，这里不再重复校验热力条。
 })
 
+test('records day pick brings the detail into view on narrow layouts', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/app/history')
+  await expect(page.locator('.vn-day')).toContainText('11月11日')
+  const initial = await page.locator('.vn-day').boundingBox()
+  expect(initial?.y ?? 0).toBeGreaterThan(844)
+
+  await page.locator('.un-cal__cell[data-day="2026-11-03"]').click()
+  await expect(page).toHaveURL(/day=2026-11-03/)
+  await expect
+    .poll(async () => {
+      const box = await page.locator('.vn-day').boundingBox()
+      return box !== null && box.y >= 60 && box.y <= 260
+    })
+    .toBe(true)
+
+  // 同一天重点击也要把明细重新带回视口。
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+  await page.locator('.un-cal__cell[data-day="2026-11-03"]').click()
+  await expect
+    .poll(async () => {
+      const box = await page.locator('.vn-day').boundingBox()
+      return box !== null && box.y >= 60 && box.y <= 260
+    })
+    .toBe(true)
+
+  // 换月：点邻月格会切月并把当月明细带回视口。
+  await page.locator('.un-cal__cell[data-day="2026-10-31"]').click()
+  await expect(page).toHaveURL(/day=2026-10-31/)
+  await expect(page.locator('.un-cal__month')).toContainText('2026年10月')
+  await expect
+    .poll(async () => {
+      const box = await page.locator('.vn-day').boundingBox()
+      return box !== null && box.y >= 60 && box.y <= 260
+    })
+    .toBe(true)
+
+  // 900–959 同样是窄布局：单列 + 选日后滚动到明细。
+  await page.setViewportSize({ width: 920, height: 844 })
+  await page.goto('/app/history')
+  await expect(page.locator('.vn-day')).toBeVisible()
+  const columns = await page
+    .locator('.vn-records__layout')
+    .evaluate((el) => getComputedStyle(el).gridTemplateColumns)
+  expect(columns.trim().split(/\s+/)).toHaveLength(1)
+  const before920 = await page.locator('.vn-day').boundingBox()
+  expect(before920?.y ?? 0).toBeGreaterThan(844)
+  await page.locator('.un-cal__cell[data-day="2026-11-04"]').click()
+  await expect
+    .poll(async () => {
+      const box = await page.locator('.vn-day').boundingBox()
+      return box !== null && box.y >= 60 && box.y <= 260
+    })
+    .toBe(true)
+
+  // ≥960 桌面双栏不强制滚动。
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/app/history')
+  await page.locator('.un-cal__cell[data-day="2026-11-05"]').click()
+  await expect(page).toHaveURL(/day=2026-11-05/)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
+test('records deep link lands on the day detail and future days stay inert', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/app/history?day=2026-11-09')
+
+  await expect(page.locator('.vn-day')).toContainText('11月9日')
+  await expect
+    .poll(async () => {
+      const box = await page.locator('.vn-day').boundingBox()
+      return box !== null && box.y >= 60 && box.y <= 260
+    })
+    .toBe(true)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+  const future = page.locator('.un-cal__cell[data-day="2026-11-12"]')
+  await expect(future).toHaveAttribute('aria-disabled', 'true')
+  await future.click({ force: true })
+  await page.waitForTimeout(250)
+  await expect(page).toHaveURL(/day=2026-11-09/)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await expect(page.locator('.vn-day')).toContainText('11月9日')
+})
+
+test('records calendar marks use distinct shapes and colors, legend matches', async ({ page }) => {
+  await mockUserAppApi(page, {
+    role: 'user',
+    calendarDays: {
+      '2026-11-06': {},
+      '2026-11-07': { failed: 1 },
+      '2026-11-08': { skipped: 1 },
+      '2026-11-09': { unknown: 1 },
+    },
+  })
+  const classes = ['is-success', 'is-danger', 'is-warning', 'is-pending', 'is-none']
+  const cellDays: Record<string, string> = {
+    'is-success': '2026-11-11',
+    'is-danger': '2026-11-07',
+    'is-warning': '2026-11-08',
+    'is-pending': '2026-11-09',
+    'is-none': '2026-11-06',
+  }
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1440, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await page.goto('/app/history')
+    await expect(page.locator('.un-cal__cell[data-day="2026-11-06"]')).toBeVisible()
+
+    const readStyles = () =>
+      page.evaluate(
+        ({ names, days }) => {
+          const read = (el: Element | null) => {
+            if (!el) return null
+            const s = getComputedStyle(el)
+            const color =
+              s.backgroundColor === 'rgba(0, 0, 0, 0)' ? s.borderTopColor : s.backgroundColor
+            return {
+              shape: [s.width, s.height, s.borderRadius, s.borderTopWidth, s.clipPath].join('|'),
+              color,
+            }
+          }
+          const cells: Record<string, { shape: string; color: string } | null> = {}
+          const legend: Record<string, { shape: string; color: string } | null> = {}
+          for (const name of names) {
+            cells[name] = read(
+              document.querySelector(`.un-cal__cell[data-day="${days[name]}"] .vn-cal__dot`),
+            )
+            legend[name] = read(document.querySelector('.vn-cal__legend .vn-cal__dot.' + name))
+          }
+          return {
+            cells,
+            legend,
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+          }
+        },
+        { names: classes, days: cellDays },
+      )
+
+    // 数据到达后 class 会从 is-none 切到真实状态；等过渡帧落定再比较。
+    await expect
+      .poll(async () => {
+        const styles = await readStyles()
+        const shapes = classes.map((name) => styles.cells[name]?.shape ?? null)
+        const colors = classes.map((name) => styles.cells[name]?.color ?? null)
+        const legendShapes = classes.map((name) => styles.legend[name]?.shape ?? null)
+        const legendColors = classes.map((name) => styles.legend[name]?.color ?? null)
+        return {
+          filled: shapes.every(Boolean) && colors.every(Boolean),
+          shapes: new Set(shapes).size,
+          colors: new Set(colors).size,
+          legendShapes: new Set(legendShapes).size,
+          legendColors: new Set(legendColors).size,
+          legendSynced: classes.every(
+            (name) =>
+              styles.legend[name]?.shape === styles.cells[name]?.shape &&
+              styles.legend[name]?.color === styles.cells[name]?.color,
+          ),
+        }
+      })
+      .toEqual({
+        filled: true,
+        shapes: 5,
+        colors: 5,
+        legendShapes: 5,
+        legendColors: 5,
+        legendSynced: true,
+      })
+
+    expect((await readStyles()).overflow).toBe(0)
+  }
+})
+
+test('records is-none marker keeps 3:1 contrast in both themes', async ({ page }) => {
+  await mockUserAppApi(page, {
+    role: 'user',
+    calendarDays: { '2026-11-06': {} },
+  })
+  await page.goto('/app/history')
+  await expect(page.locator('.un-cal__cell[data-day="2026-11-06"]')).toBeVisible()
+
+  const readContrast = () =>
+    page.evaluate(() => {
+      const toRgb = (value: string) => {
+        const nums = value.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0]
+        return nums.slice(0, 3)
+      }
+      const luminance = (value: string) => {
+        const [r, g, b] = toRgb(value).map((channel) => {
+          const c = channel / 255
+          return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+        })
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      const ratio = (a: string, b: string) => {
+        const la = luminance(a)
+        const lb = luminance(b)
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+      }
+      const card = document.querySelector('.vn-cal')!
+      const cellDot = document.querySelector(
+        '.un-cal__cell[data-day="2026-11-06"] .vn-cal__dot.is-none',
+      )!
+      const legendDot = document.querySelector('.vn-cal__legend .vn-cal__dot.is-none')!
+      const surface = getComputedStyle(card).backgroundColor
+      const cellBorder = getComputedStyle(cellDot).borderTopColor
+      const legendBorder = getComputedStyle(legendDot).borderTopColor
+      return {
+        cellBorder,
+        legendBorder,
+        surface,
+        same: cellBorder === legendBorder,
+        ratio: ratio(cellBorder, surface),
+      }
+    })
+
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((next) => document.documentElement.setAttribute('data-theme', next), theme)
+    await expect
+      .poll(async () => {
+        const metrics = await readContrast()
+        return metrics.same && metrics.ratio >= 3
+      })
+      .toBe(true)
+    const metrics = await readContrast()
+    expect(metrics.cellBorder).toBe(metrics.legendBorder)
+    expect(metrics.ratio).toBeGreaterThanOrEqual(3)
+  }
+})
+
 test('me shows account facts, preferences and toggles failure mail', async ({ page }) => {
   await mockUserAppApi(page, { role: 'user' })
   await page.goto('/app/me')
@@ -435,6 +717,64 @@ test('me and today agree that an already-signed day points at tomorrow', async (
 
   await page.goto('/app')
   await expect(page.locator('.d-spec__val').last()).toContainText('明天 06:45')
+})
+
+test('me keeps one account entry and the security actions', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.goto('/app/me')
+
+  const security = page.locator('.vn-panel', { hasText: '账号与安全' })
+  await expect(page.locator('.vn-me__account-link')).toHaveAttribute('href', '/app/me/account')
+  await expect(page.locator('a[href="/app/me/account"]')).toHaveCount(1)
+  await expect(security).not.toContainText('易班口令与资料')
+  await expect(security).not.toContainText('连接易班账号')
+  await expect(security.getByRole('link', { name: /登录密码/ })).toBeVisible()
+  await expect(security.getByRole('button', { name: /退出登录/ })).toBeVisible()
+  await expect(security.getByRole('button', { name: /删除登录账号/ })).toBeVisible()
+
+  await page.locator('.vn-me__account-link').click()
+  await expect(page).toHaveURL(/\/app\/me\/account$/)
+  await expect(page.locator('.un-account__title')).toHaveText('签到账号')
+})
+
+test('me account entry covers deleted state and keeps the restore banner', async ({ page }) => {
+  await mockUserAppApi(page, {
+    role: 'user',
+    accounts: [{ ...USER_ACCOUNT, deleted_at: '2026-11-10T00:00:00Z' }],
+    signStatus: [],
+    diagnostics: [],
+  })
+  await page.goto('/app/me')
+
+  const security = page.locator('.vn-panel', { hasText: '账号与安全' })
+  await expect(page.locator('.vn-me__account-link')).toHaveAttribute(
+    'href',
+    '/app/me/account#restore',
+  )
+  await expect(security).not.toContainText('恢复签到账号')
+  await expect(page.locator('.vn-note-banner')).toContainText('签到账号已删除')
+  await expect(page.locator('.vn-note-banner .vn-link')).toHaveAttribute(
+    'href',
+    '/app/me/account#restore',
+  )
+  await expect(security.getByRole('link', { name: /登录密码/ })).toBeVisible()
+  await expect(security.getByRole('button', { name: /退出登录/ })).toBeVisible()
+  await expect(security.getByRole('button', { name: /删除登录账号/ })).toBeVisible()
+})
+
+test('me empty account entry goes to the add-account page', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', accounts: [], signStatus: [], diagnostics: [] })
+  await page.goto('/app/me')
+
+  const security = page.locator('.vn-panel', { hasText: '账号与安全' })
+  await expect(page.locator('.vn-me__account-link')).toHaveAttribute(
+    'href',
+    '/app/me/account/new',
+  )
+  await expect(security).not.toContainText('连接易班账号')
+  await page.locator('.vn-me__account-link').click()
+  await expect(page).toHaveURL(/\/app\/me\/account\/new$/)
+  await expect(page.getByRole('heading', { name: '添加签到账号' })).toBeVisible()
 })
 
 test('me reaches time preference and password pages', async ({ page }) => {
