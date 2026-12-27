@@ -46,6 +46,7 @@ import {
 import {
   nextRunSummary,
   photoUploadErrorText,
+  todayKey,
 } from '@/features/me/display'
 import { windowEnded } from '../lib/today'
 import {
@@ -191,6 +192,11 @@ export function AccountPage() {
   const diagnosticItem = account && diagnosticsQuery.data
     ? (diagnosticsQuery.data.items.find((item) => item.account_id === account.id) ?? null)
     : null
+  /* 与「我的」页同一口径：当天已签成时「下次执行」必须指向明天。 */
+  const signedToday =
+    todayItem?.state === 'success' &&
+    todayItem.run_at !== null &&
+    todayKey(new Date(todayItem.run_at)) === todayKey(new Date())
   let todayTone = 'quiet'
   let todayLabel = '暂无记录'
   if (account && (isDeleted || account.status !== 'active')) {
@@ -554,7 +560,7 @@ export function AccountPage() {
           </div>
           <div>
             <dt>下次执行</dt>
-            <dd>{nextRunSummary(account.status, isDeleted, pref)}</dd>
+            <dd>{nextRunSummary(account.status, isDeleted, pref, signedToday)}</dd>
           </div>
           <div>
             <dt>可签到窗口</dt>

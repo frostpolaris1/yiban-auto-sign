@@ -150,16 +150,32 @@ test('sky palette follows the Shanghai wall clock, not the machine zone', () => 
 test('next run says today while the window is still ahead', () => {
   // 早间窗口 06:30 + 15min = 06:45。06:00 时还没到点，当天仍会执行。
   const beforeStart = new Date('2026-11-11T06:00:00+08:00')
-  assert.equal(nextRunText(PREF, beforeStart), '今天 06:45 左右')
+  assert.equal(nextRunText(PREF, beforeStart), '今天 06:45')
   // 06:45 整点仍算今天（含等号），文案不跳变。
-  assert.equal(nextRunText(PREF, new Date('2026-11-11T06:45:00+08:00')), '今天 06:45 左右')
+  assert.equal(nextRunText(PREF, new Date('2026-11-11T06:45:00+08:00')), '今天 06:45')
   // 过了 06:45 才轮到明天。
-  assert.equal(nextRunText(PREF, new Date('2026-11-11T06:46:00+08:00')), '明天 06:45 左右')
-  assert.equal(nextRunText(PREF, new Date('2026-11-11T23:00:00+08:00')), '明天 06:45 左右')
+  assert.equal(nextRunText(PREF, new Date('2026-11-11T06:46:00+08:00')), '明天 06:45')
+  assert.equal(nextRunText(PREF, new Date('2026-11-11T23:00:00+08:00')), '明天 06:45')
   // 业务钟：东京 07:00 = 上海 06:00，仍算今天；换机器不改结论。
-  assert.equal(nextRunText(PREF, new Date('2026-11-11T07:00:00+09:00')), '今天 06:45 左右')
+  assert.equal(nextRunText(PREF, new Date('2026-11-11T07:00:00+09:00')), '今天 06:45')
   // 无窗口时不编造时刻。
   assert.equal(nextRunText(undefined, beforeStart), '明天早上')
+})
+
+test('next run points at tomorrow once today is already signed', () => {
+  const beforeStart = new Date('2026-11-11T06:00:00+08:00')
+  // 早签后窗口还没过，但今天不会再有第二次执行。
+  const signed = nextRunText(PREF, beforeStart, true)
+  assert.equal(signed, '明天 06:45')
+  assert.ok(!signed.includes('左右'), '新口径不带「左右」')
+  // 未签成时同一时刻仍算今天，且同样不带「左右」。
+  const pending = nextRunText(PREF, beforeStart, false)
+  assert.equal(pending, '今天 06:45')
+  assert.ok(!pending.includes('左右'), '新口径不带「左右」')
+  // 06:45 整点已签成仍说明天。
+  assert.equal(nextRunText(PREF, new Date('2026-11-11T06:45:00+08:00'), true), '明天 06:45')
+  // 无窗口时即便已签成也不编造时刻。
+  assert.equal(nextRunText(undefined, beforeStart, true), '明天早上')
 })
 
 test('calendar day tone keeps failure above success, pending and skipped', () => {
