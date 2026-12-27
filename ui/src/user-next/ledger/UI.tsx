@@ -5,7 +5,7 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { STATUS_META } from './copy'
 import type { AccountStatus } from './types'
-import { Icon } from './Icon'
+import { Icon, type IconName } from '@/components/ui/Icon'
 
 export function Switch({
   on,
@@ -58,7 +58,7 @@ export function PageHeader({
       <div className="d-subhead__left">
         {onBack ? (
           <button type="button" className="d-back" aria-label="返回" onClick={onBack}>
-            <Icon name="back" size={18} />
+            <Icon name="chevronLeft" size={18} className="d-icon" />
             <span>返回</span>
           </button>
         ) : null}
@@ -79,7 +79,7 @@ export function EmptyState({
   actionLabel,
   onAction,
 }: {
-  icon?: string
+  icon?: IconName
   title: string
   body: string
   actionLabel: string
@@ -88,7 +88,7 @@ export function EmptyState({
   return (
     <div className="d-empty">
       <span className="d-empty__icon" aria-hidden="true">
-        <Icon name={icon} size={20} />
+        <Icon name={icon} size={20} className="d-icon" />
       </span>
       <h2>{title}</h2>
       <p>{body}</p>
@@ -209,7 +209,7 @@ export function SheetFrame({
       >
         <div className="d-sheet__grab" aria-hidden="true" />
         <button type="button" className="d-sheet__x" aria-label="关闭弹窗" onClick={onClose}>
-          <Icon name="close" size={16} />
+          <Icon name="close" size={16} className="d-icon" />
         </button>
         {children}
       </div>

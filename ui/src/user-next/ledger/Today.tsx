@@ -5,8 +5,9 @@ import { useEffect, useRef } from 'react'
 import { FAILURES, HERO, STATUS_LABEL, maskPhone } from './copy'
 import type { Account, Day, DemoState, FailureKind } from './types'
 import { AccountStatusChip, EmptyState } from './UI'
-import { Icon } from './Icon'
+import { Icon } from '@/components/ui/Icon'
 import { DayRing } from './DayRing'
+import { WeekRhythm } from './Cadence'
 
 export type TodayCopy = {
   label?: string
@@ -118,7 +119,7 @@ function TodayStage({
             </time>
             <span className={`d-status-pill d-status-pill--${tone}`} id="d-hero-state" role="status">
               {tone === 'danger' ? (
-                <Icon name="alert" size={14} />
+                <Icon name="alertCircle" size={14} className="d-icon" />
               ) : (
                 <span className={`d-dot${state === 'waiting' || recovered ? ' is-live' : ''}`} aria-hidden="true" />
               )}
@@ -145,7 +146,7 @@ function TodayStage({
                   onClick={onAction}
                 >
                   {copy?.failAction ?? f.action}
-                  <Icon name="arrowRight" size={16} />
+                  <Icon name="arrowRight" size={16} className="d-icon" />
                 </button>
                 <button type="button" className="d-btn d-btn--subtle" onClick={onAttempts}>
                   查看尝试记录
@@ -159,12 +160,12 @@ function TodayStage({
                 {action ? (
                   <button type="button" className="d-btn d-btn--primary" onClick={action.onClick}>
                     {action.label}
-                    <Icon name="arrowRight" size={16} />
+                    <Icon name="arrowRight" size={16} className="d-icon" />
                   </button>
                 ) : state === 'signed' ? (
                   <button type="button" className="d-btn d-btn--subtle" onClick={onReceipt}>
                     查看回执
-                    <Icon name="chevron" size={16} />
+                    <Icon name="chevronRight" size={16} className="d-icon" />
                   </button>
                 ) : (
                   <p className="d-hero__quiet">
@@ -198,7 +199,7 @@ function TodayStage({
           <span className="d-spec__label">设定时间</span>
           <span className="d-spec__val tnum">
             {preferred}
-            <Icon name="chevron" size={14} />
+            <Icon name="chevronRight" size={14} className="d-icon" />
           </span>
         </button>
         <div className="d-spec">
@@ -242,7 +243,7 @@ function Week({ days, onDay, onAll }: { days: Day[]; onDay: (day: Day) => void; 
       <div className="d-panel__head">
         <div>
           <h2 id="d-week-title" className="d-panel__title-row">
-            <Icon name="calendar" size={16} />
+            <Icon name="calendar" size={16} className="d-icon" />
             最近 7 天
           </h2>
           <p className="d-panel__sub">点击日期查看当日回执</p>
@@ -279,87 +280,9 @@ function Week({ days, onDay, onAll }: { days: Day[]; onDay: (day: Day) => void; 
         ))}
         <button type="button" className="d-week__all" onClick={onAll}>
           查看 30 天记录
-          <Icon name="arrowRight" size={14} />
+          <Icon name="arrowRight" size={14} className="d-icon" />
         </button>
       </div>
-    </section>
-  )
-}
-
-
-function fmtTime(m: number) {
-  const h = Math.floor(m / 60)
-  const mm = Math.round(m % 60)
-  return `${String(h).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
-}
-
-function WeekRhythm({ days }: { days: Day[] }) {
-  const pts = days.filter((d) => d.time).map((d) => ({ key: d.key, m: minutes(d.time as string) }))
-  if (pts.length < 3) return null
-  const sorted = [...pts].map((p) => p.m).sort((a, b) => a - b)
-  const min = sorted[0]
-  const max = sorted[sorted.length - 1]
-  const avg = Math.round(sorted.reduce((a, b) => a + b, 0) / sorted.length)
-  const W = 280
-  const H = 56
-  const padX = 8
-  const padY = 8
-  const domain = Math.max(4, Math.ceil(Math.max(max - avg, avg - min) / 2) * 2 + 2)
-  const yOf = (m: number) => padY + ((m - (avg - domain)) / (domain * 2)) * (H - padY * 2)
-  const avgY = yOf(avg)
-  const coords = pts.map((p, i) => ({
-    x: padX + (i / (pts.length - 1)) * (W - padX * 2),
-    y: yOf(p.m),
-    m: p.m,
-    key: p.key,
-  }))
-  const line = coords.map((c, i) => `${i ? 'L' : 'M'}${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ')
-
-  return (
-    <section className="d-panel d-cadence" aria-labelledby="d-cadence-title">
-      <div className="d-panel__head">
-        <div>
-          <h2 id="d-cadence-title" className="d-panel__title-row">
-            <Icon name="activity" size={16} />
-            本周节奏
-          </h2>
-          <p className="d-panel__sub">最近 {pts.length} 天的签到时刻</p>
-        </div>
-        <span className="d-chip d-chip--success tnum">{max - min} 分钟波动</span>
-      </div>
-      <svg
-        className="d-cadence__spark"
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="xMidYMid meet"
-        role="img"
-        aria-label={`近 ${pts.length} 天签到时刻集中在 ${fmtTime(min)} 到 ${fmtTime(max)} 之间，平均 ${fmtTime(avg)}`}
-      >
-        <line className="d-cadence__avg" x1={padX} y1={avgY.toFixed(1)} x2={W - padX} y2={avgY.toFixed(1)} />
-        <path className="d-cadence__line" d={line} fill="none" pathLength={100} />
-        {coords.map((c, i) => (
-          <circle
-            key={c.key}
-            className={`d-cadence__pt${i === coords.length - 1 ? ' is-last' : ''}`}
-            cx={c.x.toFixed(1)}
-            cy={c.y.toFixed(1)}
-            r={i === coords.length - 1 ? 3.5 : 2.5}
-          />
-        ))}
-      </svg>
-      <dl className="d-cadence__facts">
-        <div>
-          <dt>平均</dt>
-          <dd className="tnum">{fmtTime(avg)}</dd>
-        </div>
-        <div>
-          <dt>最早</dt>
-          <dd className="tnum">{fmtTime(min)}</dd>
-        </div>
-        <div>
-          <dt>最晚</dt>
-          <dd className="tnum">{fmtTime(max)}</dd>
-        </div>
-      </dl>
     </section>
   )
 }
@@ -435,7 +358,7 @@ function DayFlow({
     <section className="d-panel d-flow-card" aria-labelledby="d-flow-title">
       <div className="d-panel__head">
         <h2 id="d-flow-title" className="d-panel__title-row">
-          <Icon name="list" size={16} />
+          <Icon name="list" size={16} className="d-icon" />
           今日签到进度
         </h2>
         <span className={`d-chip d-chip--${badgeTone}`}>{badgeText}</span>
@@ -524,7 +447,7 @@ export function LedgerToday({
             </time>
           </p>
           <EmptyState
-            icon="brand"
+            icon="checkCircle"
             title="尚未绑定校园账号"
             body="当前未绑定账号，自动签到未启用。绑定后每日将在可签到窗口内按设定时间自动签到。"
             actionLabel="绑定校园账号"
@@ -574,7 +497,7 @@ export function LedgerToday({
           <section className="d-panel d-account-panel" aria-label="绑定账号">
             <div className="d-panel__head">
               <h2 className="d-panel__title-row">
-                <Icon name="user" size={16} />
+                <Icon name="user" size={16} className="d-icon" />
                 当前账号
               </h2>
               <AccountStatusChip status={account.status} />
@@ -589,7 +512,7 @@ export function LedgerToday({
                   {account.school}·{maskPhone(account.phone)}
                 </span>
               </span>
-              <Icon name="chevron" size={16} />
+              <Icon name="chevronRight" size={16} className="d-icon" />
               <span className="d-sr-only">，查看账号详情</span>
             </button>
             {account.status === 'paused_user' && state === 'waiting' ? (
@@ -597,11 +520,11 @@ export function LedgerToday({
             ) : null}
             <div className="d-account-panel__foot">
               <button type="button" className="d-inline-act" onClick={onEditTime}>
-                <Icon name="clock" size={16} />
+                <Icon name="clock" size={16} className="d-icon" />
                 修改设定时间
               </button>
               <button type="button" className="d-inline-act" onClick={onOpenSettings}>
-                <Icon name="mail" size={16} />
+                <Icon name="mail" size={16} className="d-icon" />
                 提醒设置
               </button>
             </div>

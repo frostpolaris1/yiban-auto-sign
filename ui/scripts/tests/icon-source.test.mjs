@@ -10,7 +10,7 @@
  * 一，`Icon.tsx` 必须有 `lucide-react` 的具名导入，type-only 导入不算值；
  * 二，`ICON_COMPONENTS` 的每个值都是该导入的组件，注册表不得为空；
  * 三，`IconName` 取 `keyof typeof ICON_COMPONENTS`，名字域只有一处来源；
- * 四，`src/` 的 TSX 里除品牌标记外没有手抄几何：元素名单与 `d` 属性都查；
+ * 四，`src/` 的 TSX 里除品牌标记与数据可视化登记表外没有手抄几何：元素名单与 `d` 属性都查；
  * 五，`src/` 的 TS 与 TSX 里字符串字面量和模板字符串不含 `<svg`、`<path`、
  *    `data:image/svg+xml`。`dangerouslySetInnerHTML` 与 `style` 内联的载荷都是
  *    字符串，逃不过本条。豁免面只有 CSS 登记表，TS 侧不留豁免；
@@ -54,6 +54,27 @@ const GEOMETRY = new Set(['path', 'circle', 'rect', 'line', 'polyline', 'polygon
  */
 const BRAND_MARK = 'components/ui/BrandMark.tsx'
 const BRAND_MARK_SHA = 'b29f52c51eb7ed74819f2a7906349dafa0c8523bbbd4da92ca6e6587eeecdad1'
+
+/**
+ * 数据可视化几何的精确豁免表。
+ * 这些文件画出的是由真实数据驱动的时钟/曲线，不是图标；仍保留字符串载荷判据。
+ * 每一项都必须命中真实路径且文件里确有手抄几何，否则门红（不能扫空当绿）。
+ * 只列文件路径，不通配、不豁免其它文件。
+ */
+const DATA_VIZ_REGISTRY = [
+  {
+    file: 'user-next/components/DayDial.tsx',
+    reason: '24 小时签到日晷：表盘弧段、刻度与指针由时间几何计算，是数据可视化而非图标',
+  },
+  {
+    file: 'user-next/ledger/DayRing.tsx',
+    reason: '可签到窗口日晷：弧段、刻度与指针由窗口时间计算，是数据可视化而非图标',
+  },
+  {
+    file: 'user-next/ledger/Cadence.tsx',
+    reason: '本周节奏折线：趋势线与散点由最近 7 天签到时刻计算，是数据可视化而非图标',
+  },
+]
 
 /**
  * 图标库来源白名单：只列本仓实际使用的非图标依赖。
@@ -252,6 +273,46 @@ export function geometryFindings(source) {
     }
   })
   return [...new Set(findings)]
+}
+
+/**
+ * geometryScanFindings 返回一批源文件里未登记的手抄几何。空数组表示通过。
+ * `files` 是 `{ path, text }` 列表，`path` 相对 `src/`。
+ * 只有 `DATA_VIZ_REGISTRY` 里逐项登记的精确文件路径豁免几何判据；
+ * 登记项缺理由、文件不存在、或登记文件已无几何（豁免失效）都判红。
+ * 纯函数：自测直接把退化输入喂进来。
+ */
+export function geometryScanFindings(files, registry = DATA_VIZ_REGISTRY) {
+  if (files.length === 0) {
+    return ['扫描集为空：扫空不得当绿']
+  }
+  const findings = []
+  const exemptions = new Map()
+  for (const entry of registry) {
+    if (!entry.reason || !entry.reason.trim()) {
+      findings.push(`豁免项缺理由：${entry.file}`)
+    }
+    exemptions.set(entry.file, entry)
+  }
+  const present = new Set(files.map((file) => file.path))
+  for (const entry of registry) {
+    if (!present.has(entry.file)) {
+      findings.push(`豁免文件不存在：${entry.file}`)
+    }
+  }
+  for (const file of files) {
+    const geometry = geometryFindings(file.text)
+    if (exemptions.has(file.path)) {
+      if (geometry.length === 0) {
+        findings.push(`豁免项已失效：${file.path} 里没有手抄几何`)
+      }
+      continue
+    }
+    for (const finding of geometry) {
+      findings.push(`src/${file.path}: ${finding}`)
+    }
+  }
+  return findings
 }
 
 /** jsxDigest 把全部 JSX 子树序列化为规范文本。无 JSX 返回空串。 */
@@ -605,29 +666,69 @@ test('品牌标记的图形按内容钉住', () => {
   )
 })
 
-test('src 里除登记的品牌标记外没有第二处手抄 svg', () => {
-  const files = sourceFiles(srcRoot, MODULE_EXTENSIONS)
-  assert.ok(files.length > 0, 'src/ 下没有发现源码：扫空不得当绿')
-  assert.ok(files.includes(BRAND_MARK), `登记的品牌标记不存在：${BRAND_MARK}`)
+test('src 里除品牌标记与登记的数据可视化外没有第二处手抄 svg', () => {
+  const names = sourceFiles(srcRoot, MODULE_EXTENSIONS)
+  assert.ok(names.length > 0, 'src/ 下没有发现源码：扫空不得当绿')
+  assert.ok(names.includes(BRAND_MARK), `登记的品牌标记不存在：${BRAND_MARK}`)
+  for (const entry of DATA_VIZ_REGISTRY) {
+    assert.ok(names.includes(entry.file), `登记的豁免文件不存在：${entry.file}`)
+  }
 
+  const files = names.map((name) => ({
+    path: name,
+    text: readFileSync(join(srcRoot, name), 'utf8'),
+  }))
   const findings = []
-  let scanned = 0
-  for (const name of files) {
-    const source = readFileSync(join(srcRoot, name), 'utf8')
-    scanned += 1
-    // 品牌标记只豁免「几何」判据（它本来就有一条 path）；字符串载荷判据不豁免。
-    if (name !== BRAND_MARK) {
-      for (const finding of geometryFindings(source)) {
-        findings.push(`src/${name}: ${finding}`)
-      }
-    }
-    for (const finding of stringPayloadFindings(source)) {
-      findings.push(`src/${name}: ${finding}`)
+  for (const file of files) {
+    // 品牌标记与数据可视化只豁免「几何」判据；字符串载荷判据不豁免。
+    for (const finding of stringPayloadFindings(file.text)) {
+      findings.push(`src/${file.path}: ${finding}`)
     }
   }
-  assert.equal(scanned, files.length, '检查面必须等于扫描面（品牌标记也扫字符串载荷）')
-  assert.ok(scanned > 0, '没有任何文件被检查：扫空不得当绿')
+  // 品牌标记另有哈希钉住；这里只把其余文件交给几何扫描，登记豁免逐条锚定真实路径。
+  for (const finding of geometryScanFindings(files.filter((file) => file.path !== BRAND_MARK))) {
+    findings.push(finding)
+  }
+  assert.equal(files.length, names.length, '检查面必须等于扫描面（品牌标记与可视化也扫字符串载荷）')
+  assert.ok(files.length > 0, '没有任何文件被检查：扫空不得当绿')
   assert.deepEqual(findings, [])
+})
+
+test('几何豁免只放过登记的可视化文件，未登记几何仍红', () => {
+  const viz = 'user-next/components/DayDial.tsx'
+  const plain = 'components/ui/NewIcon.tsx'
+  const drawn = 'export const X = () => <svg><path d="M0 0h1v1H0z" /></svg>'
+  const registry = [{ file: viz, reason: '测试理由' }]
+  const files = [
+    { path: viz, text: drawn },
+    { path: plain, text: drawn },
+  ]
+  const findings = geometryScanFindings(files, registry)
+  assert.ok(findings.length > 0, '未登记文件的手抄几何必须变红')
+  assert.ok(
+    findings.every((finding) => finding.includes(plain)),
+    '只有未登记文件该报，已登记文件不得报',
+  )
+  assert.ok(
+    geometryScanFindings([{ path: `${viz}.bak`, text: drawn }], registry).some((finding) =>
+      finding.includes(`${viz}.bak`),
+    ),
+    '同前缀文件不得被豁免',
+  )
+  assert.ok(
+    geometryScanFindings([{ path: 'clean.ts', text: 'const x = 1' }], registry).length > 0,
+    '登记文件缺失未变红',
+  )
+  assert.ok(
+    geometryScanFindings([{ path: viz, text: 'const x = 1' }], registry).length > 0,
+    '登记文件已无几何的失效豁免未变红',
+  )
+  assert.ok(geometryScanFindings(files, [{ file: viz, reason: ' ' }]).length > 0, '理由为空未变红')
+  assert.ok(geometryScanFindings([], registry).length > 0, '空扫描集未变红')
+  assert.ok(
+    geometryScanFindings(files, []).some((finding) => finding.includes(plain)),
+    '空登记表不得放过未登记几何',
+  )
 })
 
 test('src 的 CSS 内联 svg 全部登记在册', () => {

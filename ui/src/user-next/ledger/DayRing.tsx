@@ -3,7 +3,7 @@
 
 import { HERO, FAILURES } from './copy'
 import type { DemoState, FailureKind } from './types'
-import { Icon } from './Icon'
+import { Icon } from '@/components/ui/Icon'
 
 const FALLBACK_START = '06:30'
 const FALLBACK_END = '07:50'
@@ -130,7 +130,7 @@ export function DayRing({
   const centerMain =
     state === 'signed' ? (
       <span className="d-chrono__check">
-        <Icon name="check" size={20} />
+        <Icon name="check" size={20} className="d-icon" />
       </span>
     ) : recovered ? (
       <strong className="d-chrono__metric tnum">
