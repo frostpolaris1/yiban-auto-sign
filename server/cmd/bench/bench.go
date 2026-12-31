@@ -155,10 +155,10 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		admin.Close()
 		return res, fmt.Errorf("bench: create schema %s: %w", schema, err)
 	}
-	dropCtx, dropCancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer dropCancel()
 	defer func() {
 		if !cfg.KeepSchema {
+			dropCtx, dropCancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer dropCancel()
 			if _, err := admin.Exec(dropCtx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
 				// 清理失败只报一行 stderr，退出语义不变：压测结果已产出。
 				fmt.Fprintf(os.Stderr, "bench: drop schema %s: %v\n", schema, err)
@@ -238,6 +238,10 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		if err != nil {
 			return res, fmt.Errorf("bench: build plan for task %s: %w", taskID, err)
 		}
+	}
+	// 与日切构建一致，铺排完成后刷新一次统计，耗时计入构建。
+	if err := sched.AnalyzeSignTasks(ctx); err != nil {
+		return res, fmt.Errorf("bench: analyze sign_tasks: %w", err)
 	}
 	res.BuildSeconds = time.Since(start).Seconds()
 	res.BuildCount = len(taskIDs)
