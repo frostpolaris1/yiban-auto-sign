@@ -203,10 +203,7 @@ func TestRunAssemblesOnce(t *testing.T) {
 	}
 }
 
-// 启动容量日志：默认 4 worker / rate 1 / avg 3s，按默认 80 分钟签到窗口
-// （06:30-07:50）计算窗口容量是 3,840，不是 24 小时吞吐的 69,120。
-// 该配置在 rate=1 时第 4 个 worker 只买延迟余量，已越过 rate 拐点但不告警
-// （拐点告警只在明显超配时触发，避免每次启动噪声）。
+// 默认窗口扣除两端各 60 秒，每轮执行 3 秒并等待 2 秒。
 func TestBuildLogsConfiguredDailyCapacity(t *testing.T) {
 	h := &recordHandler{}
 	stack, err := Build(capacityConfig(t), slog.New(h))
@@ -222,9 +219,9 @@ func TestBuildLogsConfiguredDailyCapacity(t *testing.T) {
 	wantRecordInt(t, info, "workers", 4)
 	wantRecordInt(t, info, "duration_ms", 3000)
 	wantRecordInt(t, info, "window_s", 4680)
-	wantRecordInt(t, info, "capacity", 3744)
-	if got := info["binding"]; got != "egress_rate" {
-		t.Fatalf("binding = %v, want egress_rate（4/3 已超过 rate=1）", got)
+	wantRecordInt(t, info, "capacity", 2995)
+	if got := info["binding"]; got != "workers" {
+		t.Fatalf("binding = %v, want workers（4/5 低于 rate=1）", got)
 	}
 	if _, ok := info["rate"]; !ok {
 		t.Fatalf("Info 缺 rate：%v", info)
@@ -237,10 +234,10 @@ func TestBuildLogsConfiguredDailyCapacity(t *testing.T) {
 	}
 }
 
-// worker 数明显超过 rate×avg 拐点时，加 worker 不再增窗口容量：Warn 指向 rate。
+// worker 数明显超过 rate×轮次耗时拐点时，加 worker 不再增窗口容量：Warn 指向 rate。
 func TestBuildWarnsWhenWorkersFarAboveRateKnee(t *testing.T) {
 	cfg := capacityConfig(t)
-	cfg.Workers = 10
+	cfg.Workers = 11
 	h := &recordHandler{}
 	stack, err := Build(cfg, slog.New(h))
 	if err != nil {
@@ -250,21 +247,20 @@ func TestBuildWarnsWhenWorkersFarAboveRateKnee(t *testing.T) {
 
 	warn := h.event("assembly.capacity_rate_bound")
 	if warn == nil {
-		t.Fatalf("10 worker / rate 1 / avg 3s 必须 Warn：%v", h.records)
+		t.Fatalf("11 worker / rate 1 / avg 3s 必须 Warn：%v", h.records)
 	}
-	wantRecordInt(t, warn, "workers", 10)
+	wantRecordInt(t, warn, "workers", 11)
 }
 
-// 出口拐点告警是严格大于：rate=1、avg=3s 的拐点是 6 个 worker，
-// 6 不告警，7 才告警。边界写错成 >= 会让默认附近的配置平白多一条噪声。
+// 每轮 5 秒、出口每秒 1 次，超过拐点两倍才告警。
 func TestBuildCapacityRateBoundWarnStrictlyAboveKnee(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		workers int
 		want    bool
 	}{
-		{name: "at_threshold_6", workers: 6, want: false},
-		{name: "above_threshold_7", workers: 7, want: true},
+		{name: "at_threshold_10", workers: 10, want: false},
+		{name: "above_threshold_11", workers: 11, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := capacityConfig(t)

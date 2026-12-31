@@ -87,8 +87,7 @@ func Run(ctx context.Context, logger *slog.Logger) error {
 	}
 }
 
-// workerPollInterval 是执行循环的空转轮询间隔。
-// 认领 SQL 只挑到期行，轮询成本是一次索引查询。
+// workerPollInterval 是每轮 Step 返回后的等待时间，满批时也会等待。
 const workerPollInterval = 2 * time.Second
 
 // stopStack 并行收尾执行循环与 HTTP，总预算 shutdownBudget。
@@ -220,11 +219,17 @@ const (
 	startupCapacityWindow = time.Duration(
 		coreschedule.DefaultSignWindowEndMinute-coreschedule.DefaultSignWindowStartMinute,
 	) * time.Minute
-	// rateKneeSlack 是 worker 超过出口拐点 rate*avg 多少倍才告警。默认
-	// 4 个 worker 对拐点 3 只多 1 个，属于合理的延迟余量，不打扰启动；
-	// 翻倍以上说明可能误以为加 worker 能加窗口容量。
+	// 并发数严格超过出口拐点的两倍时告警。
 	rateKneeSlack = 2.0
 )
+
+// workerCycle 用平均尝试耗时估算整批执行时间。并发通道共享一次轮询等待。
+func workerCycle(avg time.Duration) time.Duration {
+	if avg <= 0 {
+		return 0
+	}
+	return avg + workerPollInterval
+}
 
 // reportConfiguredCapacity 在启动时记录默认签到窗口的配置容量，并在
 // worker 明显超过出口拐点时告警。只写日志，不阻断启动，不读取凭据。
@@ -236,9 +241,10 @@ func reportConfiguredCapacity(log *slog.Logger, cfg *config.Config) {
 	if window <= 0 {
 		window = startupCapacityWindow
 	}
+	cycle := workerCycle(cfg.AvgAttempt)
 	util := corecapacity.UtilDefault
-	capacity := corecapacity.Capacity(window, cfg.Workers, cfg.AvgAttempt, cfg.EgressRate, util)
-	binding := corecapacity.BindingOf(window, cfg.Workers, cfg.AvgAttempt, cfg.EgressRate, util)
+	capacity := corecapacity.Capacity(window, cfg.Workers, cycle, cfg.EgressRate, util)
+	binding := corecapacity.BindingOf(window, cfg.Workers, cycle, cfg.EgressRate, util)
 	log.Info("configured sign-window schedule capacity",
 		logfield.KeyEvent, "assembly.capacity_configured",
 		logfield.KeyWorkers, cfg.Workers,
@@ -250,7 +256,7 @@ func reportConfiguredCapacity(log *slog.Logger, cfg *config.Config) {
 		logfield.KeyBinding, string(binding),
 	)
 	if cfg.AvgAttempt > 0 && cfg.EgressRate > 0 {
-		knee := cfg.EgressRate * cfg.AvgAttempt.Seconds()
+		knee := cfg.EgressRate * cycle.Seconds()
 		if float64(cfg.Workers) > rateKneeSlack*knee {
 			log.Warn("workers are above the egress-rate knee; extra workers add latency headroom, not sign-window capacity",
 				logfield.KeyEvent, "assembly.capacity_rate_bound",

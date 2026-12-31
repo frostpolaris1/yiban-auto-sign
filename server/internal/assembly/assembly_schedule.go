@@ -119,12 +119,13 @@ func (s *buildState) buildSchedule() error {
 	}
 	// 每片槽数取一个 5 分钟片的原始吞吐（util=1）。
 	// 与容量公式同源：容量只是把全窗吞吐再乘利用系数。
-	slots := corecapacity.Capacity(coreplan.SlotSpan, cfg.Workers, cfg.AvgAttempt, cfg.EgressRate, 1.0)
+	cycle := workerCycle(cfg.AvgAttempt)
+	slots := corecapacity.Capacity(coreplan.SlotSpan, cfg.Workers, cycle, cfg.EgressRate, 1.0)
 	if slots < 1 {
 		slots = 1
 	}
 	planning := schedulehttp.NewHandler(scheduleSvc, prefSvc, adminSvc, schedulehttp.Config{
-		Location: loc, Clock: clk, Workers: cfg.Workers, Avg: cfg.AvgAttempt,
+		Location: loc, Clock: clk, Workers: cfg.Workers, Avg: cycle,
 		Rate: cfg.EgressRate, Util: corecapacity.UtilDefault,
 		// SignDist 不再持静态副本：每请求经 Overrides 读 DB（缺行=front）。
 		SlotsPerSlice: slots, UsePrefs: cfg.AllowTimePref,
@@ -154,7 +155,7 @@ func (s *buildState) buildSchedule() error {
 		// P0-3：日切铺行后刷新 sign_tasks 统计（失败只 Warn）。
 		Analyzer: scheduleRepo,
 		Params: appschedule.BuildParams{
-			Workers: cfg.Workers, Avg: cfg.AvgAttempt, Rate: cfg.EgressRate,
+			Workers: cfg.Workers, Avg: cycle, Rate: cfg.EgressRate,
 			Util: corecapacity.UtilDefault, SlotsPerSlice: slots, SignDist: appschedule.SignDistFront,
 			UsePrefs: cfg.AllowTimePref, EdgeFront: cfg.EdgeFront, EdgeBack: cfg.EdgeBack,
 		},

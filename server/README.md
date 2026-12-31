@@ -379,8 +379,14 @@ concurrent streams. The 11th connection gets 429 `rate_limited` with
 `Retry-After`; a slot is released as soon as any stream ends.
 
 Daily capacity is
-`sign window × min(workers / avg_attempt, egress_rate × usable_egress_count) × util`,
-with `util = 0.8`. Every enabled `egresses` row that has at least one
+`sign window × min(workers / (avg_attempt + poll_interval), egress_rate × usable_egress_count) × util`,
+with `util = 0.8`. The worker waits two seconds after each batch, even when
+the batch is full. Set `YIBAN_AVG_ATTEMPT_SEC` to the execution time alone.
+The startup log retains this raw value in `duration_ms`. The estimate uses
+the average as a proxy for batch execution time. Slow tasks can extend
+the batch and retries consume additional attempts.
+
+Every enabled `egresses` row that has at least one
 `account_egress` binding is an independent GCRA bucket, so the aggregate egress
 throughput is the sum of their per-egress rates; with zero usable rows the count
 is treated as one and the formula is byte-for-byte the previous single-egress
@@ -397,21 +403,16 @@ back 60 seconds at each end, so capacity is computed over the effective
 4,680 seconds. A window override stored in the DB changes the effective
 capacity for that plan; the startup report always uses the default parameters
 and the single-egress rate (it runs before the database is open).
-The default configuration carries 3,744 attempts in that window, so 10,000
-needs either 10 workers at rate 3.0 or 9 workers at rate 2.7:
+The default estimated capacity is 2,995 attempts per window.
+With one usable egress, the rate limit becomes binding above
+`egress_rate × (avg_attempt + poll_interval)` workers.
+At the defaults this threshold is five workers.
 
 | `YIBAN_WORKERS` | `YIBAN_EGRESS_RATE` | `YIBAN_AVG_ATTEMPT_SEC` | attempts per default window |
 | --- | --- | --- | --- |
-| 4 (default) | 1.0 | 3 | 3,744 |
-| 10 | 3.0 | 3 | 11,232 |
-| 8 | 2.6 | 3 | 9,734 (below 10,000) |
-
-Concurrency stops buying window capacity at the rate knee
-`workers = egress_rate × avg_attempt` (3 at the defaults). A fourth worker at
-`egress_rate = 1` only buys latency headroom: capacity is already pinned by
-the egress rate. Above 64 workers is not more capacity either — that is the
-in-process concurrency and connection-pool boundary; raise the egress rate or
-run more instances instead.
+| 4 (default) | 1.0 | 3 | 2,995 |
+| 5 | 1.0 | 3 | 3,744 |
+| 6 | 1.0 | 3 | 3,744 |
 
 A plan build does not refuse a capacity shortfall. When the demand exceeds
 what the window can carry at the configured concurrency, average duration and
