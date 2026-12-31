@@ -197,9 +197,36 @@ func (s *ctxStepper) wasCancelled() bool {
 	return s.cancelled
 }
 
+type recordingCounter struct {
+	called, bounded bool
+}
+
+func (c *recordingCounter) CountRunning(ctx context.Context) (int64, error) {
+	c.called = true
+	_, c.bounded = ctx.Deadline()
+	return 1, nil
+}
+
+func TestLoopStopBoundsCountRunningContext(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	counter := &recordingCounter{}
+	loop := newLoopForTest(&fakeStepper{release: release}, counter, time.Second, 1)
+	if err := loop.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := loop.Stop(context.Background()); err != nil || n != 1 || !counter.bounded {
+		t.Fatalf("Stop = (%d, %v), bounded = %v", n, err, counter.bounded)
+	}
+}
+
 func TestLoopStopWithoutStartIsImmediate(t *testing.T) {
-	loop := newLoopForTest(&fakeStepper{release: make(chan struct{})}, &fakeCounter{}, time.Second, 1)
+	counter := &recordingCounter{}
+	loop := newLoopForTest(&fakeStepper{}, counter, time.Second, 1)
 	remain, err := loop.Stop(context.Background())
+	if counter.called {
+		t.Fatal("CountRunning called before Start")
+	}
 	if err != nil {
 		t.Fatalf("Stop: %v", err)
 	}

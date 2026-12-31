@@ -170,6 +170,9 @@ func (l *Loop) Stop(ctx context.Context) (int64, error) {
 			close(l.done)
 		}
 	})
+	if neverStarted {
+		return 0, nil
+	}
 	select {
 	case <-l.done:
 	case <-ctx.Done():
@@ -177,7 +180,10 @@ func (l *Loop) Stop(ctx context.Context) (int64, error) {
 			return 0, ctx.Err()
 		}
 	}
-	n, err := l.counter.CountRunning(context.WithoutCancel(ctx))
+	// 调用方预算可能已耗尽，给残余清点单独的有限窗口。
+	countCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	n, err := l.counter.CountRunning(countCtx)
 	if err != nil {
 		return 0, err
 	}
