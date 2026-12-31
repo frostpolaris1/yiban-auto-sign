@@ -440,3 +440,30 @@ func TestResetRunningRespectsGraceAfterRollback(t *testing.T) {
 	}
 	claim(restart, 1)
 }
+
+// 第一笔认领仍持锁时，第二个连接应能领取另一账号的到期任务。
+func TestClaimDueFillsBatchPastLockedAccount(t *testing.T) {
+	e := newEnv(t)
+	seedClaimable(t, e, "lease-lock")
+	_, due := seedClaimable(t, e, "lease-race")
+	now := due.Add(time.Minute)
+	err := e.db.InTx(e.ctx, func(ctx context.Context) error {
+		first, err := e.sched.ClaimDue(ctx, now, "2026-10-29", 1)
+		if err != nil {
+			return err
+		}
+		second, err := e.sched.ClaimDue(e.ctx, now, "2026-10-29", 1)
+		if err != nil {
+			return err
+		}
+		if len(first) != 1 || len(second) != 1 {
+			t.Errorf("claimed %d and %d rows, want one each", len(first), len(second))
+		} else if first[0].AccountID == second[0].AccountID {
+			t.Error("both workers claimed the same account")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

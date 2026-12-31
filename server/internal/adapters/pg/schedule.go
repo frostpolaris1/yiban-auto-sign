@@ -535,7 +535,7 @@ func (r *ScheduleRepo) Task(ctx context.Context, taskID string) (coreschedule.Ta
 // skipped/failed 不算成功，不拦兄弟任务。
 // **不按学校状态过滤**（D5 挡新不挡旧）：禁校前已铺的 pending 行照常执行。
 // day 过滤是跨日清理的兜底：日切前残留的旧行即使还在 pending 也不领（P1-6）。
-// FOR UPDATE SKIP LOCKED 让多 worker 不互等。
+// 每个账号只选一行。跳过锁定行后再计入批量上限，避免队首被锁时空领。
 // 外层 state='pending' 是第二道闸：READ COMMITTED 下 CTE 快照与行锁之间
 // 存在窗口，并发语句可能在快照后改状态；该谓词把这类行排除。
 func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, limit int) ([]coreschedule.TaskRow, error) {
@@ -544,7 +544,7 @@ func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, 
 	}
 	rows, err := r.db.q(ctx).Query(ctx,
 		`WITH picked AS (
-		   SELECT DISTINCT ON (s.account_id) s.id
+		   SELECT DISTINCT ON (s.account_id) s.id, s.account_id
 		   FROM sign_tasks s
 		   WHERE s.state = 'pending' AND s.run_at <= $1 AND s.day >= $4::date
 		     AND NOT EXISTS (
@@ -563,10 +563,12 @@ func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, 
 		       SELECT 1 FROM school_tasks st
 		       WHERE st.id = s.school_task_id AND st.enabled)
 		   ORDER BY s.account_id, s.run_at, s.id
-		   LIMIT $2
 		 ),
 		locked AS (
-		   SELECT id FROM sign_tasks WHERE id IN (SELECT id FROM picked) FOR UPDATE SKIP LOCKED
+		   SELECT q.id FROM picked p JOIN sign_tasks q ON q.id = p.id
+		   WHERE q.state = 'pending'
+		   ORDER BY p.account_id
+		   LIMIT $2 FOR UPDATE OF q SKIP LOCKED
 		 )
 		 UPDATE sign_tasks t SET state = 'running', claimed_at = $1,
 		        lease_expires_at = $1::timestamptz + make_interval(secs => $3),
