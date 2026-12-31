@@ -83,6 +83,9 @@ func TestMeStateFieldsShowAccountIdentity(t *testing.T) {
 	for _, it := range diag.Items {
 		diagByID[it.AccountID] = it
 	}
+	if len(diag.Items) != 2 || diagByID[activeID].AccountID != activeID {
+		t.Fatal("diagnostics must include exactly the two owned accounts")
+	}
 	if got := diagByID[pendingID]; got.DisplayName != "账号0015" ||
 		got.AccountStatus != string(coreaccount.StatusPending) || got.State != nil {
 		t.Fatalf("diagnostics pending = %+v, want pending account with state=nil", got)
@@ -106,8 +109,20 @@ func TestMeStateFieldsShowAccountIdentity(t *testing.T) {
 
 	// 跨用户与跨校仍 404。
 	other := e.user("fe-state-other@example.com", coreauth.RoleUser)
+	otherIssued := e.login(other)
+	for _, path := range []string{"/api/me/sign-status", "/api/me/diagnostics"} {
+		otherRec := e.do(http.MethodGet, path, nil, otherIssued)
+		if otherRec.Code != http.StatusOK {
+			t.Fatalf("GET %s as other: status = %d", path, otherRec.Code)
+		}
+		var report readReport
+		e.decode(otherRec, &report)
+		if report.Items == nil || len(report.Items) != 0 {
+			t.Fatalf("GET %s as other: want empty array, got %d items (nil=%t)", path, len(report.Items), report.Items == nil)
+		}
+	}
 	if rec := e.do(http.MethodGet, "/api/accounts/"+activeID+"/diagnostics",
-		nil, e.login(other)); rec.Code != http.StatusNotFound {
+		nil, otherIssued); rec.Code != http.StatusNotFound {
 		t.Fatalf("跨用户 status = %d, want 404", rec.Code)
 	}
 	otherAdmin := e.user("fe-state-admin2@example.com", coreauth.RoleAdmin)
