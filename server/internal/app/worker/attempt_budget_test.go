@@ -38,6 +38,7 @@ type gatedSigner struct {
 	// hangDiscovery=true 时发现阶段只听 ctx：预算必须覆盖发现，
 	// 不能只管提交（发现也会卡在慢接口上）。
 	hangDiscovery bool
+	lateDiscovery bool
 	// deadlineOutcome 非 nil 时，等到 ctx 结束再返回这条业务结论：
 	// 用来钉住"业务结论优先于预算判定"——两者同时到达时不能降级成 transient。
 	deadlineOutcome *contract.OutcomeError
@@ -56,6 +57,9 @@ func newGatedSigner(delay time.Duration) *gatedSigner {
 
 func (g *gatedSigner) DiscoverTargets(ctx context.Context, _ contract.DiscoverRequest) ([]contract.Target, error) {
 	g.discovers.Add(1)
+	if g.lateDiscovery {
+		<-ctx.Done()
+	}
 	if !g.hangDiscovery {
 		return []contract.Target{{ID: "pos-1", Title: "校门"}}, nil
 	}
@@ -399,5 +403,38 @@ func TestLeaseSpentRequeueConflictIsBenign(t *testing.T) {
 	}
 	if got := signer.signs.Load(); got != 0 {
 		t.Fatalf("Sign 调用 = %d, want 0", got)
+	}
+}
+
+func TestAttemptBudgetLateDiscoveryNeverSubmits(t *testing.T) {
+	st := newStore(baseTask())
+	st.windows["st-1|2026-10-29"] = openWindow()
+	signer := newGatedSigner(0)
+	signer.lateDiscovery = true
+	svc := newBudgetService(t, st, signer, 40*time.Millisecond, &logSink{})
+	if n, err := svc.Step(context.Background(), 10); err != nil || n != 1 {
+		t.Fatalf("Step = %d, %v", n, err)
+	}
+	if got := signer.signs.Load(); got != 0 {
+		t.Fatalf("signs = %d, want 0", got)
+	}
+	if _, ok := st.requeued["t1"]; !ok || st.tasks[0].Attempts != 1 {
+		t.Fatal("late discovery must consume one attempt and requeue")
+	}
+}
+
+func TestAttemptBudgetParentExpiresBeforeSubmit(t *testing.T) {
+	st := newStore(baseTask())
+	st.windows["st-1|2026-10-29"] = openWindow()
+	signer := newGatedSigner(0)
+	signer.lateDiscovery = true
+	svc := newBudgetService(t, st, signer, time.Minute, &logSink{})
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := svc.Step(ctx, 10); err != context.DeadlineExceeded {
+		t.Fatalf("Step error = %v", err)
+	}
+	if _, ok := st.requeued["t1"]; !ok || st.tasks[0].Attempts != 0 || signer.signs.Load() != 0 {
+		t.Fatal("parent timeout must release without submitting or counting an attempt")
 	}
 }

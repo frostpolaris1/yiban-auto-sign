@@ -430,6 +430,15 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 		image = &ref
 	}
 
+	// 发现或本地准备可能耗尽预算。不能依赖提供方拒绝已取消的请求。
+	if err := attemptCtx.Err(); err != nil {
+		if !attemptBudgetExhausted(attemptCtx, ctx) {
+			return false, err
+		}
+		s.logOutcome(ctx, task, stageDiscovery, contract.OutcomeTransient, attemptBudgetReason)
+		return false, s.settleOutcome(ctx, task, win, contract.OutcomeTransient, attemptBudgetReason, s.deps.Clock.Now().Sub(attemptStart), contract.RetryAdvice{})
+	}
+
 	result, err := s.deps.Signer.Sign(attemptCtx, contract.SignRequest{
 		AttemptID:  attemptID(task),
 		Account:    ref,
