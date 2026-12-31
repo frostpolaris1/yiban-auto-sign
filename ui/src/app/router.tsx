@@ -22,21 +22,10 @@ import {
   useNavigate,
   useRouterState,
 } from '@tanstack/react-router'
-import { AppShell } from '@/components/shell/AppShell'
-import { NotifyInbox } from '@/features/notify/InboxDrawer'
-import { GlobalSearch } from '@/features/search/GlobalSearch'
 import { UserNextShell } from '@/user-next/UserNextShell'
-import { AccountNewPage } from '@/user-next/pages/AccountNewPage'
-import { AccountPage } from '@/user-next/pages/AccountPage'
-import { MePage } from '@/user-next/pages/MePage'
-import { PasswordPage } from '@/user-next/pages/PasswordPage'
-import { RecordsPage } from '@/user-next/pages/RecordsPage'
-import { TimePrefPage } from '@/user-next/pages/TimePrefPage'
 import { TodayPage } from '@/user-next/pages/TodayPage'
-import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
-import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
 import { parseRunSearchRecord, runSearchRecord } from '@/features/logs/urlState'
 import { parseUserSearchRecord, userSearchRecord } from '@/features/user/urlState'
 import { parseDay } from '@/lib/format'
@@ -54,6 +43,16 @@ const SettingsPage = lazyRouteComponent(() => import('@/pages/SettingsPage'), 'S
 const SystemPage = lazyRouteComponent(() => import('@/pages/SystemPage'), 'SystemPage')
 const UsersPage = lazyRouteComponent(() => import('@/pages/UsersPage'), 'UsersPage')
 
+// 保留登录与今天首屏，其他页面按需加载。
+const AccountNewPage = lazyRouteComponent(() => import('@/user-next/pages/AccountNewPage'), 'AccountNewPage')
+const AccountPage = lazyRouteComponent(() => import('@/user-next/pages/AccountPage'), 'AccountPage')
+const MePage = lazyRouteComponent(() => import('@/user-next/pages/MePage'), 'MePage')
+const PasswordPage = lazyRouteComponent(() => import('@/user-next/pages/PasswordPage'), 'PasswordPage')
+const RecordsPage = lazyRouteComponent(() => import('@/user-next/pages/RecordsPage'), 'RecordsPage')
+const TimePrefPage = lazyRouteComponent(() => import('@/user-next/pages/TimePrefPage'), 'TimePrefPage')
+const ForgotPasswordPage = lazyRouteComponent(() => import('@/pages/ForgotPasswordPage'), 'ForgotPasswordPage')
+const ResetPasswordPage = lazyRouteComponent(() => import('@/pages/ResetPasswordPage'), 'ResetPasswordPage')
+
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
   notFoundComponent: RootNotFound,
@@ -63,19 +62,10 @@ const rootRoute = createRootRoute({
  * **无路径**布局路由：URL 不出现前缀，子路由共用 Adminator 壳。
  * 改成带路径会让 URL 多一层前缀，面包屑与深链都要跟着改。
  */
-function ShellRouteComponent() {
-  return (
-    <AppShell
-      renderInbox={(me) => <NotifyInbox me={me} />}
-      renderSearch={(me) => <GlobalSearch me={me} />}
-    />
-  )
-}
-
 const shellRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: '_shell',
-  component: ShellRouteComponent,
+  component: lazyRouteComponent(() => import('./AdminShell'), 'AdminShell'),
 })
 
 /**
