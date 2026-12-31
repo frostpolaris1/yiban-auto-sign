@@ -127,8 +127,13 @@ func (l *Loop) run() {
 		// Step 用可取消的 ctx：停机**不主动**取消在飞（见包注释口径），
 		// 只有停机预算耗尽时 Stop 才取消它，给结算留一次收尾机会。
 		// 基础设施错误记下不退出：队列抖动不该杀掉执行循环。
-		stepCtx, cancel := context.WithCancel(context.Background())
 		l.mu.Lock()
+		// 计时器与停机可能同时就绪。与 Stop 互斥地检查并登记在飞。
+		if l.stopped {
+			l.mu.Unlock()
+			return
+		}
+		stepCtx, cancel := context.WithCancel(context.Background())
 		l.cancelInFlight = cancel
 		l.mu.Unlock()
 		count, err := l.svc.Step(stepCtx, l.limit)

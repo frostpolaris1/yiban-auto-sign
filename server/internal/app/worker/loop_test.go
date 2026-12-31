@@ -286,3 +286,37 @@ func TestLoopRestartAfterStopFails(t *testing.T) {
 		t.Fatal("Stop 之后 Start 必须返回错误")
 	}
 }
+
+// 停机与下一轮计时器可以同时就绪。放行首轮后不能再进入 Step。
+func TestLoopStopPreventsNextStep(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for i := 0; i < 32; i++ {
+		begun, release := make(chan struct{}), make(chan struct{})
+		svc := &fakeStepper{begun: begun, release: release}
+		loop := newLoopForTest(svc, &fakeCounter{}, time.Nanosecond, 1)
+		if err := loop.Start(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-begun:
+		case <-ctx.Done():
+			close(release)
+			_, _ = loop.Stop(ctx)
+			t.Fatal(ctx.Err())
+		}
+		go func() {
+			select {
+			case <-loop.stop:
+			case <-ctx.Done():
+			}
+			close(release)
+		}()
+		if _, err := loop.Stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := svc.count(); got != 1 {
+			t.Fatalf("iteration %d: Step called %d times, want 1", i, got)
+		}
+	}
+}
