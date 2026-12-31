@@ -36,9 +36,7 @@ type siteMetaResponse struct {
 
 // newSiteMetaResponse 在装配期定型声明载荷：nil 域名表归一为空切片。
 func newSiteMetaResponse(domains []string, reportContact string, serviceFree bool) siteMetaResponse {
-	if domains == nil {
-		domains = []string{}
-	}
+	domains = append([]string{}, domains...)
 	return siteMetaResponse{
 		OfficialDomains: domains,
 		Free:            serviceFree,

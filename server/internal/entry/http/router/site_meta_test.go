@@ -117,3 +117,27 @@ func TestSiteMetaFreeFlagFollowsConfig(t *testing.T) {
 		t.Fatalf("notice 必须保持固定防诈文案, got %v", body.Notice)
 	}
 }
+
+func TestSiteMetaFrozenDomains(t *testing.T) {
+	domains := []string{"one.example.test", "two.example.test"}
+	h, _ := newSiteMetaEngine(t, router.Options{
+		OfficialDomains: domains,
+	})
+	domains[0], domains[1] = domains[1], domains[0]
+
+	rec := get(t, h, "/site-meta")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /site-meta = %d, want 200", rec.Code)
+	}
+	var body siteMetaShape
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode /site-meta: %v; body=%q", err, rec.Body.String())
+	}
+	if body.OfficialDomains == nil {
+		t.Fatalf("official_domains = null; body=%q", rec.Body.String())
+	}
+	want := []string{"one.example.test", "two.example.test"}
+	if got := *body.OfficialDomains; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("official_domains = %v, want frozen %v", got, want)
+	}
+}
