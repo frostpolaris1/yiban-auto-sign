@@ -94,14 +94,7 @@ function TodayStage({
 
   const evidence = copy?.evidence ?? baseEvidence
 
-  const nextSummary = copy?.nextSummary ??
-    state === 'signed'
-      ? account.nextRun
-      : recovered
-        ? '可签到窗口内自动重试'
-        : state === 'waiting'
-          ? '07:02 自动签到'
-          : f.next
+  const nextSummary = copy?.nextSummary ?? account.nextRun
 
   return (
     <section
@@ -121,7 +114,7 @@ function TodayStage({
               {tone === 'danger' ? (
                 <Icon name="alertCircle" size={14} className="d-icon" />
               ) : (
-                <span className={`d-dot${state === 'waiting' || recovered ? ' is-live' : ''}`} aria-hidden="true" />
+                <span className={`d-dot${tone === 'pending' || recovered ? ' is-live' : ''}`} aria-hidden="true" />
               )}
               {label}
             </span>
@@ -167,7 +160,7 @@ function TodayStage({
                     查看回执
                     <Icon name="chevronRight" size={16} className="d-icon" />
                   </button>
-                ) : (
+                ) : copy ? null : (
                   <p className="d-hero__quiet">
                     {recovered ? '已重新排入队列。可离开页面，完成后结果写入回执。' : '可离开页面，到点自动签到并生成回执。'}
                   </p>
@@ -264,7 +257,7 @@ function Week({ days, onDay, onAll }: { days: Day[]; onDay: (day: Day) => void; 
               <span className="d-day__date tnum">{String(d.date).padStart(2, '0')}</span>
               <span className="d-mark" aria-hidden="true" />
               <span className="d-day__foot tnum">
-                {d.time ?? (d.status === 'missed' ? '漏签' : d.status === 'pending' ? '重试中' : '—')}
+                {d.time ?? (d.status === 'missed' ? '漏签' : d.status === 'pending' ? '未完成' : '—')}
               </span>
               <span className="d-sr-only">，{STATUS_LABEL[d.status]}，查看当日回执</span>
             </button>
@@ -294,6 +287,7 @@ function DayFlow({
   windowRange,
   recoveredAt,
   rows: providedRows,
+  statusLabel,
   nowTime,
 }: {
   state: DemoState
@@ -301,6 +295,7 @@ function DayFlow({
   preferred: string
   windowRange: string
   recoveredAt?: string | null
+  statusLabel?: string
   rows?: FlowRow[]
   nowTime?: string
 }) {
@@ -361,7 +356,7 @@ function DayFlow({
           <Icon name="list" size={16} className="d-icon" />
           今日签到进度
         </h2>
-        <span className={`d-chip d-chip--${badgeTone}`}>{badgeText}</span>
+        <span className={`d-chip d-chip--${badgeTone}`}>{statusLabel ?? badgeText}</span>
       </div>
       <ol className="d-flow__list">
         {rows.map((row) => (
@@ -491,6 +486,7 @@ export function LedgerToday({
             windowRange={account.window}
             recoveredAt={recoveredAt}
             rows={flowRows}
+            statusLabel={state === 'waiting' ? copy?.label : undefined}
             nowTime={flowNow}
           />
 
@@ -515,7 +511,7 @@ export function LedgerToday({
               <Icon name="chevronRight" size={16} className="d-icon" />
               <span className="d-sr-only">，查看账号详情</span>
             </button>
-            {account.status === 'paused_user' && state === 'waiting' ? (
+            {!copy && account.status === 'paused_user' && state === 'waiting' ? (
               <p className="d-account-panel__note">今日已排入队列。暂停自动签到将于明天生效。</p>
             ) : null}
             <div className="d-account-panel__foot">

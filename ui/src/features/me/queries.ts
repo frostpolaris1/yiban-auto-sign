@@ -12,7 +12,8 @@
  * 公告失败静默；其余查询由各区块自己呈现错误与重试。
  */
 
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { listAccounts } from '@/lib/api/account'
 import { getAnnouncement } from '@/lib/api/announcement'
 import {
@@ -24,6 +25,7 @@ import {
   getSignStatus,
 } from '@/lib/api/me'
 import { getTimePref } from '@/lib/api/schedule'
+import { todayKey } from './display'
 import { listAccountPhotos } from '@/lib/api/photo'
 import { listAllSchools } from '@/lib/api/school'
 
@@ -33,6 +35,7 @@ export const ME_KEYS = {
   signStatus: ['me', 'sign-status'] as const,
   diagnostics: ['me', 'diagnostics'] as const,
   timePref: ['me', 'time-pref'] as const,
+  calendars: ['me', 'sign-calendar'] as const,
   calendar: (from: string, to: string) => ['me', 'sign-calendar', from, to] as const,
   calendarDay: (day: string) => ['me', 'sign-calendar-day', day] as const,
   announcement: ['announcement'] as const,
@@ -64,6 +67,40 @@ export function useSchools() {
     queryFn: listAllSchools,
     staleTime: 300_000,
   })
+}
+
+// 上海零点立即切换业务日。后台定时器可能暂停，回到前台时再核对一次。
+export function useBusinessNow() {
+  const client = useQueryClient()
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    let day = todayKey(new Date())
+    let timer: number
+    function tick() {
+      window.clearTimeout(timer)
+      const current = new Date()
+      const key = todayKey(current)
+      setNow(current)
+      if (day !== key) {
+        day = key
+        for (const queryKey of [ME_KEYS.signStatus, ME_KEYS.diagnostics, ME_KEYS.timePref, ME_KEYS.calendars]) {
+          void client.invalidateQueries({ queryKey })
+        }
+      }
+      const midnight = Date.parse(key + 'T00:00:00+08:00') + 86_400_000
+      timer = window.setTimeout(tick, Math.min(30_000, midnight - current.getTime()))
+    }
+    function resume() {
+      if (!document.hidden) tick()
+    }
+    tick()
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [client])
+  return now
 }
 
 export function useSignStatus(fast = false) {

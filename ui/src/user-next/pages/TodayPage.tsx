@@ -18,12 +18,13 @@ import { Modal } from '@/components/ui/Modal'
 import { Icon } from '@/components/ui/Icon'
 import { notifySuccess } from '@/components/ui/toast'
 import { pauseAccount, signAccount } from '@/lib/api/account'
-import { displayName, parseTodayState } from '@/lib/account-display'
+import { displayName } from '@/lib/account-display'
 import { formatClock } from '@/lib/format'
 import { schoolLabel, todayKey, weekdayLabel } from '@/features/me/display'
 import {
   ME_KEYS,
   useAnnouncement,
+  useBusinessNow,
   useDiagnostics,
   useMyAccounts,
   useSchools,
@@ -32,7 +33,7 @@ import {
   useTimePref,
 } from '@/features/me/queries'
 import { pauseErrorText, signErrorText } from '../lib/errors'
-import { windowEnded } from '../lib/today'
+import { todayFacts } from '../lib/today'
 import { LedgerToday, type FlowRow, type TodayCopy } from '../ledger/Today'
 import type { Account, Day, DemoState, FailureKind, DayStatus } from '../ledger/types'
 
@@ -50,16 +51,16 @@ function clockOfTotal(total: number): string {
 /** 当天结论一句话：只描述已发生的事实，不预测、不承诺。 */
 function suggestionLine(suggestion: string | null, failed: boolean, closed: boolean): string {
   if (!failed) return ''
-  if (closed) return '窗口已结束，明天按设定时间继续。'
+  if (closed) return '今日签到窗口已结束。'
   switch (suggestion) {
     case 'retry_now':
-      return '可以先手动签到一次，或等自动重试。'
+      return '可手动再试一次。'
     case 're_arm':
-      return '需要先更新易班口令，恢复后立即自动重试。'
+      return '请先更新易班口令。'
     case 'contact_admin':
       return '先把账号尾号与失败时间发给管理员。'
     default:
-      return '系统会在窗口内继续自动重试。'
+      return '请查看今日记录，确认最近一次尝试。'
   }
 }
 
@@ -73,11 +74,7 @@ export function TodayPage() {
   const fastTimer = useRef<number | null>(null)
   const signStatusQuery = useSignStatus(fast)
   const diagnosticsQuery = useDiagnostics(fast)
-  const [now, setNow] = useState(() => new Date())
-  useEffect(() => {
-    const timer = globalThis.setInterval(() => setNow(new Date()), 30_000)
-    return () => globalThis.clearInterval(timer)
-  }, [])
+  const now = useBusinessNow()
   const today = todayKey(now)
   const calendarQuery = useSignCalendar(shiftDay(today, -29), today)
   const announcementQuery = useAnnouncement()
@@ -94,30 +91,23 @@ export function TodayPage() {
   const account = liveAccounts[0] ?? null
   const deleted = items.find((item) => item.deleted_at !== null) ?? null
   const current = account ?? deleted
-  const statusItem = current
-    ? signStatusQuery.data?.items.find((item) => item.account_id === current.id)
-    : undefined
-  const diagnosticItem = current
-    ? diagnosticsQuery.data?.items.find((item) => item.account_id === current.id)
-    : undefined
-
-  const todayState = parseTodayState(statusItem?.state)
   const timePref = timePrefQuery.data
-  const closed = windowEnded(timePref, now)
+  const facts = todayFacts(current, now, timePref, signStatusQuery, diagnosticsQuery)
+  const { state: todayState, diagnostic: diagnosticItem, closed } = facts
   const attempts = diagnosticItem?.attempts ?? null
-  const suggestion = diagnosticItem?.suggestion ?? null
+  const suggestion = !anomaly && current?.status === 'active' && current.deleted_at === null
+    ? diagnosticItem?.suggestion ?? null : null
 
   const chosenText = (() => {
     if (!timePref?.window || timePref.offset_min === null || timePref.offset_min === undefined) return null
     const [hour, minute] = timePref.window.start.split(':').map(Number)
     return clockOfTotal(hour * 60 + minute + timePref.offset_min)
   })()
-  const actualText = formatClock(statusItem?.run_at ?? null)
-  const nextRetryText = formatClock(diagnosticItem?.next_retry_at ?? null)
+  const actualText = formatClock(facts.runAt)
+  const nextRetryText = formatClock(facts.retryAt)
   const estimatedText = formatClock(timePref?.estimated ?? null)
-  /* 重试时刻只能来自后端 next_retry_at；没有就直说「窗口内」，不拿计划时刻顶替。 */
-  const hasRetryAt = todayState === 'failed' && !closed && nextRetryText !== '—'
-  const windowEndText = timePref?.window?.end ?? null
+  const hasRetryAt = !!facts.futureRetry
+  const canRetry = todayState === 'failed' && suggestion === 'retry_now' && !closed
   const windowText = timePref?.window ? timePref.window.start + '–' + timePref.window.end : ''
 
   const signMutation = useMutation({
@@ -201,9 +191,6 @@ export function TodayPage() {
     !announcementDismissed && announcement !== undefined && announcement.text.trim() !== ''
 
   /* ---------- 账本视图的状态映射 ---------- */
-  const ledgerState: DemoState =
-    todayState === 'success' ? 'signed' : todayState === 'failed' ? 'failed' : 'waiting'
-
   const fail: FailureKind = (() => {
     if (current?.status === 'credential_error') return 'auth'
     if (todayState !== 'failed') return 'auth'
@@ -225,7 +212,11 @@ export function TodayPage() {
             ? 'paused'
             : 'live'
 
-  const dialVisible = lifecycle === 'live' || lifecycle === 'paused'
+  const ledgerState: DemoState =
+    todayState === 'success' && (lifecycle === 'live' || lifecycle === 'paused')
+      ? 'signed' : todayState === 'failed' && lifecycle === 'live' ? 'failed' : 'waiting'
+  const dialVisible = lifecycle === 'live' && ledgerState !== 'waiting' && actualText !== '—' &&
+    !!windowText && !!chosenText && !facts.stale
   const stageTone =
     lifecycle === 'pending'
       ? ('pending' as const)
@@ -273,78 +264,59 @@ export function TodayPage() {
     }
     if (lifecycle === 'paused') {
       return {
-        label: current?.status === 'paused_admin' ? '管理员已暂停' : '已暂停',
+        label: (todayState === 'success' ? '今日已签到 · ' : '') +
+          (current?.status === 'paused_admin' ? '管理员已暂停' : '已暂停'),
+        time: todayState === 'success' && actualText !== '—' ? actualText : null,
         evidence:
           current?.status === 'paused_admin'
             ? '账号被管理员暂停，只有管理员能恢复。'
-            : '自动签到已暂停，恢复后明天起按设定时间继续。',
-        nextSummary: current?.status === 'paused_admin' ? '等待管理员恢复' : '恢复后明天继续',
+            : '自动签到已暂停，可在这里恢复。',
+        nextSummary: current?.status === 'paused_admin' ? '等待管理员恢复' : '已暂停',
       }
     }
     if (todayState === 'success') {
       return {
+        label: facts.label,
         time: actualText !== '—' ? actualText : null,
         timeSub: '北京时间',
         evidence:
           attempts !== null && attempts > 1
             ? '第 ' + attempts + ' 次自动签到成功，结果已写入回执。'
-            : '1 次自动签到完成，结果已写入回执。',
-        nextSummary: closed ? '明天继续' : chosenText ? '明天 ' + chosenText : '按窗口安排',
+            : attempts === 1 ? '1 次自动签到完成，结果已写入回执。' : '签到成功，结果已写入回执。',
+        nextSummary: facts.next,
       }
     }
     if (todayState === 'failed') {
       const failedClosed = closed || fail === 'missed'
       return {
-        failTitle:
-          fail === 'auth'
-            ? '易班登录过期'
-            : fail === 'captcha'
-              ? '需要人工验证'
-              : fail === 'missed'
-                ? '今日窗口已过'
-                : '签到平台响应超时',
+        label: facts.label,
+        failTitle: fail === 'auth' ? '易班登录过期' : fail === 'captcha' ? '请联系管理员'
+          : failedClosed ? '今日窗口已过' : '本次签到未成功',
         failBody: suggestionLine(suggestion, true, failedClosed),
-        failNote: failedClosed
-          ? '窗口已截止，明天按设定时间继续'
-          : hasRetryAt
-            ? nextRetryText + ' 会再试一次，不用手动操作'
-            : windowEndText
-              ? '截止 ' + windowEndText + ' 前不用操作，结果会自动写进回执'
-              : '窗口内自动重试，不用手动操作',
-        failAction:
-          fail === 'auth'
-            ? '去更新口令'
-            : fail === 'captcha'
-              ? '查看处理方式'
-              : fail === 'missed'
-                ? '查看今日记录'
-                : '再试一次',
-        nextSummary: failedClosed
-          ? '明天继续'
-          : hasRetryAt
-            ? nextRetryText + ' 自动重试'
-            : windowEndText
-              ? '重试至 ' + windowEndText
-              : '自动重试中',
+        failNote: failedClosed ? '窗口已截止' : hasRetryAt
+          ? nextRetryText + ' 计划重试' : '暂无新的重试时间',
+        failAction: fail === 'auth' ? '去更新口令' : canRetry ? '再试一次' : '查看今日记录',
+        nextSummary: failedClosed ? '已截止' : facts.next,
       }
     }
+    const evidence = {
+      pending: '任务已排队，尚未开始执行。',
+      running: '任务正在执行，结果会在这里更新。',
+      skipped: '今天的任务已跳过，详情请查看记录。',
+      empty: '尚未收到今天的任务安排。',
+      unknown: '暂时无法确认今天的任务状态。',
+      loading: '正在读取今天的签到状态。',
+      error: '未能读取今天的签到状态，请重试。',
+    }[todayState]
     return {
-      time: estimatedText !== '—' ? estimatedText : null,
-      timeSub: '预计 · 北京时间',
-      evidence:
-        estimatedText !== '—'
-          ? '预计 ' + estimatedText + ' 自动签到，可离开页面。'
-          : '到点自动签到并生成回执。',
-      nextSummary: estimatedText !== '—' ? estimatedText + ' 自动签到' : '按窗口安排',
+      label: facts.label, time: null, timeSub: null, evidence,
+      nextSummary: facts.next,
     }
   })()
 
-  const dialNow =
-    actualText !== '—' ? actualText : estimatedText !== '—' ? estimatedText : undefined
-  const dialExpected = estimatedText !== '—' ? estimatedText : chosenText ?? undefined
-  /* 时线排先后要用此刻，不能用表盘的针：针是数据时刻（完成或最后一次尝试），
-     等待态下它落在未来，会把还没到的节点标成已过。 */
   const flowClock = formatClock(now.toISOString())
+  const dialNow = todayState === 'success' ? actualText : flowClock
+  const dialExpected = estimatedText !== '—' ? estimatedText : chosenText ?? undefined
 
   const ledgerAccount: Account | undefined = current
     ? {
@@ -377,8 +349,12 @@ export function TodayPage() {
     const row = calendarByDay.get(key)
     /* 今天以 sign-status 为准：窗口内失败＝重试中，窗口过了才是漏签。 */
     const status: DayStatus = (() => {
-      if (key === today && todayState === 'failed')
-        return closed || fail === 'missed' ? 'missed' : 'pending'
+      if (key === today) {
+        if (todayState === 'success') return 'signed'
+        if (todayState === 'skipped') return 'skipped'
+        if (todayState === 'failed') return closed ? 'missed' : 'pending'
+        return todayState === 'pending' || todayState === 'running' ? 'pending' : 'none'
+      }
       if (!row) return key > today ? 'future' : 'none'
       if (row.future) return 'future'
       if (row.failed > 0) return 'missed'
@@ -393,7 +369,8 @@ export function TodayPage() {
       weekday: weekdayLabel(key),
       fullDate: m + ' 月 ' + d + ' 日',
       status,
-      time: key === today && actualText !== '—' ? actualText : null,
+      time: key === today && (todayState === 'running' || todayState === 'pending')
+        ? facts.label : key === today && actualText !== '—' ? actualText : null,
       isToday: key === today,
     }
   })
@@ -411,46 +388,33 @@ export function TodayPage() {
     }
     if (todayState === 'failed') {
       rows.push({
-        time: actualText !== '—' ? actualText : chosenText ?? '—',
+        time: actualText,
         title: attempts !== null ? '第 ' + attempts + ' 次尝试失败' : '签到失败',
-        detail: suggestionLine(suggestion, true, closed || fail === 'missed').replace(/。$/, ''),
+        detail: lifecycle === 'paused' ? '自动签到已暂停' : suggestionLine(suggestion, true, closed).replace(/。$/, ''),
         tone: 'danger',
         current: true,
       })
       /* 只有后端给了真实重试时刻才排这一行；没有就只写到窗口截止，不编时刻。 */
-      if (hasRetryAt) {
-        rows.push({ time: nextRetryText, title: '计划自动重试', detail: '窗口内继续尝试', tone: 'pending' })
+      if (facts.retryAt && !closed) {
+        rows.push({ time: nextRetryText, title: hasRetryAt ? '计划自动重试' : '原计划重试',
+          detail: hasRetryAt ? '窗口内继续尝试' : '计划时间已过，结果待确认', tone: 'pending' })
       }
     } else if (todayState === 'success') {
-      if (chosenText) {
-        rows.push({ time: chosenText, title: '到达设定时间', detail: '排入当次队列', tone: 'muted' })
-      }
       rows.push({
-        time: actualText !== '—' ? actualText : '—',
+        time: actualText,
         title: '签到完成',
-        detail: attempts !== null ? '第 ' + attempts + ' 次尝试成功' : '首次尝试成功',
+        detail: attempts !== null ? '第 ' + attempts + ' 次尝试成功' : '已收到成功回执',
         tone: 'success',
         current: true,
       })
     } else {
-      if (chosenText) {
-        rows.push({ time: chosenText, title: '到达设定时间', detail: '排入当次队列', tone: 'muted' })
-      }
-      if (estimatedText !== '—') {
-        rows.push({
-          time: estimatedText,
-          title: '预计自动签到',
-          detail: '等待队列触发执行',
-          tone: 'pending',
-          current: true,
-        })
-      }
+      rows.push({ time: '—', title: copy.label ?? facts.label, detail: copy.evidence ?? '', tone: 'muted' })
     }
     if (end) {
       rows.push({
         time: end,
         title: '可签到窗口截止',
-        detail: todayState === 'success' ? '今日回执已归档' : '截止后停止自动重试',
+        detail: todayState === 'success' ? '今日回执已归档' : '今日窗口结束',
         tone: 'muted',
       })
     }
@@ -477,15 +441,18 @@ export function TodayPage() {
       ? { label: '恢复自动签到', onClick: () => resumeMutation.mutate(current.id) }
       : lifecycle === 'pending' || lifecycle === 'rejected'
         ? { label: '查看进度', onClick: () => void navigate({ to: '/app/me/account' }) }
-        : undefined
+        : lifecycle === 'live' && (todayState === 'error' || todayState === 'unknown')
+          ? { label: '重新读取', onClick: () => void signStatusQuery.refetch() }
+          : undefined
 
   const onAction = () => {
     if (!current) return
-    if (fail === 'timeout' && todayState === 'failed' && !closed) {
+    if (canRetry) {
+      if (signMutation.isPending) return
       signMutation.mutate(current.id)
       return
     }
-    if (fail === 'missed' || fail === 'captcha') {
+    if (fail !== 'auth') {
       void navigate({ to: '/app/history' })
       return
     }
@@ -537,10 +504,10 @@ export function TodayPage() {
           </div>
         ) : null}
 
-        {statusItem?.stale ? (
+        {facts.stale ? (
           <div className="vn-callout vn-callout--warning" role="status">
             <Icon name="clock" size={16} />
-            <p>状态更新可能延迟，最后同步 {formatClock(statusItem.run_at)}。</p>
+            <p>{signStatusQuery.isError ? '刷新失败，当前显示上次结果。' : '任务状态可能延迟。'}</p>
             <button type="button" className="vn-textbtn" onClick={() => void signStatusQuery.refetch()}>
               刷新
             </button>
@@ -634,10 +601,10 @@ export function TodayPage() {
             <dt>尝试次数</dt>
             <dd className="tnum">{attempts !== null ? attempts + ' 次' : '—'}</dd>
           </div>
-          {todayState === 'failed' && diagnosticItem?.next_retry_at && !closed ? (
+          {hasRetryAt ? (
             <div>
               <dt>下次重试</dt>
-              <dd className="tnum">{formatClock(diagnosticItem.next_retry_at)}</dd>
+              <dd className="tnum">{nextRetryText}</dd>
             </div>
           ) : null}
         </dl>

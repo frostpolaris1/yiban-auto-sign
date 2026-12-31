@@ -12,10 +12,11 @@
  */
 
 import type { AccountStatus } from '@/lib/api/account'
-import type { DiagnosticsSuggestion } from '@/lib/api/me'
+import { parseTodayState } from '@/lib/account-display'
+import type { DiagnosticsSuggestion, SignStatusReport, DiagnosticsReport } from '@/lib/api/me'
 import type { TimePref } from '@/lib/api/schedule'
 import { formatClock } from '@/lib/format'
-import { homeState, type HomeState, type HomeTone } from '@/features/me/display'
+import { homeState, todayKey, type HomeState, type HomeTone } from '@/features/me/display'
 
 const SHANGHAI = 'Asia/Shanghai'
 
@@ -352,4 +353,55 @@ export function todayStory(
 
 export function toneFromStory(story: TodayStory): HomeTone {
   return story.tone
+}
+
+// 只有显式 null 代表无任务。报告日期和执行日期都按上海业务日核对。
+export function todayFacts(
+  account: { id: string; status: AccountStatus; deleted_at: string | null } | null | undefined,
+  now: Date,
+  pref: TimePref | undefined,
+  status: { data?: SignStatusReport; isPending: boolean; isError: boolean },
+  diagnostics: { data?: DiagnosticsReport; isError: boolean },
+) {
+  const accountId = account?.id
+  const closed = windowEnded(pref, now)
+  const day = todayKey(now)
+  const sameDay = (value: string) => {
+    const date = new Date(value)
+    return Number.isFinite(date.getTime()) && todayKey(date) === day
+  }
+  const report = status.data
+  const item = report && sameDay(report.updated_at)
+    ? report.items.find((row) => row.account_id === accountId)
+    : undefined
+  const state = status.isPending ? 'loading'
+    : !item ? (status.isError ? 'error' : 'unknown')
+    : item.state === null ? 'empty'
+    : item.run_at && !sameDay(item.run_at) ? 'unknown'
+    : parseTodayState(item.state) ?? 'unknown'
+  const stale = !!item && (status.isError || item.stale)
+  const detail = diagnostics.data
+  const diagnostic = !stale && !diagnostics.isError && detail && sameDay(detail.updated_at)
+    ? detail.items.find((row) => row.account_id === accountId && row.state === state &&
+        row.run_at === item?.run_at && row.account_status === account?.status && item?.account_status === account?.status)
+    : undefined
+  const label = {
+    loading: '加载中', error: '状态暂不可用', unknown: '暂无法确认', empty: '今日暂无任务',
+    pending: '待执行', running: '签到中', skipped: '今日未执行',
+    failed: '今日未签到', success: '今日已签到',
+  }[state]
+  const active = account?.status === 'active' && account.deleted_at === null
+  const retryAt = active && !closed && state === 'failed' && diagnostic?.next_retry_at &&
+    sameDay(diagnostic.next_retry_at) && !windowEnded(pref, new Date(diagnostic.next_retry_at))
+    ? diagnostic.next_retry_at : null
+  const futureRetry = retryAt && Date.parse(retryAt) > now.getTime() ? formatClock(retryAt) : null
+  const next = state === 'failed' && closed ? '已截止'
+    : stale ? '排期待确认'
+    : state === 'running' ? '执行中'
+    : state === 'pending' ? '已排队'
+    : futureRetry ? futureRetry + ' 计划重试' : '排期待确认'
+  return {
+    state, label, stale, diagnostic, next, retryAt, futureRetry, closed,
+    runAt: state === 'unknown' || state === 'empty' ? null : item?.run_at ?? null,
+  }
 }

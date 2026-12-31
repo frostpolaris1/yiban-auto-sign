@@ -159,7 +159,7 @@ export function DayRing({
         : state === 'waiting'
           ? '后预计签到'
           : fail === 'missed'
-            ? `明天 ${preferred}`
+            ? '今日签到窗口'
             : '可签到窗口剩余'
 
   const centerMeta =

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { USER_ACCOUNT, mockUserAppApi } from './support/fake-user-app-api'
+import { USER_ACCOUNT, USER_DIAGNOSTICS, USER_SIGN_STATUS, mockUserAppApi } from './support/fake-user-app-api'
 
 /**
  * 用户端七页行为契约。
@@ -116,6 +116,7 @@ test('today hero fits the first screen on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/app')
   await expect(page.locator('.d-stage')).toBeVisible()
+  await expect(page.locator('.d-week__row')).toBeVisible()
 
   const metrics = await page.evaluate(() => {
     const rect = (selector: string) => {
@@ -126,7 +127,7 @@ test('today hero fits the first screen on mobile', async ({ page }) => {
     }
     return {
       stage: rect('.d-stage'),
-      weekHead: rect('.d-week .d-panel__head'),
+      weekRow: rect('.d-week__row'),
       capsule: rect('.sl-capsule'),
       overflow: document.documentElement.scrollWidth - window.innerWidth,
     }
@@ -134,15 +135,15 @@ test('today hero fits the first screen on mobile', async ({ page }) => {
   expect(metrics.overflow).toBe(0)
   expect(metrics.stage).not.toBeNull()
   expect(metrics.stage?.height).toBeLessThanOrEqual(540)
-  expect(metrics.weekHead).not.toBeNull()
+  expect(metrics.weekRow).not.toBeNull()
   expect(metrics.capsule).not.toBeNull()
-  expect((metrics.weekHead as { bottom: number }).bottom).toBeLessThanOrEqual(
+  expect((metrics.weekRow as { bottom: number }).bottom).toBeLessThanOrEqual(
     (metrics.capsule as { top: number }).top,
   )
-  // 信息不丢：三格事实仍在，移动端隐藏的是重复的盘下图例。
+  // 信息不丢：三格事实仍在，移动端成功态隐藏重复的表盘。
   await expect(page.locator('.d-spec')).toHaveCount(3)
   await expect(page.locator('.d-hero__time')).toHaveText('07:02')
-  await expect(page.locator('.d-chrono__caption')).toBeHidden()
+  await expect(page.locator('.d-stage__dial')).toBeHidden()
 })
 
 test('today failure shows the retry action only when suggested', async ({ page }) => {
@@ -184,8 +185,10 @@ test('today failure shows the retry action only when suggested', async ({ page }
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
   ).toBe(0)
-  // 下一次自动重试时间必须写在首屏，而不是只在日志里。
-  await expect(page.locator('.d-spec__val').last()).toContainText('07:20')
+  await expect(page.locator('.d-chrono__metric')).toHaveText('20分')
+  // 已过期的重试时间仅保留在时线。
+  await expect(page.locator('.d-spec__val').last()).toContainText('排期待确认')
+  await expect(page.locator('.d-flow-card')).toContainText('07:20')
   // 时线方向：07:20 已经发生（实心），07:50 还没到（空心）。
   await expect(page.locator('.d-flow__item.is-future')).toHaveCount(1)
   await expect(page.locator('.d-flow__item.is-future')).toContainText('07:50')
@@ -694,8 +697,8 @@ test('me shows account facts, preferences and toggles failure mail', async ({ pa
   await expect(page.getByLabel('照片保留期')).toHaveValue('180')
 })
 
-test('me and today agree that an already-signed day points at tomorrow', async ({ page }) => {
-  // 早签：设定 06:45，06:31 就签成。此刻窗口与偏移都没过，只看时钟两页会写「今天」。
+test('today facts never turn preferences into a confirmed schedule', async ({ page }) => {
+  // 早签后仍保留偏好，但没有明天的任务记录。
   await mockUserAppApi(page, {
     role: 'user',
     signStatus: [
@@ -713,10 +716,14 @@ test('me and today agree that an already-signed day points at tomorrow', async (
   await page.clock.setFixedTime(new Date('2026-11-11T06:35:00+08:00'))
 
   await page.goto('/app/me')
-  await expect(page.locator('.un-profile__facts')).toContainText('明天 06:45')
+  await expect(page.locator('.un-profile__facts')).toContainText('排期待确认')
+  await page.goto('/app/me/account')
+  await expect(page.locator('.vn-account__facts')).toContainText('排期待确认')
 
   await page.goto('/app')
-  await expect(page.locator('.d-spec__val').last()).toContainText('明天 06:45')
+  await expect(page.locator('.d-spec__val').first()).toContainText('06:45')
+  await expect(page.locator('.d-flow-card')).not.toContainText('排入当次队列')
+  await expect(page.locator('.d-spec__val').last()).toContainText('排期待确认')
 })
 
 test('me keeps one account entry and the security actions', async ({ page }) => {
@@ -1138,4 +1145,200 @@ test('new account manual school switch waits for phone and password', async ({ p
   await page.locator('#uapp-new-password').fill('demo-passphrase')
   await expect(manual).toBeEnabled()
   await expect(page.getByRole('heading', { name: '添加签到账号' })).toBeVisible()
+})
+
+test('today facts never offer retry without matching diagnostics', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-11T07:30:00+08:00'))
+  await mockUserAppApi(page, {
+    role: 'user',
+    signStatus: [{ ...USER_SIGN_STATUS[0], state: 'failed' }],
+    diagnostics: [],
+  })
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  await expect(page.locator('.d-stage')).not.toContainText(/再试一次|自动重试|超时/)
+  await expect(page.getByRole('button', { name: '查看今日记录' })).toBeVisible()
+})
+
+test('today facts distinguish query failure from no task and allow recovery', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', diagnostics: [] })
+  const path = '**/api/me/sign-status'
+  const fail = (route: import('@playwright/test').Route) => route.fulfill({ status: 503, json: {} })
+  await page.route(path, fail)
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('状态暂不可用', { timeout: 10000 })
+  await expect(page.locator('.d-stage')).not.toContainText('自动签到')
+  await page.unroute(path, fail)
+  await page.getByRole('button', { name: '重新读取' }).click()
+  await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+  await expect(page.locator('.d-hero__ev')).not.toContainText('1 次')
+  await expect(page.locator('.d-flow-card')).not.toContainText('首次尝试')
+})
+
+for (const [state, expected] of [
+  ['pending', '待执行'],
+  ['running', '签到中'],
+  ['skipped', '今日未执行'],
+  [null, '今日暂无任务'],
+  ['unknown', '暂无法确认'],
+] as const) {
+  test('today facts show ' + expected, async ({ page }) => {
+    await mockUserAppApi(page, {
+      role: 'user',
+      signStatus: [{ ...USER_SIGN_STATUS[0], state, run_at: null }],
+    })
+    await page.goto('/app')
+    await expect(page.locator('.d-status-pill')).toHaveText(expected)
+    await expect(page.locator('.d-stage')).not.toContainText(/到点自动签到|自动重试|再试一次/)
+    await expect(page.locator('.d-flow-card')).not.toContainText(/待签到|预计自动签到/)
+  })
+}
+
+test('today facts reject yesterday’s receipt even if the calendar says signed', async ({ page }) => {
+  await mockUserAppApi(page, {
+    role: 'user',
+    signStatus: [{ ...USER_SIGN_STATUS[0], run_at: '2026-11-10T07:02:00+08:00' }],
+  })
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('暂无法确认')
+  await expect(page.locator('.d-day.is-today')).not.toHaveClass(/d-day--signed/)
+})
+
+test('today facts keep the receipt when automation is paused', async ({ page }) => {
+  await mockUserAppApi(page, {
+    role: 'user',
+    accounts: [{ ...USER_ACCOUNT, status: 'paused_user' }],
+    signStatus: [{ ...USER_SIGN_STATUS[0], account_status: 'paused_user' }],
+  })
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('今日已签到 · 已暂停')
+  await expect(page.locator('.d-hero__time')).toHaveText('07:02')
+  await page.goto('/app/me/account')
+  await expect(page.locator('.vn-account__facts')).toContainText('今日已签到')
+  await expect(page.locator('.vn-account__facts')).toContainText('暂停')
+})
+
+test('today facts show a future retry consistently on all three pages', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-11T07:12:00+08:00'))
+  await mockUserAppApi(page, {
+    role: 'user',
+    signStatus: [{ ...USER_SIGN_STATUS[0], state: 'failed' }],
+    diagnostics: [{ ...USER_DIAGNOSTICS[0], state: 'failed', result: '',
+      next_retry_at: '2026-11-11T07:20:00+08:00', suggestion: 'wait' }],
+  })
+  for (const [path, selector] of [
+    ['/app', '.d-spec__val:last-of-type'],
+    ['/app/me', '.un-profile__facts'],
+    ['/app/me/account', '.vn-account__facts'],
+  ]) {
+    await page.goto(path)
+    await expect(page.locator(selector).last()).toContainText('07:20 计划重试')
+    await expect(page.getByRole('button', { name: '再试一次' })).toHaveCount(0)
+  }
+})
+
+test('today facts keep the previous result visible on refresh failure', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', signStatus: [{ ...USER_SIGN_STATUS[0], stale: true }] })
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+  await page.route('**/api/me/sign-status', (route) => route.fulfill({ status: 503, json: {} }))
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByText('刷新失败，当前显示上次结果。')).toBeVisible({ timeout: 10000 })
+  await expect(page.locator('.d-hero__time')).toHaveText('07:02')
+})
+
+test('today facts suppress retry suggestions for paused accounts', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-11T07:12:00+08:00'))
+  await mockUserAppApi(page, {
+    role: 'user',
+    accounts: [{ ...USER_ACCOUNT, status: 'paused_user' }],
+    signStatus: [{ ...USER_SIGN_STATUS[0], state: 'failed', account_status: 'paused_user' }],
+    diagnostics: [{ ...USER_DIAGNOSTICS[0], account_status: 'paused_user', state: 'failed', result: '',
+      next_retry_at: '2026-11-11T07:20:00+08:00', suggestion: 'retry_now' }],
+  })
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('已暂停')
+  await expect(page.locator('.d-flow-card')).not.toContainText(/手动再试|计划自动重试/)
+  await expect(page.locator('.d-stage')).not.toContainText('明天')
+})
+
+test('today facts separate slow loading from an omitted account', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', signStatus: [] })
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/me/sign-status', async (route) => {
+    await hold
+    await route.fallback()
+  })
+  await page.goto('/app')
+  try {
+    await expect(page.locator('.d-status-pill')).toHaveText('加载中')
+    await expect(page.locator('.d-stage')).not.toContainText('已排队')
+  } finally {
+    release()
+  }
+  await expect(page.locator('.d-status-pill')).toHaveText('暂无法确认')
+})
+
+test('today facts reject retry advice from an earlier attempt', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-11T07:30:00+08:00'))
+  await mockUserAppApi(page, {
+    role: 'user',
+    signStatus: [{ ...USER_SIGN_STATUS[0], state: 'failed', run_at: '2026-11-11T07:12:00+08:00' }],
+    diagnostics: [{ ...USER_DIAGNOSTICS[0], state: 'failed', result: '', suggestion: 'retry_now' }],
+  })
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  await expect(page.locator('.d-hero__acts')).toContainText('查看今日记录')
+  await expect(page.locator('.d-stage')).not.toContainText('再试一次')
+})
+
+for (const [path, selector] of [
+  ['/app', '.d-status-pill'],
+  ['/app/me/account', '.vn-account__facts'],
+  ['/app/me', '.un-profile__facts'],
+]) {
+  test('Shanghai midnight replaces the previous task on ' + path, async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-11-11T23:59:50+08:00') })
+    await mockUserAppApi(page, { role: 'user' })
+    let tomorrow = false
+    await page.route('**/api/me/sign-status', (route) => route.fulfill({ json: {
+      updated_at: tomorrow ? '2026-11-12T00:00:00+08:00' : '2026-11-11T23:59:58+08:00',
+      items: tomorrow ? [{ ...USER_SIGN_STATUS[0], state: 'pending', run_at: null }] : USER_SIGN_STATUS,
+    } }))
+    await page.goto(path)
+    const facts = page.locator(selector)
+    await expect(facts).toContainText(path === '/app/me' ? '排期待确认' : '已签到')
+    tomorrow = true
+    await page.clock.fastForward(11000)
+    await expect(facts).toContainText(path === '/app' ? '待执行' : '已排队')
+    await expect(facts).not.toContainText('已签到')
+  })
+}
+
+for (const pinned of [false, true]) {
+  test('Shanghai midnight respects the records selection pinned=' + pinned, async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-11-11T23:59:50+08:00') })
+    await mockUserAppApi(page, { role: 'user' })
+    await page.goto(pinned ? '/app/history?day=2026-11-10' : '/app/history')
+    const selected = page.locator('.un-cal__cell[aria-pressed="true"]')
+    await expect(selected).toHaveAttribute('data-day', pinned ? '2026-11-10' : '2026-11-11')
+    await page.clock.fastForward(11000)
+    await expect(page.locator('.un-cal__cell[aria-current="date"]')).toHaveAttribute('data-day', '2026-11-12')
+    await expect(selected).toHaveAttribute('data-day', pinned ? '2026-11-10' : '2026-11-12')
+  })
+}
+
+test('Shanghai midnight refreshes a resumed tab before its next timer', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-11-11T12:00:00+08:00') })
+  await mockUserAppApi(page, { role: 'user' })
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+  await page.route('**/api/me/sign-status', (route) => route.fulfill({ json: {
+    updated_at: '2026-11-12T00:00:00+08:00',
+    items: [{ ...USER_SIGN_STATUS[0], state: null, run_at: null }],
+  } }))
+  await page.clock.setSystemTime(new Date('2026-11-12T00:00:00+08:00'))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.locator('.d-status-pill')).toHaveText('今日暂无任务')
 })

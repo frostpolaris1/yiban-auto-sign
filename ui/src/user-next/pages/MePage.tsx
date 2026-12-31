@@ -28,6 +28,8 @@ import { clearSessionExpired, useMe } from '@/lib/session'
 import { withViewTransition } from '../lib/viewTransition'
 import {
   ME_KEYS,
+  useBusinessNow,
+  useDiagnostics,
   useMailNotify,
   useMyAccounts,
   usePhotoRetention,
@@ -35,7 +37,8 @@ import {
   useSignStatus,
   useTimePref,
 } from '@/features/me/queries'
-import { nextRunSummary, schoolLabel, todayKey } from '@/features/me/display'
+import { todayFacts } from '../lib/today'
+import { nextRunSummary, schoolLabel } from '@/features/me/display'
 import { ReauthDialog } from '@/features/me/ReauthDialog'
 
 const RETENTION_OPTIONS = [30, 90, 180, 365] as const
@@ -63,6 +66,7 @@ export function MePage() {
   const timePrefQuery = useTimePref()
   const mailQuery = useMailNotify()
   const signQuery = useSignStatus()
+  const diagnosticsQuery = useDiagnostics()
   const retentionQuery = usePhotoRetention()
   const [error, setError] = useState<string | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -81,15 +85,8 @@ export function MePage() {
   const pref = timePrefQuery.data
   const chosenSlot =
     pref?.slots?.find((slot) => slot.offset_min === pref.offset_min)?.label ?? null
-  /* 今日本账号是否已签成：已签成时「下次执行」必须是明天，否则页内两个钟点会互相打架。 */
-  const today = todayKey(new Date())
-  const signedToday = (signQuery.data?.items ?? []).some(
-    (item) =>
-      item.account_id === account?.id &&
-      item.state === 'success' &&
-      item.run_at !== null &&
-      todayKey(new Date(item.run_at)) === today,
-  )
+  const now = useBusinessNow()
+  const facts = todayFacts(account, now, pref, signQuery, diagnosticsQuery)
   const mailEnabled = mailQuery.data?.enabled ?? false
   const retention = retentionQuery.data?.days ?? 90
 
@@ -245,7 +242,8 @@ export function MePage() {
                 <dl className="un-profile__facts vn-me__facts">
                   <div>
                     <dt>下次执行</dt>
-                    <dd>{nextRunSummary(account.status, account.deleted_at !== null, pref, signedToday)}</dd>
+                    <dd>{account.status === 'active' && account.deleted_at === null
+                      ? facts.next : nextRunSummary(account.status, account.deleted_at !== null, pref)}</dd>
                   </div>
                   <div>
                     <dt>可签到窗口</dt>
@@ -302,8 +300,8 @@ export function MePage() {
                                     '；' +
                                     nextRunSummary(account.status, false, pref)
                                   : chosenSlot
-                                    ? '每天 ' + chosenSlot + ' 开始；最晚 ' + pref.window.end
-                                    : '窗口 ' + pref.window.start + '–' + pref.window.end + ' 内自动执行'
+                                    ? '偏好 ' + chosenSlot + '，窗口截止 ' + pref.window.end
+                                    : '窗口 ' + pref.window.start + '–' + pref.window.end
                             : '还没有设置时间窗口'}
                     </span>
                   </span>

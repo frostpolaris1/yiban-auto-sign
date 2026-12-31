@@ -46,11 +46,11 @@ import {
 import {
   nextRunSummary,
   photoUploadErrorText,
-  todayKey,
 } from '@/features/me/display'
-import { windowEnded } from '../lib/today'
+import { todayFacts } from '../lib/today'
 import {
   ME_KEYS,
+  useBusinessNow,
   useDiagnostics,
   useMyAccounts,
   useSchools,
@@ -186,44 +186,14 @@ export function AccountPage() {
     ? (schools.find((item) => item.id === account.school_id)?.name ?? '')
     : ''
   const photos = photosQuery.data?.items ?? []
-  const todayItem = account && statusQuery.data
-    ? (statusQuery.data.items.find((item) => item.account_id === account.id) ?? null)
-    : null
-  const diagnosticItem = account && diagnosticsQuery.data
-    ? (diagnosticsQuery.data.items.find((item) => item.account_id === account.id) ?? null)
-    : null
-  /* 与「我的」页同一口径：当天已签成时「下次执行」必须指向明天。 */
-  const signedToday =
-    todayItem?.state === 'success' &&
-    todayItem.run_at !== null &&
-    todayKey(new Date(todayItem.run_at)) === todayKey(new Date())
-  let todayTone = 'quiet'
-  let todayLabel = '暂无记录'
-  if (account && (isDeleted || account.status !== 'active')) {
-    todayLabel = userStatusLabel(account.status, account.deleted_at !== null)
-  } else if (todayItem) {
-    if (todayItem.state === 'success') {
-      todayTone = 'success'
-      todayLabel = todayItem.run_at ? '已签到 · ' + formatClock(todayItem.run_at) : '已签到'
-    } else if (todayItem.state === 'failed') {
-      todayTone = 'failed'
-      todayLabel = windowEnded(pref, new Date())
-        ? '未完成，窗口已结束'
-        : diagnosticItem?.next_retry_at
-          ? '未完成，' + formatClock(diagnosticItem.next_retry_at) + ' 重试'
-          : diagnosticItem?.suggestion === 're_arm'
-            ? '未完成，需重新登录'
-            : '未完成，等待重试'
-    } else if (todayItem.state === 'skipped') {
-      todayTone = 'warning'
-      todayLabel = '未执行'
-    } else if (todayItem.state === 'running') {
-      todayLabel = '进行中'
-    } else if (todayItem.state === 'pending') {
-      todayTone = 'info'
-      todayLabel = '排队中'
-    }
-  }
+  const now = useBusinessNow()
+  const facts = todayFacts(account, now, pref, statusQuery, diagnosticsQuery)
+  const active = account?.status === 'active' && !isDeleted
+  const todayTone = facts.state === 'success' ? 'success' : active && facts.state === 'failed' ? 'failed' : 'quiet'
+  const todayLabel = account && !active && (isDeleted || facts.state !== 'success')
+    ? userStatusLabel(account.status, isDeleted)
+    : (facts.stale ? '上次结果 · ' : '') + (active && facts.state === 'success' ? '已签到' : facts.label) +
+      (facts.state === 'success' && facts.runAt ? ' · ' + formatClock(facts.runAt) : '')
 
   const invalidateAccount = () => {
     void queryClient.invalidateQueries({ queryKey: ME_KEYS.accounts })
@@ -560,7 +530,7 @@ export function AccountPage() {
           </div>
           <div>
             <dt>下次执行</dt>
-            <dd>{nextRunSummary(account.status, isDeleted, pref, signedToday)}</dd>
+            <dd>{active ? facts.next : nextRunSummary(account.status, isDeleted, pref)}</dd>
           </div>
           <div>
             <dt>可签到窗口</dt>

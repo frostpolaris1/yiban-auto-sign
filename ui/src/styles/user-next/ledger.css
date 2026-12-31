@@ -641,6 +641,13 @@
   padding-right: 10px;
 }
 
+/* 已签到时，时间和窗口已在回执中列明。手机首屏优先留给七日选日。 */
+@media (max-width: 640px) {
+  .sl-scope .d-today-page .d-stage.d-tone--success .d-stage__dial {
+    display: none;
+  }
+}
+
 /* 移动端首卡：圆环缩到短屏档、收紧间距，并隐藏与首行/底栏重复的图例。
    只在常规移动高度（>720）生效：≤720 已有短屏重排，避免两套规则互相覆盖。 */
 @media (max-width: 640px) and (min-height: 721px) {

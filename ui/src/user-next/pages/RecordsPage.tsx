@@ -18,6 +18,7 @@ import { formatClock, parseDay } from '@/lib/format'
 import { displayName } from '@/lib/account-display'
 import type { SignCalendarAccount, SignCalendarDay } from '@/lib/api/me'
 import {
+  useBusinessNow,
   useMyAccounts,
   useSignCalendar,
   useSignCalendarDay,
@@ -205,7 +206,7 @@ export function RecordsPage({
   day: string | undefined
   onDayChange: (day: string) => void
 }) {
-  const today = todayKey(new Date())
+  const today = todayKey(useBusinessNow())
   const requested = day && parseDay(day) ? day : today
   const selected = requested > today ? today : requested
   const [month, setMonth] = useState(() => monthOf(selected))

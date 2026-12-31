@@ -17,8 +17,8 @@ export const TIMES = ['06:58', '07:01', '06:57', '07:03', '07:00', '06:59', '07:
 export const STATUS_LABEL: Record<DayStatus, string> = {
   signed: '已签到',
   missed: '漏签',
-  skipped: '无需签到',
-  pending: '自动重试',
+  skipped: '未执行',
+  pending: '未完成',
   future: '待签到',
   none: '无记录',
 }
