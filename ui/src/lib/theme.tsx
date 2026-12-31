@@ -133,7 +133,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       update()
       return
     }
+    /* 圆形擦除期间旧快照不做淡出（见 view-transition.css），
+       否则新旧两版快照同时半透明，按钮处日月图标会叠成灰团。 */
+    const root = document.documentElement
+    root.style.setProperty('--un-vt-old-name', 'none')
+    root.style.setProperty('--un-vt-new-name', 'none')
     const transition = start.call(document, update)
+    void transition.finished.finally(() => {
+      root.style.removeProperty('--un-vt-old-name')
+      root.style.removeProperty('--un-vt-new-name')
+    })
     const r = unfoldRadius(origin)
     const clip = [
       `circle(0px at ${origin.x}px ${origin.y}px)`,
@@ -151,10 +160,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
             pseudoElement: pseudo,
           },
         )
-        document.documentElement.animate(
-          { opacity: [0, 1] },
-          { duration: 120, easing: 'ease-out', fill: 'both', pseudoElement: pseudo },
-        )
+        /* 不做整屏淡入：新快照半透明会与旧主题混成灰圆，圆形 clip 自己就是过渡 */
       })
       .catch(() => {
         /* 快照竞态失败保持直切结果，不重试动画。 */

@@ -1718,7 +1718,7 @@ body {
 
 /* ---------- 公开认证页与 404 门户 ----------
  * 登录 / 注册 / 忘记密码 / 重置密码共用 AuthLayout；404 共用同一表面与尺寸体系。
- * 桌面（>=901px）收进 <=984px 居中分栏舞台（左：品牌与天空画布，右：表单卡），消除悬空留白；
+ * 桌面（>=901px）通栏分栏：左栏品牌与天空画布铺到视口左缘，右栏表单直贴右缘，不留外框；
  * 移动（<=900px）隐去左栏、顶栏补品牌与主题开关，min-height: 100svh 保首屏与键盘安全。
  * 字号/圆角/控件高度严格取自 scale.css；颜色只用 token 与 color-mix，不写字面量。
  */
@@ -2445,42 +2445,19 @@ body {
 }
 
 @media (min-width: 901px) {
-  .auth-shell {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    place-items: center;
-    padding: var(--space-6) var(--space-6) 8vh;
-  }
+  /* 桌面门户通栏：左栏天空铺到视口左缘，右栏表面直贴右缘，不再收成 984px 纸面卡。
+   * 外壳与 `.auth-stage` 的基础规则本就满高满宽（flex 列 + 100svh），这里只把舞台
+   * 从单列改成两栏，省掉纸面卡的最大宽/圆角/边框/阴影，DOM 结构不动。 */
   .auth-stage {
     display: grid;
     grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-    width: 100%;
-    max-width: var(--container-home);
-    min-height: 540px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--bg-card);
-    box-shadow: var(--shadow-card);
-    overflow: hidden;
   }
   .auth-main {
     height: auto;
-    min-height: 0;
-    overflow: hidden;
     padding: var(--space-4) var(--space-6);
-    background: var(--bg-card);
   }
   .auth-aside {
     padding: var(--space-8);
-  }
-  .auth-main-center {
-    max-width: none;
-    padding: var(--space-2) 0;
-  }
-  .auth-card {
-    padding: var(--card-pad) var(--space-4);
-    border: 0;
-    box-shadow: none;
   }
   .auth-mode-seg {
     margin: 0 0 var(--space-3);

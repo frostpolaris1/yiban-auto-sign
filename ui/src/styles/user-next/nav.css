@@ -1,0 +1,76 @@
+/*
+ * user-next/nav.css — 一级导航的两个形态。
+ *
+ * ≥768：三签放进顶栏做横向页签（品牌左、页签居中、主题开关右），底部胶囊收起。
+ * <768：只有底部悬浮胶囊，顶栏页签收起。
+ * 页签沿用 shell.css 的 .un-nav__link：当前页靠字重与 2px 短下划线认，不加底色、不加描边。
+ * 胶囊让出的 104px 底部留白在同一断点收回，否则桌面页尾会空掉半屏。
+ */
+
+.un-bar .uapp-top-nav {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  /* 三列网格：中间列按内容宽，页签才能真居中，不受品牌与按钮长短影响。 */
+  .un-bar .un-bar__inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .un-bar .uapp-top-nav {
+    display: flex;
+    align-self: stretch;
+    margin-left: 0;
+  }
+
+  .un-bar .un-nav__link {
+    align-self: stretch;
+    padding: 0 16px;
+    font-size: 0.875rem;
+  }
+
+  .un-bar .un-nav__link[aria-current="page"] {
+    color: var(--un-ink);
+    font-weight: 600;
+  }
+
+  /* 下划线按两字宽给足：22px 只到字宽一半，两字标签看着像挂着一小段蓝渣。 */
+  .un-bar .un-nav__link::after {
+    width: 28px;
+    margin-left: -14px;
+  }
+
+  .un-bar .un-nav__link[aria-current="page"]::after {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+
+  .un-bar .un-bar__actions {
+    margin-left: 0;
+    justify-self: end;
+  }
+
+  /* 顶栏压在滚动内容上：给一条极浅的边缘，避免正文从顶栏下缘直接切过去。 */
+  .un-root.sl-scope .un-bar {
+    box-shadow: var(--un-shadow-sm);
+  }
+
+  .sl-capsule,
+  .un-root::after {
+    display: none;
+  }
+
+  .sl-scope {
+    --sl-nav-clear: var(--un-space-5);
+    --nav-clear: var(--un-space-5);
+  }
+}
+
+@media (min-width: 768px) and (prefers-reduced-motion: reduce) {
+  .un-bar .un-nav__link,
+  .un-bar .un-nav__link::after {
+    transition: none;
+  }
+}

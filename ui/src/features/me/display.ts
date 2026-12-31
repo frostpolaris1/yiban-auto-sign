@@ -15,9 +15,31 @@
 
 import type { AccountStatus } from '@/lib/api/account'
 import { ApiError } from '@/lib/api/client'
-import type { DiagnosticsSuggestion } from '@/lib/api/me'
+import type { DiagnosticsSuggestion, SignCalendarDay } from '@/lib/api/me'
 import type { TimePref } from '@/lib/api/schedule'
+import type { School } from '@/lib/api/school'
 import { formatClock } from '@/lib/format'
+
+/** 日结果主态；none 表示未来、无记录或没有任何结果。 */
+export type CalendarDayTone = 'success' | 'danger' | 'warning' | 'pending' | 'none'
+
+/**
+ * 一天的主态：失败 > 成功 > 待确认 > 未执行 > 无结果。
+ *
+ * 记录页日历与「我的」30 天热力条共用这一条优先级，
+ * 避免同一天在不同页面显示成不同状态；日明细按账号分别展示。
+ */
+export function calendarDayTone(
+  info: SignCalendarDay | undefined,
+  future = false,
+): CalendarDayTone {
+  if (future || !info || info.total === 0) return 'none'
+  if (info.failed > 0) return 'danger'
+  if (info.success > 0) return 'success'
+  if (info.unknown > 0) return 'pending'
+  if (info.skipped > 0) return 'warning'
+  return 'none'
+}
 
 const SHANGHAI = 'Asia/Shanghai'
 
@@ -133,16 +155,25 @@ export function windowGeometry(
 }
 
 /**
- * 下一次执行的近似文案；只由窗口与时间片推导，不承诺精确。
+ * 下一次执行的提示文案；只由窗口与时间片推导，不承诺精确。
  *
  * **「明天」只在窗口确实已过时出现。** 早间窗口（如 06:30）在当天尚未到点时，
- * 文案必须写「今天 06:30 左右」——写死「明天」会让用户以为今天不签了。
+ * 文案必须写「今天 06:30」——写死「明天」会让用户以为今天不签了。
+ * 文案只写「今天/明天 HH:MM」，不带「左右」：新用户端页面与 e2e 均按此口径。
  * 判据取业务钟（Asia/Shanghai）当天的当前分钟，与 `todayKey` 同一时区来源，
  * 不读机器时区。窗口起点尚未到（`now < start`）即今天还能签。
  *
+ * **当天已经签成，就必须说「明天」。** 早签（设定 06:45，06:31 就完成）之后，
+ * 窗口与偏移都还没过，只看时钟会写「今天 06:45」——那天不会再有第二次执行。
+ * 调用方拿到当日成功事实时传 signedToday，本函数不自己猜。
+ *
  * 下游只把它当提示，不参与任何调度：执行时刻由窗口与平台决定。
  */
-export function nextRunText(pref: TimePref | undefined, now: Date = new Date()): string {
+export function nextRunText(
+  pref: TimePref | undefined,
+  now: Date = new Date(),
+  signedToday = false,
+): string {
   const start = pref?.window ? clockMinutes(pref.window.start) : null
   if (start === null) {
     if (!pref?.window) return '明天早上'
@@ -153,7 +184,7 @@ export function nextRunText(pref: TimePref | undefined, now: Date = new Date()):
   const hour = String(Math.floor(minutes / 60)).padStart(2, '0')
   const minute = String(minutes % 60).padStart(2, '0')
   const clock = `${hour}:${minute}`
-  return businessNowMinutes(now) <= minutes ? `今天 ${clock} 左右` : `明天 ${clock} 左右`
+  return !signedToday && businessNowMinutes(now) <= minutes ? `今天 ${clock}` : `明天 ${clock}`
 }
 
 /** 业务钟（Asia/Shanghai）当天的分钟数；不读机器时区。 */
@@ -166,6 +197,36 @@ function businessNowMinutes(now: Date): number {
   }).formatToParts(now)
   const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? '0')
   return pick('hour') * 60 + pick('minute')
+}
+
+/**
+ * 账号卡与事实行的“下一次”口径：状态先于时间。
+ *
+ * 暂停、待审核、被驳回、凭据失效时不再显示一个不会发生的签到时刻，
+ * 避免用户刚暂停就看见“明天 06:45”而以为操作没生效。
+ * 仅 active 账号走 nextRunText 的今天/明天计算；当天已签成时结果落到「明天」。
+ */
+export function nextRunSummary(
+  status: AccountStatus | undefined,
+  deleted: boolean,
+  pref: TimePref | undefined,
+  signedToday = false,
+): string {
+  if (deleted) return '已移除'
+  switch (status) {
+    case 'pending':
+      return '审核通过后自动开始'
+    case 'rejected':
+      return '修改资料后重审'
+    case 'paused_admin':
+      return '管理员已暂停'
+    case 'paused_user':
+      return '已暂停'
+    case 'credential_error':
+      return '更新易班口令后继续'
+    default:
+      return nextRunText(pref, new Date(), signedToday)
+  }
 }
 
 export type HomeTone = 'success' | 'warning' | 'danger' | 'info'
@@ -207,7 +268,7 @@ export function homeState(
   if (deleted) {
     return {
       title: '账号已删除',
-      note: '7 天内可以恢复；恢复后继续自动签到。',
+      note: '账号已移除；可自助恢复，恢复后从下一次开始。',
       time: null,
       tone: 'info',
       primary: 'restore',
@@ -360,6 +421,20 @@ export function detectErrorText(error: unknown): string {
     return '没有找到账号，请检查手机号与口令。'
   }
   return '网络异常，请稍后重试。'
+}
+
+/** 学校名兜底：优先匹配；未绑定、查询失败、未登记、加载中给四种不同提示。 */
+export function schoolLabel(
+  schools: School[] | undefined,
+  isError: boolean,
+  schoolId: string | null | undefined,
+): string {
+  const matched = schools?.find((school) => school.id === schoolId)?.name
+  if (matched) return matched
+  if (!schoolId) return '尚未绑定学校'
+  if (isError) return '学校信息暂时读不到'
+  if (schools) return '学校未登记'
+  return '学校信息加载中'
 }
 
 export function photoUploadErrorText(error: unknown): string {

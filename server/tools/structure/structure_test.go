@@ -261,7 +261,8 @@ func TestStructureRowsPinned(t *testing.T) {
 	// 2026-11-29 metrics：adapters 增 metrics（Prometheus 埋点适配器，
 	// 用户批准豁免「服务端零新依赖」口径后引入 client_golang）。
 	// edge：core 增 edge（部署形态与公网明文判据），随本合并一并钉入。
-	const want = "3357d7add1ad01f8e98b6ece76570fc5cfbc1dc211dea3c5ccc1541b93d3dbf9"
+	// user-next：ui/src 允许 user-next 层。
+	const want = "908c07ef5918fc334fb3c2532e4390cb6bc6f8ab49ec7e91dc54cebbce703ca9"
 	if got != want {
 		t.Fatalf("structure 内容变了（hash %s）；确认改动后更新 TestStructureRowsPinned 的哈希", got)
 	}

@@ -1,0 +1,56 @@
+/*
+ * user-next/view-transition.css — one shared-element transition system.
+ * The data attribute is set by lib/viewTransition.ts for the duration of a
+ * native transition; routes opt in by carrying the matching class.
+ */
+
+html[data-un-vt="identity"] .un-shared-identity {
+  view-transition-name: un-identity;
+}
+
+::view-transition-group(*) {
+  animation-duration: var(--un-transition);
+  animation-timing-function: var(--un-ease);
+}
+
+/* 名称与时长都走变量：主题圆形擦除时两层快照都不做淡入淡出，
+   旧快照原样垫底、新快照只被圆裁切扫过去。 */
+::view-transition-old(root) {
+  animation-name: var(--un-vt-old-name, un-vt-out);
+  animation-duration: var(--un-vt-old-dur, 120ms);
+  animation-timing-function: var(--un-ease);
+  animation-fill-mode: both;
+}
+
+::view-transition-new(root) {
+  animation-name: var(--un-vt-new-name, un-vt-in);
+  animation-duration: var(--un-vt-new-dur, 180ms);
+  animation-timing-function: var(--un-ease);
+  animation-fill-mode: both;
+}
+
+::view-transition-old(un-identity),
+::view-transition-new(un-identity) {
+  animation-duration: var(--un-transition);
+  animation-timing-function: var(--un-ease);
+}
+
+@keyframes un-vt-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes un-vt-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
