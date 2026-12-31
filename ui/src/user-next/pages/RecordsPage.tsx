@@ -434,7 +434,7 @@ export function RecordsPage({
             type="button"
             className="vn-records__export"
             onClick={exportCsv}
-            disabled={monthQuery.isPending || monthQuery.isError || pastDays.length === 0}
+            disabled={!monthQuery.isSuccess || pastDays.length === 0}
           >
             <Icon name="download" size={16} />
             导出 CSV
@@ -450,28 +450,28 @@ export function RecordsPage({
         <div className={cx('vn-records__stat', 'is-success', stats.counts.success === 0 && 'is-zero')}>
           <dt>已签</dt>
           <dd>
-            {monthQuery.isPending ? '—' : stats.counts.success}
+            {!monthQuery.isSuccess ? '—' : stats.counts.success}
             <span>天</span>
           </dd>
         </div>
         <div className={cx('vn-records__stat', 'is-danger', stats.counts.failed === 0 && 'is-zero')}>
           <dt>漏签</dt>
           <dd>
-            {monthQuery.isPending ? '—' : stats.counts.failed}
+            {!monthQuery.isSuccess ? '—' : stats.counts.failed}
             <span>天</span>
           </dd>
         </div>
         <div className={cx('vn-records__stat', 'is-warning', stats.counts.skipped === 0 && 'is-zero')}>
           <dt>未执行</dt>
           <dd>
-            {monthQuery.isPending ? '—' : stats.counts.skipped}
+            {!monthQuery.isSuccess ? '—' : stats.counts.skipped}
             <span>天</span>
           </dd>
         </div>
         <div className={cx('vn-records__stat', 'is-pending', stats.counts.pending === 0 && 'is-zero')}>
           <dt>待确认</dt>
           <dd>
-            {monthQuery.isPending ? '—' : stats.counts.pending}
+            {!monthQuery.isSuccess ? '—' : stats.counts.pending}
             <span>天</span>
           </dd>
         </div>
@@ -501,9 +501,11 @@ export function RecordsPage({
               </button>
             </div>
             <p className="vn-cal__summary">
-              {monthQuery.isPending
-                ? '读取中…'
-                : stats.recorded + ' 天有记录 · 已签 ' + stats.rate + '%'}
+              {monthQuery.isError
+                ? '本月统计暂不可用'
+                : monthQuery.isPending
+                  ? '读取中…'
+                  : stats.recorded + ' 天有记录 · 已签 ' + stats.rate + '%'}
             </p>
           </div>
 
@@ -685,85 +687,87 @@ export function RecordsPage({
             ) : null}
           </section>
 
-          <section className="vn-month" aria-label="本月记录">
-            <header className="vn-month__head">
-              <h2>本月记录</h2>
-              <span>{filteredDays.length} 天</span>
-            </header>
+          {!monthQuery.isError && (
+            <section className="vn-month" aria-label="本月记录">
+              <header className="vn-month__head">
+                <h2>本月记录</h2>
+                <span>{monthQuery.isSuccess ? filteredDays.length + ' 天' : '—'}</span>
+              </header>
 
-            <div className="vn-month__filters" role="group" aria-label="按结果筛选">
-              {FILTERS.map((item) => {
-                const count =
-                  item.id === 'all' ? pastDays.length : stats.counts[item.id]
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={cx('vn-month__filter', filter === item.id && 'is-active')}
-                    aria-pressed={filter === item.id}
-                    onClick={() => setFilter(item.id)}
-                  >
-                    {item.label}
-                    <span>{monthQuery.isPending ? '—' : count}</span>
-                  </button>
-                )
-              })}
-            </div>
-
-            {monthQuery.isPending ? (
-              <div className="vn-month__skeleton" aria-busy="true" aria-label="加载中">
-                <span className="un-skeleton" />
-                <span className="un-skeleton" />
-                <span className="un-skeleton" />
-              </div>
-            ) : filteredDays.length === 0 ? (
-              <p className="vn-month__empty">这个筛选下还没有记录。</p>
-            ) : (
-              <ol
-                className={cx('vn-month__list', monthExpanded && 'is-expanded')}
-              >
-                {filteredDays.map((row) => {
-                  const tone = toneOf(row.status)
-                  const isSelected = row.day === selected
+              <div className="vn-month__filters" role="group" aria-label="按结果筛选">
+                {FILTERS.map((item) => {
+                  const count =
+                    item.id === 'all' ? pastDays.length : stats.counts[item.id]
                   return (
-                    <li key={row.day}>
-                      <button
-                        type="button"
-                        className={cx('vn-month__row', isSelected && 'is-selected')}
-                        aria-pressed={isSelected}
-                        onClick={() => pick(row.day)}
-                      >
-                        <span className="vn-month__date">
-                          {shortDay(row.day)}
-                          <em>周{shortWeekday(row.day)}</em>
-                        </span>
-                        <span className={cx('vn-month__status', 'is-' + tone)}>
-                          <i aria-hidden="true" />
-                          {STATUS_LABEL[row.status]}
-                        </span>
-                        <span className="vn-month__accounts">
-                          {row.info?.total ?? 0} 个账号
-                        </span>
-                        <span className="un-sr-only">，查看当天记录</span>
-                      </button>
-                    </li>
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={cx('vn-month__filter', filter === item.id && 'is-active')}
+                      aria-pressed={filter === item.id}
+                      onClick={() => setFilter(item.id)}
+                    >
+                      {item.label}
+                      <span>{monthQuery.isPending ? '—' : count}</span>
+                    </button>
                   )
                 })}
-              </ol>
-            )}
-            {filteredDays.length > 5 ? (
-              <button
-                type="button"
-                className="vn-month__more"
-                aria-expanded={monthExpanded}
-                onClick={() => setMonthExpanded((value) => !value)}
-              >
-                {monthExpanded
-                  ? '收起'
-                  : '查看全部 ' + filteredDays.length + ' 天'}
-              </button>
-            ) : null}
-          </section>
+              </div>
+
+              {monthQuery.isPending ? (
+                <div className="vn-month__skeleton" aria-busy="true" aria-label="加载中">
+                  <span className="un-skeleton" />
+                  <span className="un-skeleton" />
+                  <span className="un-skeleton" />
+                </div>
+              ) : filteredDays.length === 0 ? (
+                <p className="vn-month__empty">这个筛选下还没有记录。</p>
+              ) : (
+                <ol
+                  className={cx('vn-month__list', monthExpanded && 'is-expanded')}
+                >
+                  {filteredDays.map((row) => {
+                    const tone = toneOf(row.status)
+                    const isSelected = row.day === selected
+                    return (
+                      <li key={row.day}>
+                        <button
+                          type="button"
+                          className={cx('vn-month__row', isSelected && 'is-selected')}
+                          aria-pressed={isSelected}
+                          onClick={() => pick(row.day)}
+                        >
+                          <span className="vn-month__date">
+                            {shortDay(row.day)}
+                            <em>周{shortWeekday(row.day)}</em>
+                          </span>
+                          <span className={cx('vn-month__status', 'is-' + tone)}>
+                            <i aria-hidden="true" />
+                            {STATUS_LABEL[row.status]}
+                          </span>
+                          <span className="vn-month__accounts">
+                            {row.info?.total ?? 0} 个账号
+                          </span>
+                          <span className="un-sr-only">，查看当天记录</span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ol>
+              )}
+              {filteredDays.length > 5 ? (
+                <button
+                  type="button"
+                  className="vn-month__more"
+                  aria-expanded={monthExpanded}
+                  onClick={() => setMonthExpanded((value) => !value)}
+                >
+                  {monthExpanded
+                    ? '收起'
+                    : '查看全部 ' + filteredDays.length + ' 天'}
+                </button>
+              ) : null}
+            </section>
+          )}
         </aside>
       </div>
     </div>

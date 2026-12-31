@@ -1342,3 +1342,24 @@ test('Shanghai midnight refreshes a resumed tab before its next timer', async ({
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(page.locator('.d-status-pill')).toHaveText('今日暂无任务')
 })
+
+test('records month failure keeps day detail without inventing zero counts', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  let offline = true
+  await page.route(/\/api\/me\/sign-calendar\?/, route =>
+    offline ? route.abort() : route.fallback(),
+  )
+  await page.goto('/app/history?day=2026-11-10')
+  const alert = page.getByRole('alert').filter({ hasText: '日历读取失败' })
+  await expect(alert).toBeVisible()
+  await expect(page.locator('.un-day-card')).toContainText('东区宿舍')
+  await expect(page.locator('.vn-records__stats')).not.toContainText('0')
+  await expect(page.getByText(/天有记录 · 已签/)).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '本月记录' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '导出 CSV' })).toBeDisabled()
+  offline = false
+  await alert.getByRole('button', { name: '重试' }).click()
+  await expect(page.getByText(/天有记录 · 已签/)).toBeVisible()
+  await expect(page.getByRole('region', { name: '本月记录' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /11月9日/ })).toBeVisible()
+})
