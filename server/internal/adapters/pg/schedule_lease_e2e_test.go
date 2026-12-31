@@ -4,6 +4,7 @@ package pg_test
 // 依赖真实 PostgreSQL；租约与回收判据都在库侧执行。
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -390,4 +391,52 @@ func TestStaleClaimCannotSettleNewLease(t *testing.T) {
 	if got := e.taskState(rowID); got != string(corestatus.TaskSuccess) {
 		t.Fatalf("state = %q, want success", got)
 	}
+}
+
+func TestResetRunningRespectsGraceAfterRollback(t *testing.T) {
+	e := newEnv(t)
+	id, due := seedClaimable(t, e, "lease-reset")
+	now := due.Add(time.Minute)
+	repo := pg.NewScheduleRepoWithAudit(e.db, e.audits).WithReclaimGrace(time.Minute)
+	claim := func(at time.Time, want int) {
+		t.Helper()
+		rows, err := repo.ClaimDue(e.ctx, at, "2026-10-29", 10)
+		if err != nil || len(rows) != want {
+			t.Fatalf("ClaimDue at %s: rows=%d want=%d err=%v", at, len(rows), want, err)
+		}
+	}
+	claim(now, 1)
+	if _, err := e.db.Exec(e.ctx, "UPDATE sign_tasks SET lease_expires_at=$2 WHERE id=$1::uuid", id, now); err != nil {
+		t.Fatal(err)
+	}
+
+	abort := errors.New("abort recovery")
+	err := e.db.InTx(e.ctx, func(ctx context.Context) error {
+		n, err := repo.ResetRunning(ctx, now)
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("expected one recovered task")
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) || e.taskState(id) != string(corestatus.TaskRunning) {
+		t.Fatalf("recovery did not roll back: %v", err)
+	}
+	if n, err := repo.ResetRunning(e.ctx, now); err != nil || n != 1 {
+		t.Fatalf("recovery retry: n=%d err=%v", n, err)
+	}
+	claim(now.Add(59*time.Second), 0)
+	claim(now.Add(time.Minute), 1)
+
+	// 历史无租约行不应承受过期租约的冷却。
+	if _, err := e.db.Exec(e.ctx, "UPDATE sign_tasks SET lease_expires_at=NULL WHERE id=$1::uuid", id); err != nil {
+		t.Fatal(err)
+	}
+	restart := now.Add(time.Minute)
+	if n, err := repo.ResetRunning(e.ctx, restart); err != nil || n != 1 {
+		t.Fatalf("legacy recovery: n=%d err=%v", n, err)
+	}
+	claim(restart, 1)
 }

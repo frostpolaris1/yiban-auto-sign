@@ -791,7 +791,7 @@ func (r *ScheduleRepo) EnabledTasks(ctx context.Context) ([]coreschedule.TaskInf
 }
 
 // ResetRunning 回收无租约或租约已过期的 running 行（启动时调用）：
-// 租约为空的行来自上次崩溃；已过期的行不会再被原持有者结算。落点改为 now，立即可执行。
+// 无租约的历史行立即可执行。过期租约与定时回收使用相同冷却期。
 // now 来自注入时钟：过期判据与落点同源，不读库内 now()（P3-18）。
 // 回收前取 pg_try_advisory_xact_lock：多实例同时启动时只有一个执行。
 func (r *ScheduleRepo) ResetRunning(ctx context.Context, now time.Time) (int64, error) {
@@ -808,10 +808,12 @@ func (r *ScheduleRepo) ResetRunning(ctx context.Context, now time.Time) (int64, 
 		}
 		ct, err := r.db.q(ctx).Exec(ctx,
 			`UPDATE sign_tasks SET state = 'pending', claimed_at = NULL,
-			        lease_expires_at = NULL, run_at = $1
+			        lease_expires_at = NULL,
+			        run_at = CASE WHEN lease_expires_at IS NULL THEN $1::timestamptz
+			                      ELSE $1::timestamptz + make_interval(secs => $2::double precision) END
 			 WHERE state = 'running'
 			   AND (lease_expires_at IS NULL OR lease_expires_at <= $1)`,
-			now)
+			now, r.reclaimGrace.Seconds())
 		if err != nil {
 			return mapError(err)
 		}
