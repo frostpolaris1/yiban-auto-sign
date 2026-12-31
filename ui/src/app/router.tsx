@@ -15,6 +15,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Link,
   Outlet,
   redirect,
@@ -32,24 +33,26 @@ import { PasswordPage } from '@/user-next/pages/PasswordPage'
 import { RecordsPage } from '@/user-next/pages/RecordsPage'
 import { TimePrefPage } from '@/user-next/pages/TimePrefPage'
 import { TodayPage } from '@/user-next/pages/TodayPage'
-import { AccountsPage } from '@/pages/AccountsPage'
-import { AuditPage } from '@/pages/AuditPage'
-import { DashboardPage } from '@/pages/DashboardPage'
-import { DesignPage } from '@/pages/DesignPage'
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
 import { LoginPage } from '@/pages/LoginPage'
-import { LogsPage } from '@/pages/LogsPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
-import { QueuePage } from '@/pages/QueuePage'
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
-import { SchoolsPage } from '@/pages/SchoolsPage'
-import { SettingsPage } from '@/pages/SettingsPage'
-import { SystemPage } from '@/pages/SystemPage'
-import { UsersPage } from '@/pages/UsersPage'
 import { parseRunSearchRecord, runSearchRecord } from '@/features/logs/urlState'
 import { parseUserSearchRecord, userSearchRecord } from '@/features/user/urlState'
 import { parseDay } from '@/lib/format'
 import { sanitizeRedirect } from '@/lib/redirect'
+
+// 管理页按路由加载，用户端首屏无需下载图表和管理表格。
+const AccountsPage = lazyRouteComponent(() => import('@/pages/AccountsPage'), 'AccountsPage')
+const AuditPage = lazyRouteComponent(() => import('@/pages/AuditPage'), 'AuditPage')
+const DashboardPage = lazyRouteComponent(() => import('@/pages/DashboardPage'), 'DashboardPage')
+const DesignPage = lazyRouteComponent(() => import('@/pages/DesignPage'), 'DesignPage')
+const LogsPage = lazyRouteComponent(() => import('@/pages/LogsPage'), 'LogsPage')
+const QueuePage = lazyRouteComponent(() => import('@/pages/QueuePage'), 'QueuePage')
+const SchoolsPage = lazyRouteComponent(() => import('@/pages/SchoolsPage'), 'SchoolsPage')
+const SettingsPage = lazyRouteComponent(() => import('@/pages/SettingsPage'), 'SettingsPage')
+const SystemPage = lazyRouteComponent(() => import('@/pages/SystemPage'), 'SystemPage')
+const UsersPage = lazyRouteComponent(() => import('@/pages/UsersPage'), 'UsersPage')
 
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
