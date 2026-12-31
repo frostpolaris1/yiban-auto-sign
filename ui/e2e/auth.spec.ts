@@ -1137,11 +1137,12 @@ test('auth: brand name stays high-contrast over daytime sky and key controls mee
   await page.goto('/login')
 
   // 白昼左栏品牌名不得在亮云上泛白（亮底配深字）。
-  const brandColor = await page.evaluate(() => {
-    const el = document.querySelector('.auth-brand .name')
-    return el ? getComputedStyle(el).color : null
-  })
-  expect(brandColor).not.toBe('rgb(255, 255, 255)')
+  const brand = page.locator('.auth-brand .name')
+  await expect(brand).toBeVisible()
+  await expect(brand).not.toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(page.locator('.app-theme-toggle')).toBeVisible()
+  await expect(page.locator('#login-password ~ .affix-btn')).toBeVisible()
+  await expect(page.locator('.app-auth-version')).toBeVisible()
 
   // 主题切换、显隐开关、版本按钮命中区 >= 44px（含 ::after 扩展）。
   const sizes = await page.evaluate(() => {
