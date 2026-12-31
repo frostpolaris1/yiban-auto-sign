@@ -241,7 +241,26 @@ func TestMeSignStatusOK(t *testing.T) {
 		t.Fatalf("item0 = %v", first)
 	}
 	second := items[1].(map[string]any)
-	if second["state"] != nil || second["stale"] != false ||
+	if first["state"] != state {
+		t.Fatalf("state = %v, want %s", first["state"], state)
+	}
+	for key, want := range map[string]time.Time{"updated_at": diagNowTime, "run_at": runAt} {
+		source := first
+		if key == "updated_at" {
+			source = body
+		}
+		raw, _ := source[key].(string)
+		got, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil || !got.Equal(want) {
+			t.Fatalf("%s = %q, want %v", key, raw, want)
+		}
+	}
+	for _, key := range []string{"state", "run_at"} {
+		if got, ok := second[key]; !ok || got != nil {
+			t.Fatalf("second %s = %v (present=%t), want explicit null", key, got, ok)
+		}
+	}
+	if second["stale"] != false ||
 		second["display_name"] != "账号0002" || second["phone_masked"] != "138****0002" ||
 		second["account_status"] != string(coreaccount.StatusPending) {
 		t.Fatalf("无行账号 = %v", second)
