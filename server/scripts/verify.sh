@@ -34,11 +34,12 @@ go run ./tools/logfield -root .
 # PostgreSQL e2e visibility. Without a DSN the suite skips, and a
 # skipped suite is not a pass: say so on stdout. With a DSN the suite must
 # actually run, and the top-level pass count must reach the P1 minimum.
-# 阈值口径：2027-01-01 本地真库实测，pg 239、auth 317、cmd/cli 105 个顶层 PASS。
-# pg 与 auth 两平台一致，阈值取实测下方约 3% 余量（pg ≥232、auth ≥308）。
-# cmd/cli 在 Windows 上有 78 个上层用例显性 SKIP（依赖 POSIX 权限位与 bash 语义、
-# 缺 pg_dump/psql、容器 e2e），按本机实测 105 留余量取 ≥102；其它平台（CI 的
-# Linux）参考数约 159，按同一用途取 ≥150（约 5.7% 余量）。
+# 阈值口径（两平台各自按实测设定，2027-01-01）：
+# - Windows：本地真库实测 pg 239、auth 317、cmd/cli 105 个顶层 PASS（cmd/cli 有
+#   78 个上层用例显性 SKIP：依赖 POSIX 权限位与 bash 语义、缺 pg_dump/psql、
+#   容器 e2e），阈值取 232 / 308 / 102。
+# - Linux（WSL，与 CI 同平台）：真库实测 pg 239、auth 317、cmd/cli 182 个顶层
+#   PASS（仅容器 e2e SKIP），阈值按实测 × 0.97 向下取整为 231 / 307 / 176。
 # 少于阈值说明整段没跑或大面跳过，不是绿。
 run_pg_e2e() {
   local label="$1"
@@ -64,19 +65,30 @@ run_pg_e2e() {
   echo "$label e2e: $pass top-level tests passed."
 }
 
-# Auth e2e follows the same rule: a skipped suite is not a pass.
-# The package holds the DB-backed login, logout and reset flows.
-run_pg_e2e pg ./internal/adapters/pg/ 232
-run_pg_e2e auth ./cmd/server/ 308
-# 运维 CLI 的真库 e2e：backup/restore、create-master、对账表完整性。
-# 与 pg/auth 同形：无 DSN 打显性 SKIP 行，有 DSN 必须真的跑够数。
-cli_min_pass() {
-  case "$(go env GOOS)" in
-    windows) echo 102 ;;
-    *) echo 150 ;;
+# 阈值按平台区分：Windows 与 Linux 的实测数与取整结果不同（见上方口径）。
+min_pass_for() {
+  local label="$1"
+  case "$(go env GOOS):$label" in
+    windows:pg) echo 232 ;;
+    windows:auth) echo 308 ;;
+    windows:cli) echo 102 ;;
+    *:pg) echo 231 ;;
+    *:auth) echo 307 ;;
+    *:cli) echo 176 ;;
+    *)
+      echo "verify.sh: unknown e2e label: $label" >&2
+      exit 2
+      ;;
   esac
 }
-run_pg_e2e cli ./cmd/cli/ "$(cli_min_pass)"
+
+# Auth e2e follows the same rule: a skipped suite is not a pass.
+# The package holds the DB-backed login, logout and reset flows.
+run_pg_e2e pg ./internal/adapters/pg/ "$(min_pass_for pg)"
+run_pg_e2e auth ./cmd/server/ "$(min_pass_for auth)"
+# 运维 CLI 的真库 e2e：backup/restore、create-master、对账表完整性。
+# 与 pg/auth 同形：无 DSN 打显性 SKIP 行，有 DSN 必须真的跑够数。
+run_pg_e2e cli ./cmd/cli/ "$(min_pass_for cli)"
 
 # 符合性套件以 -v 跑一遍：未声明能力的判据会打印跳过行。
 go test -v -count=1 ./internal/signing/conformance/
