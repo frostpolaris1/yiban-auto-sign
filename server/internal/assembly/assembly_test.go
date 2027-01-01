@@ -649,6 +649,8 @@ func TestBuildSetsGinModeByEnvironment(t *testing.T) {
 				cfg.RateIPPerMin, cfg.RateIPBurst = 60, 10
 				cfg.RateAccountPerMin, cfg.RateAccountBurst = 30, 5
 				cfg.RateCreatePerMin, cfg.RateCreateBurst = 10, 3
+				// 导出桶开启时额度必须为正；注册桶上限为 0 即关闭，可不填。
+				cfg.RateExportPerMin, cfg.RateExportBurst = 6, 2
 			}
 			gin.SetMode(gin.DebugMode)
 			var out bytes.Buffer
