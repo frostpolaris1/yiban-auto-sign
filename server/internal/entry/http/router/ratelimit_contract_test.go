@@ -24,14 +24,18 @@ func TestRateLimitedRoutesDeclare429(t *testing.T) {
 	if len(strings.TrimSpace(doc)) == 0 {
 		t.Fatal("contract is empty; the gate DID NOT RUN")
 	}
-	if len(rateLimitedPaths) < 6 || len(createLimitedPaths) < 1 {
-		t.Fatalf("限流端点 = %d/%d, want at least 6/1", len(rateLimitedPaths), len(createLimitedPaths))
+	if len(rateLimitedPaths) < 6 || len(createLimitedPaths) < 1 || len(registerLimitedPaths) < 1 {
+		t.Fatalf("限流端点 = %d/%d/%d, want at least 6/1/1",
+			len(rateLimitedPaths), len(createLimitedPaths), len(registerLimitedPaths))
 	}
-	// 两张表在路由注册面上都只有 POST（GET 等其余方法不受入站 IP 闸）。
+	// 三张表在路由注册面上都只有 POST（GET 等其余方法不受入站 IP 闸）。
 	for route := range rateLimitedPaths {
 		requireContractRateLimit(t, doc, "post", route)
 	}
 	for route := range createLimitedPaths {
+		requireContractRateLimit(t, doc, "post", route)
+	}
+	for route := range registerLimitedPaths {
 		requireContractRateLimit(t, doc, "post", route)
 	}
 }

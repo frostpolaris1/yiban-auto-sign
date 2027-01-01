@@ -234,7 +234,6 @@ func securityHeaders(turnstile bool) gin.HandlerFunc {
 // 模式取 Gin 注册形状（:id），不是契约的 {id}。
 var rateLimitedPaths = map[string]struct{}{
 	"/api/auth/login":               {},
-	"/api/auth/register":            {},
 	"/api/auth/forgot-password":     {},
 	"/api/auth/reset-password":      {},
 	"/api/auth/change-password":     {},
@@ -244,6 +243,13 @@ var rateLimitedPaths = map[string]struct{}{
 	"/api/accounts/:id/person-name": {},
 	"/api/accounts/:id/sign":        {},
 	"/api/accounts/batch/sign":      {},
+}
+
+// registerLimitedPaths 是公开注册端点，仅 POST 走独立的滑动窗口每 IP 桶。
+// 与通用桶分开：单一来源刷注册打不满登录/签到额度，反之亦然；
+// 缺省 5 次/10 分钟（沿用旧栈生产实测值）专防匿名批量占域。
+var registerLimitedPaths = map[string]struct{}{
+	"/api/auth/register": {},
 }
 
 // createLimitedPaths 是建号面端点，仅 POST 走独立的每 IP 桶。
@@ -281,13 +287,16 @@ func (s *server) clientMeta() gin.HandlerFunc {
 }
 
 // ipGateFor 返回该请求应使用的每 IP 判定，nil 表示不限流。
-// 建号面命中独立桶——只认 POST：GET /api/accounts 与建号同路径，
-// 若不按方法分发，正常列账号也会被 10/分钟掐断。
+// 建号面与公开注册面命中各自独立桶——只认 POST：GET /api/accounts 与
+// 建号同路径，若不按方法分发，正常列账号也会被 10/分钟掐断。
 // 其余受限路径命中通用桶（表内路径在路由注册面上只有 POST 方法）。
 func (s *server) ipGateFor(method, path string) func(string, []string) (bool, time.Duration) {
 	if method == http.MethodPost {
 		if _, ok := createLimitedPaths[path]; ok {
 			return s.rateLimit.AllowCreateIP
+		}
+		if _, ok := registerLimitedPaths[path]; ok {
+			return s.rateLimit.AllowRegisterIP
 		}
 	}
 	if _, ok := rateLimitedPaths[path]; ok {

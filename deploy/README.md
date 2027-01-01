@@ -767,7 +767,8 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 | `YIBAN_TURNSTILE_MODE` / `_SITE_KEY` / `_SECRET` | 公开注册的人机验证（auto/off/log/on）；两把密钥成对设置，开启时 CSP 放开 Cloudflare 源 | `auto`：缺密钥即关闭 |
 | `YIBAN_TURNSTILE_EXPECTED_HOSTNAME` / `_EXPECTED_ACTION` | 可选的令牌绑定：回执 hostname（忽略大小写）或 action（区分大小写）不匹配即判令牌不合格；留空不校验。开启 action 时必须设为 `register`——注册界面控件已固定携带该动作，设成别的值会让开档注册必 400。任一期望非空而私钥为空即启动错误 | 两项都空 |
 | `YIBAN_EMAIL_DOMAIN_ALLOWLIST` / `_BLOCKLIST_EXTRA` | 注册邮箱域名管控：白名单非空即白名单制（仅精确命中放行，黑名单不再参与；配了却解析不出有效域名则**拒绝启动**，不静默回落）；追加表与内置一次性域名黑名单合并（祖先域匹配，表内 `x.com` 连带拦 `sub.x.com`）。拒绝回 400，文案不回显命中哪张表 | 两项都空（内置一次性域名黑名单生效） |
-| `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` / `_WINDOW_SEC` | 同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败自动释放）与窗口秒数；到顶该域回 429 并带 `Retry-After`。单进程内存态，多副本各自计 | 5 / 600；上限设 0 关闭 |
+| `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` / `_WINDOW_SEC` | 同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败自动释放）与窗口秒数；到顶该域回 429 并带 `Retry-After`。它是跨 IP 兜底，与公开注册每 IP 桶（下表）配合：每 IP 桶挡单一来源，域名桶防跨 IP 灌号，不会因少数假地址就封死整个公共邮箱域。单进程内存态，多副本各自计 | 20 / 600；上限设 0 关闭 |
+| `YIBAN_REGISTER_IP_LIMIT` / `_WINDOW_SEC` | 公开注册（`POST /api/auth/register`）每客户端 IP 在滑动窗口内的请求上限与窗口秒数；超限回 429 并带 `Retry-After`。来源 IP 走 `YIBAN_TRUSTED_PROXIES` 的可信代理解析。单进程内存态，多副本各自计 | 5 / 600（沿用旧栈生产实测的 5 次/10 分钟）；上限设 0 关闭 |
 
 完整名册与每键说明见 `server/internal/configdata/registry.json`（编译期嵌入二进制）。
 
@@ -910,13 +911,22 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 
 总开关 `YIBAN_RATE_LIMIT_ENABLE`（缺省 `true`；production 下关它是启动错误）。
 进程内令牌桶，单实例语义；多实例部署时限流只在各进程内成立。
-超限一律回 HTTP 429 `rate_limited`（带 `Retry-After` 秒数）。三个独立桶：
+超限一律回 HTTP 429 `rate_limited`（带 `Retry-After` 秒数）。三个独立每 IP 桶
+加每账号桶：
 
 | 桶 | 键（缺省） | 覆盖路由 |
 |---|---|---|
-| 通用每 IP | `YIBAN_RATE_IP_PER_MIN`（60）/ `YIBAN_RATE_IP_BURST`（20） | 登录、注册、忘记密码、重置、改密、`/api/me/restore`、`/api/accounts/detect`、`/api/accounts/:id/verify`、`/api/accounts/:id/person-name`、`/api/accounts/:id/sign`、`/api/accounts/batch/sign` |
+| 通用每 IP | `YIBAN_RATE_IP_PER_MIN`（60）/ `YIBAN_RATE_IP_BURST`（20） | 登录、忘记密码、重置、改密、`/api/me/restore`、`/api/accounts/detect`、`/api/accounts/:id/verify`、`/api/accounts/:id/person-name`、`/api/accounts/:id/sign`、`/api/accounts/batch/sign`、`/api/accounts/:id/device-refresh` |
 | 每账号键 | `YIBAN_RATE_ACCOUNT_PER_MIN`（10）/ `YIBAN_RATE_ACCOUNT_BURST`（5） | 按规范化邮箱、令牌摘要、用户/账号 id 等账号键计数（登录失败、改密、账号写操作等） |
 | 建号每 IP | `YIBAN_RATE_CREATE_PER_MIN`（10）/ `YIBAN_RATE_CREATE_BURST`（5） | 仅 `POST /api/accounts` |
+| 公开注册每 IP | `YIBAN_REGISTER_IP_LIMIT`（5）/ `YIBAN_REGISTER_IP_WINDOW_SEC`（600） | 仅 `POST /api/auth/register` |
+
+公开注册单独成闸：默认 5 次/10 分钟沿用旧栈生产实测值，与通用桶（60/分钟）
+分开后，单一来源的注册洪水既不占登录/签到额度，也不能用 5 个假地址把整个
+公共邮箱域打到 429。域名桶（`YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT`，默认 20；
+只数成功注册、失败自动释放）保留为**跨 IP 兜底**，封顶分布式灌号速率。
+两种桶都是单进程内存态，多副本各自计。注册闸位于会话解析与口令派生之前，
+超限请求不付 KDF、不落库。
 
 建号单独成闸：批量建号脚本是主要风险面，通用桶的 60/min 对它太松；独立桶
 又保证建号洪峰与登录/签到流量互不挤兑。闸位于会话解析之前，超限请求不进
@@ -1142,7 +1152,8 @@ report_contact: "", notice: "…"}`；`official_domains` 空时回 `[]` 不回
 | 注册回 `human verification failed` | 令牌是否 300 秒内、未重复使用；secret 与站点是否配对；`log` 档可先在日志看 outcome/codes |
 | 注册回 `email domain is not accepted; please use a common email provider` | 该域是一次性服务、名单外域（白名单制优先）或含全角/表意句点等非法域字符——同一文案不区分原因。确有正当域被拦时看 §6.3——黑名单只能追加（EXTRA），内置表随版本升级更新，白名单清空即回黑名单制 |
 | 进程启动即报 `email domain policy` | `YIBAN_EMAIL_DOMAIN_ALLOWLIST` 非空但解析不出有效域名（fail-closed，防「配了白名单没生效」）；改配置或清空该项 |
-| 注册回 `too many registrations from this email domain` | 该邮箱域窗口内成功注册已到顶（默认 5/10 分钟）；按 `Retry-After` 稍后重试，或按 §6.3 调高/关闭上限 |
+| 注册回 `too many registrations from this email domain` | 该邮箱域窗口内成功注册已到顶（默认 20/10 分钟）；按 `Retry-After` 稍后重试，或按 §6.3 调高/关闭上限 |
+| 注册回 `too many requests` | 同一来源 IP 的公开注册每 IP 桶到顶（默认 5 次/10 分钟）；按 `Retry-After` 稍后重试；确认 `YIBAN_TRUSTED_PROXIES` 配对了反代地址，避免所有用户被算成同一对端 |
 | 进程起不来 | `YIBAN_UI_DIR` 指向的目录缺 `index.html` 时服务端**拒绝启动**。这是有意行为 |
 | 启动即退出，日志 `assembly.startup_lock_held` | 同库已有实例持启动锁。先确认是否真有一份在跑（`systemctl status yiban` 或 `docker ps`）；确认无实例后查持锁会话：`psql "$YIBAN_DATABASE_URL" -c "SELECT pid, application_name, state FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE locktype = 'advisory' AND classid = 0 AND objid = 71010005 AND objsubid = 1"`；不要 terminate 正在服务的实例 |
 | 日志 `assembly.startup_lock_lost` 后进程退出 | 持锁连接断了（数据库重启、网络分区、被 terminate）。fail-stop 是防双实例的设计：直接重启服务；未结算任务在租约到期后由下次启动回收 |

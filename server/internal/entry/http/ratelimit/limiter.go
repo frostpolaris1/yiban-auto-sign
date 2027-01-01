@@ -144,11 +144,13 @@ func (l *Throttle) evictOldestLocked() {
 // Guard 把限流面与可信代理表绑在一起。
 // nil Guard 表示不限流；生产装配必须给值。
 // Create 为 nil 时建号路径不限流（Throttle.Allow 本身 nil 安全）。
+// Register 为 nil 时公开注册路径的每 IP 桶关闭（WindowThrottle.Allow 本身 nil 安全）。
 type Guard struct {
-	IP      *Throttle
-	Account *Throttle
-	Create  *Throttle
-	Trusted []Prefix
+	IP       *Throttle
+	Account  *Throttle
+	Create   *Throttle
+	Register *WindowThrottle
+	Trusted  []Prefix
 }
 
 // AllowIP 按客户端 IP 判定。
@@ -166,6 +168,15 @@ func (g *Guard) AllowCreateIP(remoteAddr string, forwarded []string) (bool, time
 		return true, 0
 	}
 	return g.Create.Allow(ClientIP(remoteAddr, forwarded, g.Trusted))
+}
+
+// AllowRegisterIP 按客户端 IP 判定公开注册路径。
+// 独立滑动窗口桶：与通用桶、建号桶互不占额度。
+func (g *Guard) AllowRegisterIP(remoteAddr string, forwarded []string) (bool, time.Duration) {
+	if g == nil {
+		return true, 0
+	}
+	return g.Register.Allow(ClientIP(remoteAddr, forwarded, g.Trusted))
 }
 
 // defaultAccountDomain 是默认账号域的键前缀。

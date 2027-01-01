@@ -230,9 +230,15 @@ type Config struct {
 	EmailDomainBlocklistExtra string
 	// EmailDomainRegisterLimit 是同一邮箱域名滑动窗口内成功注册的上限。
 	// 0 = 不限。只计注册成功的账号，失败的占坑会释放。
+	// 默认 20：跨 IP 兜底，避免少数假注册占满公共邮箱域。
 	EmailDomainRegisterLimit int
 	// EmailDomainRegisterWindowSec 是域限流窗口秒数，仅在上限 > 0 时有意义。
 	EmailDomainRegisterWindowSec int
+	// RegisterIPLimit 是公开注册路径每客户端 IP 的滑动窗口上限。
+	// 默认 5/10 分钟（沿用旧栈生产实测值）；0 = 关闭该桶。
+	RegisterIPLimit int
+	// RegisterIPWindowSec 是公开注册每 IP 桶的窗口秒数，仅在上限 > 0 时有意义。
+	RegisterIPWindowSec int
 }
 
 // Turnstile 档位。auto 只在输入侧存在，定型后不会是 auto。
@@ -456,8 +462,13 @@ var (
 	// 域限流上限 0=不限；窗口秒数只在上限>0 时有意义。
 	keyEmailDomainAllowlist      = stringKey{"YIBAN_EMAIL_DOMAIN_ALLOWLIST", ""}
 	keyEmailDomainBlocklistExtra = stringKey{"YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA", ""}
-	keyEmailDomainRegisterLimit  = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT", 5, 0, 1000}
+	keyEmailDomainRegisterLimit  = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT", 20, 0, 1000}
 	keyEmailDomainRegisterWindow = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC", 600, 60, 86400}
+
+	// 公开注册每 IP 桶：与域名桶分工——每 IP 桶挡住单一来源刷注册，
+	// 域名桶是跨 IP 兜底。默认 5 次/10 分钟沿用旧栈生产实测值。
+	keyRegisterIPLimit  = intKey{"YIBAN_REGISTER_IP_LIMIT", 5, 0, 1000}
+	keyRegisterIPWindow = intKey{"YIBAN_REGISTER_IP_WINDOW_SEC", 600, 60, 86400}
 )
 
 // configSpecs 汇总静态缺省/域的读取规格。
@@ -519,6 +530,8 @@ func configSpecs() []keySpec {
 		keyEmailDomainBlocklistExtra.spec(),
 		keyEmailDomainRegisterLimit.spec(),
 		keyEmailDomainRegisterWindow.spec(),
+		keyRegisterIPLimit.spec(),
+		keyRegisterIPWindow.spec(),
 	}
 }
 
@@ -766,6 +779,12 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, err
 	}
 	if cfg.EmailDomainRegisterWindowSec, err = keyEmailDomainRegisterWindow.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RegisterIPLimit, err = keyRegisterIPLimit.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RegisterIPWindowSec, err = keyRegisterIPWindow.read(src); err != nil {
 		return nil, err
 	}
 	if cfg.ResetMailEnabled {

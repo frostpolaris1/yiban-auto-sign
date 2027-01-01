@@ -94,7 +94,17 @@ func buildRateLimit(cfg *config.Config) (*ratelimit.Guard, error) {
 	if err != nil {
 		return nil, fmt.Errorf("assembly: create rate limit: %w", err)
 	}
-	return &ratelimit.Guard{IP: ip, Account: account, Create: create, Trusted: trusted}, nil
+	// 公开注册独立每 IP 滑动窗口桶：默认 5 次/10 分钟。
+	// 上限为 0 时关闭该桶（nil 实例在 Guard 内按不限流处理）。
+	var register *ratelimit.WindowThrottle
+	if cfg.RegisterIPLimit > 0 {
+		register, err = ratelimit.NewWindowThrottle(cfg.RegisterIPLimit,
+			time.Duration(cfg.RegisterIPWindowSec)*time.Second)
+		if err != nil {
+			return nil, fmt.Errorf("assembly: register ip rate limit: %w", err)
+		}
+	}
+	return &ratelimit.Guard{IP: ip, Account: account, Create: create, Register: register, Trusted: trusted}, nil
 }
 
 // buildMailTestThrottle 构造测试邮件的每管理员冷却。

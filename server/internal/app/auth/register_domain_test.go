@@ -9,8 +9,11 @@ package auth_test
 // 本文件**不**连数据库，**不**发 HTTP。
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -192,5 +195,49 @@ func TestRegisterThrottleReleasesFailedSlot(t *testing.T) {
 	in.Email = "third@example.com"
 	if _, err := h.svc.Register(context.Background(), in); errs.From(err).Code != errs.CodeRateLimited {
 		t.Fatalf("额度用尽后 = %v, want rate_limited", err)
+	}
+}
+
+// 默认域名桶上限 20：同一域窗口内第 21 次成功注册回 429 带 Retry-After。
+// 只数成功注册的语义沿用：前 20 次通过，第 21 次被拒且不再付 KDF。
+func TestRegisterDomainThrottleDefaultTwenty(t *testing.T) {
+	clk := &stepClock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	var logBuf bytes.Buffer
+	h := newHarnessWith(t, func(d *appauth.Deps) {
+		d.Clock = clk
+		d.EmailDomainRegisterLimit = 20
+		d.EmailDomainRegisterWindow = 10 * time.Minute
+		d.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	})
+	h.registrations.enabled = true
+	for i := 0; i < 20; i++ {
+		in := validRegisterInput()
+		in.Email = "u" + strconv.Itoa(i) + "@example.com"
+		if _, err := h.svc.Register(context.Background(), in); err != nil {
+			t.Fatalf("窗口内第 %d 次注册失败: %v", i+1, err)
+		}
+	}
+	in := validRegisterInput()
+	in.Email = "u20@example.com"
+	_, err := h.svc.Register(context.Background(), in)
+	if errs.From(err).Code != errs.CodeRateLimited {
+		t.Fatalf("第 21 次同域注册 = %v, want rate_limited", err)
+	}
+	var throttled *appauth.EmailDomainThrottled
+	if !errors.As(err, &throttled) || throttled.RetryAfter <= 0 || throttled.RetryAfter > 10*time.Minute {
+		t.Fatalf("typed 错误或 RetryAfter 异常: %+v", err)
+	}
+	if h.kdf.hashes.Load() != 20 {
+		t.Fatalf("被限流的注册付了 KDF: %d 次, want 20", h.kdf.hashes.Load())
+	}
+	// 域名桶命中不得升级为新指标体系；现有结构化日志事件必须仍产出。
+	if !strings.Contains(logBuf.String(), "auth.register_domain.throttled") {
+		t.Fatalf("域名桶命中未写结构化日志: %s", logBuf.String())
+	}
+	// 窗口滑过后释放。
+	clk.t = clk.t.Add(10 * time.Minute)
+	in.Email = "u21@example.com"
+	if _, err := h.svc.Register(context.Background(), in); err != nil {
+		t.Fatalf("窗口滑过后仍被限: %v", err)
 	}
 }
