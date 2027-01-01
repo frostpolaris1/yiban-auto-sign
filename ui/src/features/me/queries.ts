@@ -60,9 +60,10 @@ export function useMyAccounts() {
   })
 }
 
-/** 学校名只用于身份卡展示；user 只读 active 行。 */
-export function useSchools() {
+/** 身份卡展示和手动选校共用缓存；自动识别已返回学校，无需拉取全量列表。 */
+export function useSchools(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ME_KEYS.schools,
     queryFn: listAllSchools,
     staleTime: 300_000,
@@ -87,8 +88,9 @@ export function useBusinessNow() {
           void client.invalidateQueries({ queryKey })
         }
       }
-      const midnight = Date.parse(key + 'T00:00:00+08:00') + 86_400_000
-      timer = window.setTimeout(tick, Math.min(30_000, midnight - current.getTime()))
+      // 对齐整分钟，签到窗口截止和上海零点都在边界刷新。
+      const untilMinute = 60_000 - current.getTime() % 60_000
+      timer = window.setTimeout(tick, Math.min(30_000, untilMinute))
     }
     function resume() {
       if (!document.hidden) tick()
@@ -134,7 +136,8 @@ export function useSignCalendar(from: string, to: string, enabled = true) {
     queryKey: ME_KEYS.calendar(from, to),
     queryFn: () => getSignCalendar(from, to),
     enabled,
-    staleTime: 30_000,
+    // 当天可能刚收到重试回执。回到当月时重读，历史月份仍复用缓存。
+    staleTime: to >= todayKey(new Date()) ? 0 : 30_000,
   })
 }
 
@@ -143,7 +146,7 @@ export function useSignCalendarDay(day: string | undefined) {
     queryKey: ME_KEYS.calendarDay(day ?? ''),
     queryFn: () => getSignCalendarDay(day!),
     enabled: day !== undefined,
-    staleTime: 30_000,
+    staleTime: day === todayKey(new Date()) ? 0 : 30_000,
     retry: false,
   })
 }

@@ -236,7 +236,13 @@ generated code drift apart.
 
 Database tests need a real PostgreSQL 18 and the DSN in
 `YIBAN_TEST_DATABASE_URL` (see Environment). CI starts a `postgres:18`
-service for the `stacks` job.
+service for the `stacks` job. When the DSN is set, `scripts/verify.sh`
+exports `PGOPTIONS=-c synchronous_commit=off` to its child processes: the
+disposable test database skips the WAL flush per commit, which roughly
+halves the wall clock of the database-backed packages without changing
+transaction visibility or any assertion. `PGOPTIONS` is a session setting
+for the clients `verify.sh` starts; the setting is not persisted in the
+database and production connections are unaffected.
 
 ## Boundary
 
@@ -311,7 +317,7 @@ Canonical runtime files:
 | `YIBAN_WINDOW_EDGE_BACK_SEC` | no | `60` | the same for the back edge; the `schedule.edge_back_sec` DB row overrides when present |
 | `YIBAN_INSECURE_COOKIES` | no | `true` for development and test | use the unprefixed cookie name; production refuses a true value |
 | `YIBAN_HASH_PEPPER` | **yes** | — | at least 16 characters; keys the HMAC digests of IP addresses and user agents, and derives the audit chain key. Rotating it breaks verification of the existing audit chain. |
-| `YIBAN_CREDENTIAL_KEY` | **yes** | — | base64 of exactly 32 bytes; encrypts stored credentials with AES-256-GCM. Rotating it goes through kid re-encryption, so old rows stay decryptable. |
+| `YIBAN_CREDENTIAL_KEY` | **yes** | — | base64 of exactly 32 bytes; encrypts stored credentials (and the SMTP `mail.pass` override) with AES-256-GCM. Single key only: rotation is not supported — changing it makes every stored credential and `mail.pass` permanently undecryptable. Multi-kid re-encryption is not implemented. |
 | `YIBAN_PHOTO_DIR` | no | `data/photos` | photo blob root; a relative path is resolved against the process working directory |
 | `YIBAN_AUDIT_ANCHOR_FILE` | no | empty | path to the append-only out-of-database audit anchor file (0600). Empty disables anchor comparison. When set, `GET /api/admin/audit-status` compares the chain head against the strongest anchor line: deleting a prefix, truncating the anchored tail, clearing the table or re-signing the chain answers `ok=false` with `anchor_status=mismatch`. Write anchors with `yiban-cli audit anchor` (cron suggestion in `deploy/README.md`). Rows appended after the anchor are outside this local check. |
 | `YIBAN_PHOTO_CROP_ENABLE` | no | `false` | opt-in random safety crop of user photos before upload: each edge independently loses 0–10%. When false the upload keeps the decoded, orientation-normalized image and the audit detail records 0 for all four crop sides |
@@ -329,7 +335,7 @@ Canonical runtime files:
 | `YIBAN_WEBHOOK_TYPE` | no | `serverchan` | `serverchan` (Server酱 Turbo) or `custom` (https only, re-checked against the SSRF allowlist) |
 | `YIBAN_WEBHOOK_SECRET` | no | empty | outlet credential: the ServerChan SendKey or the full webhook URL; never logged, audited or echoed in an error |
 | `YIBAN_WEBHOOK_COOLDOWN_SEC` | no | `60` | per-topic push throttle window in seconds (0 = no throttle); process-local, cleared on restart. The same window also throttles same-title admin mail per recipient |
-| `YIBAN_WEBHOOK_DAILY_MAX` | no | `5` | daily push quota (0 = unlimited); only truly delivered pushes occupy it, tracked in the notification ledger |
+| `YIBAN_WEBHOOK_DAILY_MAX` | no | `5` | daily quota for the whole webhook channel per business day (0 = unlimited): mirrors the third-party channel's own daily limit (e.g. Server Chan free tier: 5/day), not per user; set it to your channel's actual limit. Only truly delivered pushes occupy it, tracked in the notification ledger |
 | `YIBAN_TURNSTILE_MODE` | no | `auto` | public-registration human verification: `auto` turns it on only when both keys are set, `off` never verifies, `log` verifies and records the outcome but lets the request through, `on` rejects a missing or invalid token with `human_verification_failed` (HTTP 400), and an unreachable siteverify answers HTTP 502. Applies to `POST /api/auth/register` only. |
 | `YIBAN_TURNSTILE_SITE_KEY` | no | empty | Cloudflare Turnstile site key, returned by `GET /api/auth/registration` so the register form can render the widget. Must be set together with the secret. |
 | `YIBAN_TURNSTILE_SECRET` | no | empty | Cloudflare Turnstile secret used for `/siteverify`; never logged, audited or echoed in an error. Must be set together with the site key. |
@@ -342,18 +348,43 @@ Canonical runtime files:
 | `YIBAN_RATE_ACCOUNT_BURST` | no | `5` | burst bucket per account key |
 | `YIBAN_RATE_CREATE_PER_MIN` | no | `10` | requests per minute per client IP on `POST /api/accounts` only, in a bucket separate from `YIBAN_RATE_IP_*` so account-creation floods neither share nor starve the general inbound gate |
 | `YIBAN_RATE_CREATE_BURST` | no | `5` | burst bucket for that account-creation IP gate |
+| `YIBAN_RATE_EXPORT_PER_MIN` | no | `6` | requests per minute per client IP on the two export endpoints only (`GET /api/admin/audit/export` and `GET /api/admin/tasks/export`), in a bucket separate from `YIBAN_RATE_IP_*`; exports are capped at 10000 rows and are the heaviest read workload, so the gate is tighter than the general one |
+| `YIBAN_RATE_EXPORT_BURST` | no | `2` | burst bucket for that export IP gate |
+| `YIBAN_REGISTER_IP_LIMIT` | no | `5` | public-registration requests per client IP in a sliding window (`POST /api/auth/register` only, bucket separate from `YIBAN_RATE_IP_*` and the account-creation gate); the default 5 per 10 minutes carries the legacy production value, and 0 disables the bucket. The source IP uses the trusted-proxy rules (`YIBAN_TRUSTED_PROXIES`): forwarded headers count only from trusted peers |
+| `YIBAN_REGISTER_IP_WINDOW_SEC` | no | `600` | sliding window in seconds for `YIBAN_REGISTER_IP_LIMIT` (only meaningful when the limit is above 0) |
+| `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` | no | `20` | successful registrations per normalized email domain within the window (only successes count; a failed attempt releases its slot); 0 disables. This is the cross-IP backstop that pairs with the per-IP registration bucket: the per-IP bucket stops a single source from flooding, and the domain bucket caps distributed flooding without letting five throwaway addresses lock out a whole shared mail domain |
+| `YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC` | no | `600` | sliding window in seconds for `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` (only meaningful when the limit is above 0) |
 | `YIBAN_TRUSTED_PROXIES` | no | empty | comma-separated CIDRs of reverse proxies allowed to set `X-Forwarded-For` and `X-Forwarded-Proto`. The proto decides the login origin scheme when TLS terminates outside the app. Empty trusts no header; a bare IP is a single-host prefix. An invalid value stops startup. |
+| `YIBAN_METRICS_ALLOWED_CIDRS` | no | `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10` | source networks allowed to scrape `GET /metrics`; unset falls back to the default (loopback, RFC1918, link-local and ULA), while an explicitly empty or whitespace-only value is an empty list that denies all sources. Any other source answers 404 without revealing the endpoint. The source is resolved through the trusted-proxy rules alongside `YIBAN_TRUSTED_PROXIES`: with proxies configured the real client address decides, otherwise the direct peer is used and forwarded headers are ignored. An invalid CIDR stops startup. The primary control is the reverse-proxy/Tunnel denial in `deploy/README.md`; this allowlist is defense in depth because proxied requests arrive from loopback. |
 | `YIBAN_KDF_CONCURRENCY` | no | `4` | process-wide cap on concurrent Argon2id hashes (1..64). Each hash costs about 19 MiB, so the cap bounds memory. |
 | `YIBAN_TASK_LEASE_SEC` | no | `120` | lease in seconds for a claimed signing task (30..3600). A running row past its lease is returned to pending by the reclaim pass. Keep it well above the slowest provider round trip: it is the only bound that works when a provider ignores context cancellation. |
 | `YIBAN_RECLAIM_GRACE_SEC` | no | `60` | delay in seconds before a reclaimed row is claimable again (0..3600, 0 = immediate). It does not "save" the expired holder — the lease table has already returned the row to pending, so that holder's settlement is rejected by the claim-seq fence. The grace turns a concurrent double run into a delayed sequential re-run. |
 | `YIBAN_ATTEMPT_BUDGET_SEC` | no | `0` | total deadline in seconds for one attempt (discovery + submit, 0..3600). `0` means derive `0.8 × YIBAN_TASK_LEASE_SEC` (96 s at the default lease); a value above the lease is rejected at startup; at run time the budget is further capped by the remaining lease. An exhausted budget settles as one `transient` attempt with reason `attempt_budget_exceeded`. If preceding stages already consumed the lease, the row is requeued without any platform request and without spending an attempt (reason `wait_lease_spent`). |
+| `YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC` | no | `60` | cooldown in seconds (0..3600) before an unconfirmed submit may be resent after discovery still shows unsigned. When a claimed row carries `submit_unconfirmed_at`, discovery runs first: `already_done` settles success and clears the marker; unsigned before the cooldown waits with `wait_submit_confirm`; unsigned after it resends once; discovery failure retries under the unknown budget. Terminal rows that keep the marker record `submit_unconfirmed` as their result word. `0` resends immediately. |
 | `YIBAN_WORKERS` | no | `4` | execution concurrency (1..64). The same number is the claim batch size, the capacity channel count and the in-batch parallelism. |
 | `YIBAN_AVG_ATTEMPT_SEC` | no | `3` | average duration of one account attempt in seconds (1..300); a capacity input. |
 | `YIBAN_EGRESS_RATE` | no | `1.0` | target attempts per second **per egress** (0.2..4.0). Each enabled `egresses` row with at least one `account_egress` binding is an independent GCRA bucket; plan capacity uses the sum `egress_rate × usable_egress_count`, while the execution gate enforces this rate on each bucket separately. |
 
+The worker persists `sign_tasks.submit_unconfirmed_at` before any submit
+request is sent. A claimed row with the marker reconciles first: discovery
+showing `already_done` settles success and clears the marker; unsigned before
+`YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC` waits with `wait_submit_confirm`;
+unsigned after it resends once; discovery failure retries under the unknown
+budget. Terminal rows that still carry the marker store `submit_unconfirmed`
+as their result word (UI failure guides include it) and lease reclaim, startup
+recovery and manual re-arm keep the marker. Plan builds (`schedule.plan_build`)
+and startup recovery (`task.startup_reclaim`) append audit rows in the same
+transaction.
+
 When human verification is active (`log` or `on`), the Content-Security-Policy
 also allows `https://challenges.cloudflare.com` for scripts, frames and
 connections; with `off` the policy is byte-for-byte the previous one.
+
+For the CLI commands, the database connection string is preferably supplied through
+the `YIBAN_DATABASE_URL` environment variable (environment first). `--dsn` is kept
+only for compatibility: using it prints a warning to stderr because the value
+(including the password) can leak into the process list and shell history; when
+both are given the explicit `--dsn` still wins.
 
 Three registry keys are CLI-scoped and never belong in a run file:
 `YIBAN_BACKUP_PASSPHRASE` (GPG passphrase for `yiban-cli backup` and

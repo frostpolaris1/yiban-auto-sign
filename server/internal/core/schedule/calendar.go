@@ -12,6 +12,7 @@ type CalendarTaskRow struct {
 	AccountID string
 	Day       string // YYYY-MM-DD，业务日
 	State     string // sign_task_state 的文本值
+	Result    string // 仅供分桶，不能将上游原文返回给用户
 	RunAt     time.Time
 	Attempts  int
 	UpdatedAt time.Time

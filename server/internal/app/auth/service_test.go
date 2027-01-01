@@ -265,6 +265,7 @@ type fakeResets struct {
 	next    *coreauth.PasswordReset
 	consume int
 	peek    int
+	revoked []string
 }
 
 func (f *fakeResets) Create(_ context.Context, in coreauth.NewPasswordReset) (coreauth.PasswordReset, error) {
@@ -286,6 +287,11 @@ func (f *fakeResets) Consume(context.Context, coreauth.TokenHash, time.Time) (co
 		return coreauth.PasswordReset{}, errs.ErrNotFound
 	}
 	return *f.next, nil
+}
+
+func (f *fakeResets) RevokeUnused(_ context.Context, userID string, _ time.Time) error {
+	f.revoked = append(f.revoked, userID)
+	return nil
 }
 
 // fakeRegistrations 是注册开关替身。零值即关闭。

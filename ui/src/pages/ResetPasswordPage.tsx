@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useMutation } from '@tanstack/react-query'
+import { useOnline } from '@/components/ui/ConnectionNotice'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { PasswordInput } from '@/components/ui/Input'
@@ -42,6 +43,7 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
   const alertRef = useRef<HTMLDivElement>(null)
 
   const mutation = useMutation({
+    networkMode: 'always',
     mutationFn: () =>
       resetPassword(buildResetBody({ token: token ?? '', new_password: password })),
     onError: (error) => {
@@ -57,6 +59,7 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
   const linkInvalid = !isValidResetToken(token)
   const done = mutation.isSuccess
   const expired = mutation.error instanceof ApiError && mutation.error.status === 401
+  const online = useOnline()
   const pending = mutation.isPending
 
   // 终态：焦点给结果提示。
@@ -135,7 +138,7 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
         className="auth-form"
         onSubmit={(event) => {
           event.preventDefault()
-          if (pending) return
+          if (pending || !online) return
           setSubmitCount((count) => count + 1)
           setGeneralError(null)
           if (password !== confirmation) {
@@ -153,6 +156,7 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
           placeholder="设置新密码"
           autoComplete="new-password"
           required
+          readOnly={pending}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
@@ -164,6 +168,7 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
           placeholder="再次输入新密码"
           autoComplete="new-password"
           required
+          readOnly={pending}
           value={confirmation}
           error={confirmError ?? undefined}
           onChange={(event) => setConfirmation(event.target.value)}
@@ -179,7 +184,7 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
           variant="primary"
           type="submit"
           className="auth-submit"
-          disabled={pending}
+          disabled={pending || !online}
           aria-busy={pending}
         >
           {pending ? '重置中…' : '重置密码'}

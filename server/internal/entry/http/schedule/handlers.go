@@ -72,7 +72,7 @@ type Planner interface {
 // TimePrefs 是自选用例端口（实现为 app/timepref.Service）。
 type TimePrefs interface {
 	Get(ctx context.Context, userID string) (apptimepref.View, error)
-	Set(ctx context.Context, userID string, offset *int) (apptimepref.View, error)
+	Set(ctx context.Context, userID string, offset *int, actor appaudit.Actor) (apptimepref.View, error)
 }
 
 // Stats 是看板聚合端口（实现为 app/stats.Service）。
@@ -268,7 +268,7 @@ func (h *Handler) Plan(c *gin.Context, _ oapi.SchedulePlanParams) {
 		respond.BindError(c.Writer, c.Request, err)
 		return
 	}
-	scope, ok := h.principal(c)
+	scope, user, ok := h.adminPrincipal(c)
 	if !ok {
 		return
 	}
@@ -290,6 +290,8 @@ func (h *Handler) Plan(c *gin.Context, _ oapi.SchedulePlanParams) {
 	}
 	// 显式写库面：先判急停，再判周末门。
 	in.Explicit = true
+	// 审计主体来自入口会话：手动建计划在审计链上归因到操作者。
+	in.Actor = appaudit.NewActor(user)
 	// 周末门：与日切构建同源（settings 每请求读）。关闭时交给用例层：
 	// 停用/参数校验先跑，之后回 0 行 + note，不写库、不 400。
 	open, err := h.weekendOpen(c.Request.Context(), body.Day)
@@ -675,7 +677,7 @@ func (h *Handler) TimePrefSet(c *gin.Context, _ oapi.TimePrefSetParams) {
 	if !ok {
 		return
 	}
-	view, err := h.prefs.Set(c.Request.Context(), user.ID, body.OffsetMin)
+	view, err := h.prefs.Set(c.Request.Context(), user.ID, body.OffsetMin, appaudit.NewActor(user))
 	if err != nil {
 		fail(c, err)
 		return

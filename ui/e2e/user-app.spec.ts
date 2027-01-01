@@ -1,11 +1,13 @@
 import { test, expect } from '@playwright/test'
-import { USER_ACCOUNT, USER_DIAGNOSTICS, USER_SIGN_STATUS, mockUserAppApi } from './support/fake-user-app-api'
+import { DEVICE_READ, SESSION_PASSWORD } from './support/fake-accounts-api'
+import { createPhotoFixture, PHOTO_BYTES } from './support/fake-photos'
+import { USER_ACCOUNT, USER_DIAGNOSTICS, USER_SIGN_STATUS, USER_TIME_PREF, mockUserAppApi } from './support/fake-user-app-api'
 
 /**
  * 用户端七页行为契约。
  *
  * - 未登录落登录页并带回跳；
- * - 全宽统一底部悬浮胶囊导航；指示丸随当前页滑动；
+ * - 窄屏使用悬浮底栏，平板和桌面使用顶栏；
  * - user 只进用户端；admin/master 回管理台；
  * - 一人一号：成功、失败、待审核、无账号各有明确主文案；
  * - 今天 / 记录 / 我的 / 签到账号 / 添加账号 / 签到时间 / 修改密码
@@ -345,6 +347,10 @@ test('signing account page shows identity, device and controls', async ({ page }
 })
 
 test('new account detect-first reaches confirm, photo and pending', async ({ page }) => {
+  const schoolRequests: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/schools') schoolRequests.push(request.url())
+  })
   await mockUserAppApi(page, { role: 'user', accounts: [], signStatus: [], diagnostics: [] })
   await page.goto('/app/me/account/new')
 
@@ -359,12 +365,99 @@ test('new account detect-first reaches confirm, photo and pending', async ({ pag
   await expect(page.getByText('合成大学', { exact: false })).toBeVisible()
   await expect(page.getByText('合成学校甲', { exact: false })).toBeVisible()
 
+  expect(schoolRequests).toHaveLength(0)
   await page.getByRole('button', { name: '继续' }).click()
   await expect(page.getByRole('heading', { name: '补充现场照片' })).toBeVisible()
 
   await page.getByRole('button', { name: '跳过照片，直接提交' }).click()
   await expect(page.getByRole('heading', { name: '已提交审核' })).toBeVisible()
   await expect(page.getByText('资料已经在审核队列里')).toBeVisible()
+})
+
+test('new account appends photos and offers one submit action', async ({ page }) => {
+  const photos = createPhotoFixture({ byOwner: {} })
+  await mockUserAppApi(page, { role: 'user', accounts: [], photos })
+  await page.goto('/app/me/account/new')
+  await page.locator('#uapp-new-phone').fill('13800138000')
+  await page.locator('#uapp-new-password').fill('platform-pass')
+  await page.getByRole('button', { name: '识别我的账号' }).click()
+  await page.getByRole('button', { name: '继续' }).click()
+  for (const number of [1, 2]) {
+    const picker = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: number === 1 ? /选择照片/ : /再上传一张/ }).click()
+    await (await picker).setFiles({ name: 'synthetic.png', mimeType: 'image/png', buffer: PHOTO_BYTES })
+    await expect(page.getByAltText('已上传的现场照片')).toHaveAttribute('src', new RegExp('photo-upload-' + number))
+    expect(photos.byOwner[photos.owner]).toHaveLength(number)
+  }
+  await expect(page.getByRole('button', { name: /跳过照片/ })).toHaveCount(0)
+  await page.getByRole('button', { name: '提交审核' }).click()
+  await expect(page.getByRole('heading', { name: '已提交审核' })).toBeVisible()
+})
+
+test('week opens the actual receipt date, including today', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.goto('/app')
+  await page.locator('.d-day').nth(5).press('Enter')
+  await expect(page).toHaveURL(/history\?day=2026-11-10$/)
+  await expect(page.locator('.un-day-card')).toContainText('11月10日 星期二')
+  await page.goBack()
+  await page.getByRole('button', { name: '查看回执' }).click()
+  await expect(page).toHaveURL(/history\?day=2026-11-11$/)
+  await expect(page.locator('.un-day-card')).toContainText('11月11日 星期三')
+})
+
+test('binding moves focus, keeps actions above the dock and refreshes approval', async ({ page }) => {
+  const api = await mockUserAppApi(page, { role: 'user', accounts: [], signStatus: [], diagnostics: [] })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/app')
+  await page.getByRole('button', { name: '绑定校园账号' }).click()
+  await page.getByLabel('易班手机号').fill('13800138000')
+  await page.locator('#uapp-new-password').fill('platform-pass')
+  await page.getByRole('button', { name: '识别我的账号' }).press('Enter')
+  await expect(page.getByRole('heading', { name: '确认账号资料' })).toBeFocused()
+  const next = page.getByRole('button', { name: '继续' })
+  const rect = await next.boundingBox()
+  const dock = await page.locator('.sl-capsule').boundingBox()
+  expect(rect!.y + rect!.height).toBeLessThan(dock!.y)
+  await next.press('Enter')
+  await expect(page.getByRole('heading', { name: '补充现场照片' })).toBeFocused()
+  await expect(page.getByRole('button', { name: /提交/ })).toHaveCount(1)
+  await page.getByRole('button', { name: '跳过照片，直接提交' }).press('Enter')
+  await expect(page.getByRole('heading', { name: '已提交审核' })).toBeFocused()
+  await page.getByRole('link', { name: '回到今天' }).click()
+  await expect(page.locator('.d-status-pill')).toHaveText('账号正在审核')
+  await page.getByRole('button', { name: '查看进度' }).click()
+  await expect(page.getByRole('heading', { name: '等待审核结果' })).toBeVisible()
+  api.setAccounts([USER_ACCOUNT])
+  await page.getByRole('button', { name: '刷新进度' }).click()
+  await expect(page.locator('.un-account-hero__side')).toContainText('运行中')
+  await expect(page.getByRole('status')).toContainText('审核已通过')
+  await expect(page.getByRole('heading', { name: '等待审核结果' })).toHaveCount(0)
+  await page.getByRole('link', { name: '设置签到时间' }).click()
+  await expect(page.getByRole('heading', { name: '签到时间' })).toBeVisible()
+  expect(api.calls.filter((c) => c.path === '/api/accounts' && c.method === 'POST')).toHaveLength(1)
+})
+
+test('binding allows recovery after detection fails without silently selecting a school', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', accounts: [] })
+  await page.route('**/api/accounts/detect', (route) => route.fulfill({ status: 502, json: {} }))
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/app/me/account/new')
+  await page.locator('#uapp-new-phone').fill('13800138000')
+  await page.locator('#uapp-new-password').fill('platform-pass')
+  await page.getByRole('button', { name: '识别我的账号' }).click()
+  await expect(page.getByRole('alert')).toContainText('手动选学校')
+  await page.getByRole('button', { name: '手动选择学校' }).click()
+  await page.getByRole('radio').first().press('Space')
+  await page.locator('#uapp-school-search').fill('没有匹配的学校')
+  await page.getByRole('button', { name: '继续' }).click()
+  await expect(page.getByRole('alert')).toContainText('请选择学校')
+  await expect(page.locator('#uapp-school-search')).toBeFocused()
+  await page.locator('#uapp-school-search').clear()
+  await page.getByRole('radio').first().press('Space')
+  await page.getByRole('button', { name: '继续' }).click()
+  await expect(page.getByRole('heading', { name: '补充现场照片' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0)
 })
 
 test('records deep link shows the month and day detail', async ({ page }) => {
@@ -410,6 +503,9 @@ test('records and me agree on pending, skipped and mixed days', async ({ page })
       '2026-11-06': { success: 1, unknown: 1 },
     },
   })
+  await page.goto('/app')
+  await expect(page.locator('.d-day').nth(3)).toHaveAccessibleName(/未执行/)
+  await expect(page.locator('.d-day').nth(4)).toHaveClass(/d-day--pending/)
   await page.goto('/app/history?day=2026-11-09')
 
   const pendingCell = page.locator('.un-cal__cell[data-day="2026-11-09"]')
@@ -893,6 +989,32 @@ test('time preference skips disabled leading slot for keyboard users', async ({ 
   await expect(options.nth(1)).toBeFocused()
 })
 
+test('unreadable preferences do not impersonate defaults and can be retried separately', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  for (const endpoint of ['mail-notify', 'photo-retention', 'time-pref']) {
+    await page.route('**/api/me/' + endpoint, route => route.fulfill({ status: 503, json: {} }))
+  }
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/app/me')
+  const panel = page.getByRole('region', { name: '签到与提醒' })
+  await expect(panel.getByText('未读到')).toBeVisible()
+  await expect(panel.getByText('自动', { exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '重试读取失败邮件' })).toBeVisible()
+  await expect(panel.getByRole('switch')).toHaveCount(0)
+  await expect(panel.getByRole('combobox', { name: '照片保留期' })).toHaveCount(0)
+  await expect(panel.getByText('90 天')).toHaveCount(0)
+  await page.unroute('**/api/me/mail-notify')
+  await page.unroute('**/api/me/photo-retention')
+  await page.route('**/api/me/mail-notify', route => route.fulfill({ json: { enabled: true } }))
+  await page.route('**/api/me/photo-retention', route => route.fulfill({ json: { days: 180 } }))
+  await panel.getByRole('button', { name: '重试读取失败邮件' }).press('Enter')
+  await expect(panel.getByRole('switch')).toBeChecked()
+  await expect(panel.getByRole('switch')).toBeFocused()
+  await panel.getByRole('button', { name: '重试读取照片保留期' }).click()
+  await expect(panel.getByRole('combobox', { name: '照片保留期' })).toHaveValue('180')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+})
+
 test('failure mail switch round-trips without sticking', async ({ page }) => {
   await mockUserAppApi(page, { role: 'user' })
   await page.goto('/app/me')
@@ -913,6 +1035,9 @@ test('password page enforces the server policy', async ({ page }) => {
   await page.goto('/app/me/password')
 
   await page.locator('#un-pw-current').fill('not-a-real-password')
+  await expect(page.locator('#un-pw-next')).toHaveAccessibleDescription(
+    '至少 10 个字符，至少 2 类（大写、小写、数字或符号），最多 1024 字节。',
+  )
   await page.locator('#un-pw-next').fill('short')
   await page.locator('#un-pw-confirm').fill('short')
   await page.getByRole('button', { name: '保存新密码' }).click()
@@ -1189,7 +1314,7 @@ test('today facts never offer retry without matching diagnostics', async ({ page
     diagnostics: [],
   })
   await page.goto('/app')
-  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  await expect(page.locator('.d-status-pill')).toHaveText('签到结果待核对')
   await expect(page.locator('.d-stage')).not.toContainText(/再试一次|自动重试|超时/)
   await expect(page.getByRole('button', { name: '查看今日记录' })).toBeVisible()
 })
@@ -1220,6 +1345,7 @@ for (const [state, expected] of [
     await mockUserAppApi(page, {
       role: 'user',
       signStatus: [{ ...USER_SIGN_STATUS[0], state, run_at: null }],
+      diagnostics: state === 'skipped' ? [{ ...USER_DIAGNOSTICS[0], state, run_at: null, result: 'window_closed' }] : [],
     })
     await page.goto('/app')
     await expect(page.locator('.d-status-pill')).toHaveText(expected)
@@ -1235,7 +1361,7 @@ test('today facts reject yesterday’s receipt even if the calendar says signed'
   })
   await page.goto('/app')
   await expect(page.locator('.d-status-pill')).toHaveText('暂无法确认')
-  await expect(page.locator('.d-day.is-today')).not.toHaveClass(/d-day--signed/)
+  await expect(page.locator('.d-day.is-today')).toHaveAccessibleName(/待确认/)
 })
 
 test('today facts keep the receipt when automation is paused', async ({ page }) => {
@@ -1322,7 +1448,7 @@ test('today facts reject retry advice from an earlier attempt', async ({ page })
     diagnostics: [{ ...USER_DIAGNOSTICS[0], state: 'failed', result: '', suggestion: 'retry_now' }],
   })
   await page.goto('/app')
-  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  await expect(page.locator('.d-status-pill')).toHaveText('签到结果待核对')
   await expect(page.locator('.d-hero__acts')).toContainText('查看今日记录')
   await expect(page.locator('.d-stage')).not.toContainText('再试一次')
 })
@@ -1397,3 +1523,1128 @@ test('records month failure keeps day detail without inventing zero counts', asy
   await expect(page.getByRole('region', { name: '本月记录' })).toBeVisible()
   await expect(page.getByRole('button', { name: /11月9日/ })).toBeVisible()
 })
+
+test('today keeps its receipt while the week fails and offers a separate retry', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  let offline = true
+  await page.route(/\/api\/me\/sign-calendar\?/, route => offline ? route.abort() : route.fallback())
+  await page.goto('/app')
+  await expect(page.locator('.d-hero__time')).toHaveText('07:02')
+  await expect(page.getByRole('alert')).toContainText('最近 7 天的记录读取失败')
+  await expect(page.locator('.d-week__ratio')).toHaveCount(0)
+  await expect(page.locator('.d-today-page__foot')).not.toContainText('连续')
+  offline = false
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.locator('.d-day')).toHaveCount(7)
+})
+
+test('binding validates the focused field without sending an incomplete request', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', accounts: [] })
+  let attempts = 0
+  page.on('request', request => { if (request.url().endsWith('/api/accounts/detect')) attempts++ })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/app/me/account/new')
+  const submit = page.getByRole('button', { name: '识别我的账号' })
+  await submit.press('Enter')
+  const phone = page.locator('#uapp-new-phone')
+  await expect(phone).toBeFocused()
+  await expect(phone).toHaveAccessibleDescription('请输入 11 位易班手机号。')
+  await phone.fill('13800138000')
+  await phone.press('Enter')
+  await expect(page.locator('#uapp-new-password')).toBeFocused()
+  await expect(page.locator('#uapp-new-password')).toHaveAccessibleDescription('请输入易班登录口令。')
+  expect(attempts).toBe(0)
+})
+
+test('review refresh keeps the known status on a network failure then shows rejection', async ({ page }) => {
+  const api = await mockUserAppApi(page, { role: 'user', accounts: [{ ...USER_ACCOUNT, status: 'pending' }] })
+  await page.goto('/app/me/account')
+  const refresh = page.getByRole('button', { name: '刷新进度' })
+  await expect(refresh).toBeEnabled()
+  await refresh.click()
+  await expect(page.getByRole('status')).toContainText('已刷新，仍在等待审核')
+  let offline = true
+  await page.route(/\/api\/accounts\?/, route => offline ? route.abort() : route.fallback())
+  await refresh.click()
+  await expect(page.getByRole('alert')).toContainText('刷新失败')
+  await expect(page.locator('.un-account-hero__side')).toContainText('上次状态为待审核')
+  await expect(page.getByRole('button', { name: /删除签到账号|刷新设备/ })).toHaveCount(0)
+  offline = false
+  api.setAccounts([{ ...USER_ACCOUNT, status: 'rejected', reject_reason: '请核对学校' }])
+  await refresh.click()
+  await expect(page.locator('.un-account-hero__reject')).toContainText('请核对学校')
+  await page.goto('/app')
+  await expect(page.locator('.d-status-pill')).toHaveText('审核未通过')
+  await page.getByRole('button', { name: '查看审核意见' }).click()
+  await expect(page.locator('.un-account-hero__reject')).toContainText('请核对学校')
+})
+
+test('short screen shows a failed submission and preserves the form for retry', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', accounts: [] })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/app/me/account/new')
+  await page.locator('#uapp-new-phone').fill('13800138000')
+  await page.locator('#uapp-new-password').fill('platform-pass')
+  await page.getByRole('button', { name: '识别我的账号' }).click()
+  await page.getByRole('button', { name: '继续' }).click()
+  await page.route('**/api/accounts', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+  const submit = page.getByRole('button', { name: '跳过照片，直接提交' })
+  await submit.click()
+  const failure = page.getByRole('alert')
+  await expect(failure).toContainText('系统维护中')
+  await expect(failure).toBeInViewport({ ratio: 1 })
+  const rect = (await failure.boundingBox())!
+  expect(rect.y + rect.height).toBeLessThan((await page.locator('.sl-capsule').boundingBox())!.y)
+  await expect(page.locator('.un-newacct__aside')).toContainText('合成学校甲')
+  await submit.click()
+  await expect(page.getByRole('heading', { name: '已提交审核' })).toBeVisible()
+})
+
+test('daily receipt keeps the full week visible and lets me fold the timeline', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/app')
+  const progress = page.getByRole('button', { name: /签到进度/ })
+  await expect(progress).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('.d-week__row')).not.toContainText('—')
+  await expect(page.locator('.d-day').first()).toHaveAccessibleName(/11 月 5 日.*已签到/)
+  await progress.press('Enter')
+  await expect(page.locator('.d-flow__list')).toBeVisible()
+  await progress.press('Space')
+  await expect(page.locator('.d-flow__list')).toBeHidden()
+  await expect(progress).toBeFocused()
+  await page.getByRole('button', { name: '提醒设置' }).click()
+  await expect(page).toHaveURL(/me#vn-me-prefs$/)
+  await expect(page.getByRole('switch', { name: '失败邮件' })).toBeInViewport()
+})
+
+test('daily records move across month boundaries without losing the selected receipt', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/app/history?day=2026-11-01')
+  await page.getByRole('button', { name: '前一天' }).click()
+  await expect(page).toHaveURL(/day=2026-10-31$/)
+  await expect(page.locator('.vn-day')).toContainText('10月31日')
+  await page.getByRole('button', { name: '后一天' }).click()
+  await expect(page.locator('.vn-day')).toContainText('11月1日')
+  await page.getByRole('button', { name: '回到今天' }).click()
+  await expect(page.getByRole('button', { name: '后一天' })).toBeDisabled()
+  await page.getByRole('button', { name: '回到日历' }).press('Enter')
+  await expect(page.locator('[data-day="2026-11-11"]')).toBeFocused()
+  await expect(page.locator('.vn-cal__month')).toBeInViewport()
+})
+
+test('daily monthly totals open the corresponding list and can be reset', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', calendarDays: {
+    '2026-11-06': {}, '2026-11-08': { failed: 1 }, '2026-11-09': { unknown: 1 },
+  } })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/app/history')
+  const monthly = page.getByRole('region', { name: '本月记录' })
+  await page.getByRole('button', { name: '筛选漏签，1 天' }).press('Enter')
+  await expect(monthly.locator('.vn-month__row')).toHaveCount(1)
+  await expect(monthly.locator('.vn-month__row')).toContainText('11.08')
+  await monthly.locator('.vn-month__row').press('Enter')
+  await expect(page.locator('.vn-day__title')).toBeFocused()
+  await expect(page.locator('.vn-day__title')).toContainText('11月8日')
+  await page.getByRole('button', { name: '筛选待确认，1 天' }).press('Enter')
+  await expect(monthly.getByRole('heading')).toBeInViewport()
+  await monthly.getByRole('combobox').selectOption('none')
+  await expect(monthly.locator('.vn-month__row')).toContainText('11.06')
+  await monthly.getByRole('combobox').selectOption('all')
+  await expect(monthly.locator('.vn-month__row')).toHaveCount(5)
+  await monthly.getByRole('button', { name: /查看全部/ }).click()
+  await expect(monthly.locator('.vn-month__row')).toHaveCount(11)
+  await monthly.getByRole('button', { name: '收起' }).click()
+  await expect(monthly.getByRole('heading')).toBeInViewport()
+})
+
+test('daily preferences expose one time value per row and open the relevant help action', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  await page.goto('/app/me')
+  const row = page.locator('.vn-row[href="/app/me/time"]')
+  await expect(row).toHaveText(/06:45/)
+  expect((await row.innerText()).match(/06:45/g)).toHaveLength(1)
+  await page.getByText('修改时间什么时候生效？').press('Enter')
+  await page.getByRole('link', { name: '调整签到时间' }).click()
+  await expect(page).toHaveURL(/me\/time$/)
+})
+
+test('daily week uses the live receipt and keeps a mixed legend stable on focus', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user', calendarDays: {
+    '2026-11-06': {}, '2026-11-07': { failed: 1 }, '2026-11-08': { skipped: 1 },
+    '2026-11-09': { unknown: 1 }, '2026-11-11': {},
+  } })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/app')
+  await expect(page.locator('.d-week__ratio')).toHaveText('3 / 7 天已签到')
+  await expect(page.locator('.d-today-page__foot')).toContainText('连续 2 天签到成功')
+  const week = page.locator('.d-week')
+  const height = await week.evaluate(node => node.getBoundingClientRect().height)
+  await page.locator('.d-day').nth(4).focus()
+  await expect(week.locator('.d-week__peek')).toContainText('待确认')
+  expect(await week.evaluate(node => node.getBoundingClientRect().height)).toBe(height)
+  await page.locator('.d-flow__toggle').click()
+  await expect(page.locator('.d-flow__list')).toBeVisible()
+})
+
+test('daily calendar never labels unloaded or adjacent dates as empty', async ({ page }) => {
+  await mockUserAppApi(page, { role: 'user' })
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/me/sign-calendar?*', async route => {
+    await wait
+    await route.fallback()
+  })
+  await page.goto('/app/history')
+  const cell = page.locator('[data-day="2026-11-10"]')
+  try {
+    await expect(cell).toHaveAccessibleName(/读取中/)
+    await expect(page.locator('.vn-cal__grid .vn-cal__dot, .vn-month__more')).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(cell).toHaveAccessibleName(/成功/)
+  await expect(page.locator('[data-day="2026-10-31"]')).toHaveAccessibleName(/查看当日/)
+})
+
+test.describe('recovery', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.clock.setFixedTime(new Date('2026-11-11T07:12:00+08:00'))
+  })
+
+  const failed = { ...USER_SIGN_STATUS[0], state: 'failed' as const }
+  const detail = { ...USER_DIAGNOSTICS[0], state: 'failed' as const, result: '' }
+
+  test('session expiry uses the site password and clears after login', async ({ page }) => {
+    const expireOn = ['/api/accounts']
+    await mockUserAppApi(page, { role: 'user', loginRole: 'user', expireOn })
+    await page.goto('/app')
+    await expect(page.getByText('会话已过期，请重新登录')).toBeVisible()
+    await expect(page.getByText(/请使用本站邮箱和登录密码/)).toBeVisible()
+    expireOn.length = 0
+    await page.locator('#login-email').fill('operator@example.com')
+    await page.locator('#login-password').fill('not-a-real-password')
+    await page.locator('.auth-submit').first().click()
+    await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+  })
+
+  test('a session probe outage stays on the current route and can recover', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.route('**/api/auth/me', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await page.goto('/app/history')
+    await expect(page.getByRole('heading', { name: '暂时无法确认登录状态' })).toBeVisible()
+    await expect(page.locator('.auth-form, .vn-cal')).toHaveCount(0)
+    await page.getByRole('button', { name: '重新连接' }).press('Enter')
+    await expect(page.locator('.vn-cal')).toBeVisible()
+  })
+
+  test('expired Yiban credentials open the correct form even without a task', async ({ page }) => {
+    const api = await mockUserAppApi(page, { role: 'user', accounts: [{ ...USER_ACCOUNT, status: 'credential_error' }], signStatus: [] })
+    await page.goto('/app')
+    await page.getByRole('button', { name: '去更新口令' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(page.locator('#uapp-edit-password')).toBeFocused()
+    await page.locator('#uapp-edit-password').fill('new-platform-pass')
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('本站登录密码')
+    await expect(page.locator('#uapp-edit-current')).toBeFocused()
+    await expect(dialog.getByRole('alert')).toBeInViewport()
+    await page.locator('#uapp-edit-current').fill('not-a-real-password')
+    await page.route('**/api/accounts/' + USER_ACCOUNT.id, route => {
+      api.setAccounts([USER_ACCOUNT])
+      return route.fulfill({ json: USER_ACCOUNT })
+    }, { times: 1 })
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.locator('.un-account-hero__side')).toContainText('运行中')
+  })
+
+  test('scheduled retry gives a time and waits for the real receipt', async ({ page }) => {
+    const retryAt = '2026-11-11T07:20:00+08:00'
+    const status: typeof USER_SIGN_STATUS = [{ ...USER_SIGN_STATUS[0], state: 'pending', run_at: retryAt }]
+    await mockUserAppApi(page, { role: 'user', signStatus: status, diagnostics: [{
+      ...detail, state: 'pending', run_at: retryAt, attempts: 1, suggestion: 'wait', next_retry_at: retryAt,
+    }] })
+    await page.goto('/app')
+    const stage = page.locator('.d-stage')
+    await expect(stage).toContainText('已安排自动重试')
+    await expect(stage).toContainText('07:20')
+    await expect(stage).not.toContainText(/需处理|再试一次/)
+    await page.getByRole('button', { name: '查看尝试记录' }).click()
+    await expect(page.getByRole('dialog')).toContainText('07:20')
+    await expect(page.getByRole('dialog')).not.toContainText('最后尝试')
+    await expect(page.locator('.d-flow-card')).toContainText('计划自动重试')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: '查看尝试记录' })).toBeFocused()
+    status[0] = { ...USER_SIGN_STATUS[0], run_at: '2026-11-11T07:20:00+08:00' }
+    await page.clock.setFixedTime(new Date('2026-11-11T07:21:00+08:00'))
+    await page.getByRole('button', { name: '刷新结果' }).click()
+    await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+    await expect(stage).not.toContainText('已安排自动重试')
+  })
+
+  test('elapsed retry still waits for a receipt after next_retry_at clears', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', signStatus: [{ ...failed, state: 'pending' }],
+      diagnostics: [{ ...detail, state: 'pending', attempts: 1, next_retry_at: null, suggestion: 'wait' }],
+    })
+    await page.goto('/app')
+    await expect(page.locator('.d-stage')).toContainText('正在等待重试结果')
+    await expect(page.locator('.d-stage')).not.toContainText('计划重试')
+  })
+
+  test('a failure needing help leads to the task time without requesting a password', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', signStatus: [failed], diagnostics: [{ ...detail, suggestion: 'contact_admin' }] })
+    await page.goto('/app')
+    await page.getByRole('button', { name: '如何联系管理员' }).click()
+    await expect(page.getByRole('dialog')).toContainText('任务时间 07:02')
+    await expect(page.getByRole('dialog')).toContainText('不要发送')
+    await page.getByRole('button', { name: '知道了' }).click()
+    await expect(page.locator('.d-stage')).not.toContainText(/去更新口令|再试一次/)
+  })
+
+  test('first scheduled run is not a retry', async ({ page }) => {
+    const run = '2026-11-11T07:20:00+08:00'
+    await mockUserAppApi(page, { role: 'user',
+      signStatus: [{ ...failed, state: 'pending', run_at: run }],
+      diagnostics: [{ ...detail, state: 'pending', run_at: run, attempts: 0, next_retry_at: run, suggestion: 'wait' }],
+    })
+    await page.goto('/app')
+    await expect(page.locator('.d-status-pill')).toHaveText('待执行')
+    await expect(page.locator('.d-stage')).not.toContainText('重试')
+  })
+
+  for (const code of ['already_signed', 'sign_running', 'window_closed']) {
+    test('conflict switches from retry to result check ' + code, async ({ page }) => {
+      const status: typeof USER_SIGN_STATUS = [failed]
+      await mockUserAppApi(page, { role: 'user', signStatus: status,
+        signError: { status: 409, code, message: 'conflict' },
+        diagnostics: [{ ...detail, suggestion: 'retry_now' }],
+      })
+      await page.goto('/app')
+      await page.getByRole('button', { name: '再试一次' }).click()
+      await expect(page.getByRole('button', { name: '刷新结果' })).toBeVisible()
+      await expect(page.locator('.d-stage')).not.toContainText(/再试一次|还在签到时间内/)
+      status[0] = USER_SIGN_STATUS[0]
+      await page.getByRole('button', { name: '刷新结果' }).click()
+      await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+    })
+  }
+
+  test('a poll picks up credential expiry while today stays open', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-11-11T07:12:00+08:00') })
+    const status: typeof USER_SIGN_STATUS = [{ ...failed, state: 'pending' }]
+    const api = await mockUserAppApi(page, { role: 'user', signStatus: status })
+    await page.goto('/app')
+    await expect(page.locator('.d-status-pill')).toHaveText('待执行')
+    api.setAccounts([{ ...USER_ACCOUNT, status: 'credential_error' }])
+    status[0] = { ...failed, account_status: 'credential_error' }
+    await page.clock.fastForward(31_000)
+    await expect(page.getByRole('button', { name: '去更新口令' })).toBeVisible()
+  })
+
+  test('manual retry handles rejection and acceptance without duplicate submissions', async ({ page }) => {
+    const status: typeof USER_SIGN_STATUS = [failed]
+    await page.clock.install({ time: new Date('2026-11-11T07:12:00+08:00') })
+    const api = await mockUserAppApi(page, { role: 'user', signStatus: status, diagnostics: [{ ...detail, suggestion: 'retry_now' }] })
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.route('**/api/accounts/*/sign', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await page.goto('/app')
+    const retry = page.getByRole('button', { name: '再试一次' })
+    await retry.click()
+    await expect(page.locator('.d-stage [role=alert]')).toBeInViewport({ ratio: 1 })
+    await retry.press('Enter')
+    await expect(page.locator('.d-stage')).toContainText('已提交，等待结果')
+    await page.clock.fastForward(61_000)
+    await expect(retry).toHaveCount(0)
+    await expect(page.locator('.d-stage [role=alert]')).toHaveCount(0)
+    status[0] = USER_SIGN_STATUS[0]
+    await page.getByRole('button', { name: '刷新结果' }).click()
+    await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+    expect(api.calls.filter(call => call.path.endsWith('/sign'))).toHaveLength(1)
+  })
+
+  test('an interrupted submission requires reading the result before retry', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', signStatus: [failed], diagnostics: [{ ...detail, suggestion: 'retry_now' }] })
+    await page.route('**/api/accounts/*/sign', route => route.abort(), { times: 1 })
+    await page.goto('/app')
+    const retry = page.getByRole('button', { name: '再试一次' })
+    await retry.click()
+    await expect(page.locator('.d-stage')).toContainText('暂时无法确认是否已提交')
+    await expect(retry).toHaveCount(0)
+    await page.getByRole('button', { name: '刷新结果' }).click()
+    await expect(retry).toBeVisible()
+  })
+
+  test('waiting for rescheduling cannot be mistaken for an expired password', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', signStatus: [failed], diagnostics: [{ ...detail, suggestion: 're_arm' }] })
+    await page.goto('/app')
+    await expect(page.locator('.d-stage')).toContainText('等待系统重新安排')
+    await expect(page.locator('.d-stage')).not.toContainText(/口令|再试一次/)
+    await page.getByRole('button', { name: '查看今日记录' }).click()
+    await expect(page).toHaveURL(/history\?day=2026-11-11$/)
+  })
+
+  test('at the closing minute manual retry disappears', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', signStatus: [failed], diagnostics: [{ ...detail, suggestion: 'retry_now' }] })
+    await page.clock.install({ time: new Date('2026-11-11T07:49:51+08:00') })
+    await page.goto('/app')
+    await expect(page.getByRole('button', { name: '再试一次' })).toBeVisible()
+    await page.clock.fastForward(10_000)
+    await expect(page.locator('.d-stage')).toContainText('今日签到已截止')
+    await expect(page.getByRole('button', { name: '再试一次' })).toHaveCount(0)
+  })
+
+  test('admin pause gives a private handoff and never offers self-resume', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', accounts: [{ ...USER_ACCOUNT, status: 'paused_admin' }], signStatus: [failed] })
+    await page.goto('/app')
+    const help = page.getByRole('button', { name: '如何联系管理员' })
+    await help.click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('账号尾号 8000')
+    await expect(dialog).toContainText('不要发送')
+    await page.keyboard.press('Escape')
+    await expect(help).toBeFocused()
+    await expect(page.getByRole('button', { name: /恢复自动签到|再试一次/ })).toHaveCount(0)
+  })
+
+  test('a new admin hold immediately withdraws self-resume while accounts lag', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', accounts: [{ ...USER_ACCOUNT, status: 'paused_user' }],
+      signStatus: [{ ...failed, account_status: 'paused_admin' }],
+    })
+    await page.goto('/app')
+    await expect(page.getByRole('button', { name: '如何联系管理员' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '恢复自动签到' })).toHaveCount(0)
+  })
+
+  test('account and day failures can be retried in context', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user' })
+    const fail = (route: import('@playwright/test').Route) => route.fulfill({ status: 503, json: {} })
+    const accounts = /\/api\/accounts\?/
+    await page.route(accounts, fail)
+    await page.goto('/app/me')
+    const reload = page.getByRole('button', { name: '重新加载' })
+    await expect(reload).toBeVisible()
+    await page.unroute(accounts, fail)
+    await reload.click()
+    await expect(page.locator('.un-profile__facts')).toBeVisible()
+    const detailUrl = '**/api/me/sign-calendar/*'
+    await page.route(detailUrl, fail)
+    await page.goto('/app/history?day=2026-11-10')
+    const day = page.locator('.vn-day')
+    await expect(day).toContainText('当天明细读取失败')
+    await page.unroute(detailUrl, fail)
+    await day.getByRole('button', { name: '重试' }).click()
+    await expect(day.locator('.vn-day__list')).toBeVisible()
+    await expect(page).toHaveURL(/history\?day=2026-11-10$/)
+  })
+
+  test('self-resume keeps the receipt through failure and successful retry', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', accounts: [{ ...USER_ACCOUNT, status: 'paused_user' }] })
+    await page.route('**/api/accounts/*/pause', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await page.goto('/app')
+    const resume = page.getByRole('button', { name: '恢复自动签到' })
+    await resume.click()
+    await expect(page.locator('.d-stage [role=alert]')).toBeVisible()
+    await expect(page.locator('.d-hero__time')).toHaveText('07:02')
+    await resume.click()
+    await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+    await expect(page.locator('.d-stage [role=alert]')).toHaveCount(0)
+    await page.reload()
+    await expect(page.locator('.d-status-pill')).toHaveText('今日已签到')
+  })
+})
+
+test.describe('settings flows', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+  })
+
+  test('time separates the saved choice from the estimate and persists after retry', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', timePref: { ...USER_TIME_PREF, estimated: '06:53' } })
+    await page.goto('/app/me/time')
+    await page.getByRole('option', { name: '07:10' }).click()
+    await expect(page.locator('.un-time__readout')).toContainText('06:45')
+    await expect(page.locator('.un-time__readout')).not.toContainText('当前生效')
+    const save = page.getByRole('button', { name: '保存时间偏好' })
+    await page.route('**/api/me/time-pref', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await save.click()
+    await expect(page.locator('.un-time__actions [role=alert]')).toBeVisible()
+    await expect(page.locator('.un-time__value')).toHaveText('07:10')
+    await save.click()
+    await expect(page.locator('.un-time__saved')).toContainText('07:10')
+    await page.reload()
+    await expect(page.locator('.un-time__value')).toHaveText('07:10')
+    await page.getByRole('button', { name: '恢复自动分配' }).click()
+    await expect(page.getByRole('dialog')).toContainText('07:10')
+    await page.getByRole('dialog').getByRole('button', { name: '恢复自动分配' }).click()
+    await expect(page.locator('.un-time__value')).toHaveText('自动分配')
+    await page.reload()
+    await expect(page.locator('.un-time__value')).toHaveText('自动分配')
+  })
+
+  test('time keyboard boundaries, undo and exit protect the draft', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/time')
+    const selected = page.getByRole('option', { name: '06:45' })
+    await selected.press('End')
+    await expect(page.getByRole('option').last()).toBeFocused()
+    await page.keyboard.press('Home')
+    await expect(page.getByRole('option').first()).toBeFocused()
+    await page.keyboard.press('Enter')
+    await page.getByRole('link', { name: '返回我的' }).click()
+    const modal = page.getByRole('dialog')
+    await expect(modal).toContainText('06:30')
+    await modal.getByRole('button', { name: '继续编辑' }).click()
+    await page.getByRole('button', { name: '放弃修改' }).click()
+    await expect(selected).toHaveAttribute('aria-selected', 'true')
+    await selected.press('ArrowRight')
+    await page.keyboard.press('Enter')
+    await page.getByRole('link', { name: '返回我的' }).click()
+    await modal.getByRole('button', { name: '放弃修改' }).click()
+    await expect(page).toHaveURL(/\/app\/me$/)
+  })
+
+  test('a disabled slot explains why and the keyboard skips it', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', timePref: { ...USER_TIME_PREF, slots: USER_TIME_PREF.slots!.map(slot =>
+      slot.offset_min === 20 ? { ...slot, disabled: true, reason: '已满', pct: 100 } : slot) } })
+    await page.goto('/app/me/time')
+    await expect(page.getByRole('option', { name: /06:50/ })).toContainText('已满')
+    await page.getByRole('option', { name: '06:45' }).press('ArrowRight')
+    await expect(page.getByRole('option', { name: '06:55' })).toBeFocused()
+  })
+
+  test('time actions stay reachable on a short phone and a read-only view has no writes', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await mockUserAppApi(page)
+    await page.goto('/app/me/time')
+    await page.getByRole('option', { name: '07:10' }).click()
+    const save = page.getByRole('button', { name: '保存时间偏好' })
+    await expect(save).toBeInViewport({ ratio: 1 })
+    const box = await save.boundingBox()
+    const dock = await page.locator('.sl-capsule').boundingBox()
+    expect(box!.y + box!.height).toBeLessThanOrEqual(dock!.y)
+    await page.getByRole('button', { name: '放弃修改' }).click()
+    await expect(page.getByRole('option', { name: '06:45' })).toBeFocused()
+    await page.route('**/api/me/time-pref', route => route.fulfill({ json: { ...USER_TIME_PREF, allowed: false,
+      slots: USER_TIME_PREF.slots!.map(slot => ({ ...slot, disabled: true, reason: 'time preference is disabled' })),
+    } }))
+    await page.reload()
+    await expect(page.getByRole('option').first()).toBeDisabled()
+    await expect(page.getByRole('button', { name: '恢复自动分配' })).toHaveCount(0)
+    await expect(page.locator('.un-time')).not.toContainText(/time preference is disabled|回车选择|选择时间/)
+  })
+
+  test('leaving during a time update waits for acceptance instead of offering discard', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/time')
+    await page.getByRole('option', { name: '07:10' }).click()
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/me/time-pref', async route => { await wait; await route.fallback() }, { times: 1 })
+    await page.getByRole('button', { name: '保存时间偏好' }).click()
+    await page.getByRole('link', { name: '返回我的' }).click()
+    try {
+      await expect(page.getByRole('dialog')).toContainText('正在保存')
+      await expect(page.getByRole('dialog')).not.toContainText('放弃修改')
+    } finally {
+      release()
+    }
+    await expect(page).toHaveURL(/\/app\/me$/)
+    await page.goto('/app/me/time')
+    await expect(page.locator('.un-time__value')).toHaveText('07:10')
+  })
+
+  test('account checks, remark and pause round trip retain context', async ({ page }) => {
+    const api = await mockUserAppApi(page, { role: 'user' })
+    await page.goto('/app/me/account')
+    const dialog = page.getByRole('dialog')
+    await page.locator('.un-row', { hasText: '备注名' }).click()
+    await page.locator('#uapp-edit-name').fill('新备注')
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(page.locator('.un-account-hero__name')).toHaveText('新备注')
+    await page.reload()
+    await expect(page.locator('.un-account-hero__name')).toHaveText('新备注')
+    await page.getByRole('button', { name: /^验证凭据/ }).click()
+    await expect(dialog).toContainText('凭据有效')
+    await page.keyboard.press('Escape')
+    await page.route('**/api/accounts/*/person-name', route => route.fulfill({ json: { person_name: '合成同学' } }))
+    await page.getByRole('button', { name: /^查看平台姓名/ }).click()
+    await expect(dialog).toContainText('合成同学')
+    await page.keyboard.press('Escape')
+    await expect(page.getByText('合成同学')).toHaveCount(0)
+    // 通用账号夹具按管理员处理暂停，这里模拟用户自己的暂停状态。
+    await page.route('**/api/accounts/*/pause', route => {
+      const paused = route.request().postDataJSON().paused
+      const row = { ...USER_ACCOUNT, name: '新备注', status: paused ? 'paused_user' as const : 'active' as const }
+      api.setAccounts([row])
+      return route.fulfill({ json: row })
+    })
+    for (const label of ['暂停签到', '恢复签到']) {
+      await page.locator('.un-state-toggle').click()
+      await expect(dialog).toContainText('新备注')
+      await dialog.getByRole('button', { name: label }).click()
+      await expect(dialog).toBeHidden()
+      await page.reload()
+      await expect(page.locator('.un-state-toggle')).toContainText(label === '暂停签到' ? '恢复签到' : '暂停签到')
+    }
+  })
+
+  test('invalid phone and missing current password focus their own fields in the sheet', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await mockUserAppApi(page)
+    await page.goto('/app/me/account')
+    await page.locator('#un-account-credentials').click()
+    const sheet = page.getByRole('dialog')
+    const phone = page.locator('#uapp-edit-phone')
+    await phone.fill('123')
+    await sheet.getByRole('button', { name: '保存' }).click()
+    await expect(phone).toBeFocused()
+    await expect(phone).toHaveAccessibleDescription('手机号应为 11 位数字。')
+    await phone.clear()
+    await page.locator('#uapp-edit-password').fill('new-platform-pass')
+    await sheet.getByRole('button', { name: '保存' }).click()
+    await expect(page.locator('#uapp-edit-current')).toBeFocused()
+    await expect(sheet.getByRole('alert')).toBeInViewport()
+    await expect(sheet.getByRole('button', { name: '保存' })).toBeInViewport()
+  })
+
+  test('password input keeps the confirmation still and accepts an unfinished prefix', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/password')
+    const confirm = page.locator('#un-pw-confirm')
+    const start = await confirm.boundingBox()
+    await page.locator('#un-pw-next').fill('NewStrong1!')
+    expect((await confirm.boundingBox())!.y).toBeCloseTo(start!.y, 0)
+    await confirm.fill('New')
+    await expect(confirm).not.toHaveAttribute('aria-invalid', 'true')
+    await confirm.blur()
+    await expect(confirm).toHaveAttribute('aria-invalid', 'true')
+    await confirm.fill('NewStrong1!')
+    await expect(page.getByText('两次输入一致')).toBeVisible()
+  })
+
+  test('wrong site password returns focus to the field and allows correction', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/password')
+    await page.route('**/api/auth/change-password', route => route.fulfill({ status: 401, json: {} }), { times: 1 })
+    const current = page.locator('#un-pw-current')
+    await current.fill('not-a-real-password')
+    await page.locator('#un-pw-next').fill('NewStrong1!')
+    await page.locator('#un-pw-confirm').fill('NewStrong1!')
+    const save = page.getByRole('button', { name: '保存新密码' })
+    await save.click()
+    await expect(current).toBeFocused()
+    await expect(current).toHaveAccessibleDescription('当前密码不正确')
+    await current.fill('OldPass123!')
+    await save.click()
+    await expect(page).toHaveURL(/\/app\/me$/)
+  })
+
+  test('reset by email stays in the confirmation on logout failure', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/password')
+    await page.route('**/api/auth/logout', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    const forgot = page.getByRole('button', { name: /忘记当前密码/ })
+    await forgot.click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '退出并去重置' }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(forgot).toBeFocused()
+    await forgot.click()
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await dialog.getByRole('button', { name: '退出并去重置' }).click()
+    await expect(page).toHaveURL(/\/forgot-password$/)
+    await expect(page.locator('#forgot-email')).toBeVisible()
+  })
+
+  test('delete names the signing account and clears sensitive input after dismissal', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/account')
+    const remove = page.locator('.un-row--danger')
+    await remove.click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('东区宿舍')
+    await expect(dialog).toContainText('8000')
+    await expect(dialog).toContainText('本站登录账号')
+    await expect(dialog).toContainText('7 天')
+    const field = page.locator('#uapp-reauth-password')
+    await field.fill('not-a-real-password')
+    await page.route('**/api/me/accounts/*/delete', route => route.fulfill({ status: 403, json: {} }), { times: 1 })
+    await dialog.getByRole('button', { name: '删除签到账号' }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(field).toBeFocused()
+    await field.fill('OldPass123!')
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(remove).toBeFocused()
+    await remove.click()
+    await expect(field).toHaveValue('')
+    await expect(field).toHaveAttribute('type', 'password')
+  })
+
+  test('device refresh shows the masked code and explains the write before confirmation', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/account')
+    await page.getByRole('button', { name: /^刷新设备/ }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('会写回签到账号')
+    await page.locator('#uapp-reauth-password').fill(SESSION_PASSWORD)
+    await dialog.getByRole('button', { name: '刷新设备' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText(DEVICE_READ.device_code_masked, { exact: true })).toBeVisible()
+  })
+
+  test('deleted account can be reread, handles restore conflict and reopens with a clean field', async ({ page }) => {
+    const api = await mockUserAppApi(page, { role: 'user' })
+    await page.route('**/api/me/accounts/*/delete', route => {
+      api.setAccounts([{ ...USER_ACCOUNT, deleted_at: '2026-11-10T00:00:00Z' }])
+      return route.fulfill({ status: 204 })
+    })
+    await page.goto('/app/me/account')
+    await page.locator('.un-row--danger').click()
+    const dialog = page.getByRole('dialog')
+    const password = page.locator('#uapp-reauth-password')
+    await password.fill(SESSION_PASSWORD)
+    await dialog.getByRole('button', { name: '删除签到账号' }).click()
+    await expect(page).toHaveURL(/\/app$/)
+    await page.goto('/app/me/account')
+    const restore = page.locator('.un-restore-row')
+    await restore.click()
+    await expect(dialog).toContainText('7 天')
+    await page.route('**/api/me/accounts/*/restore', route => route.fulfill({ status: 409, json: {} }), { times: 1 })
+    await password.fill(SESSION_PASSWORD)
+    await dialog.getByRole('button', { name: '恢复签到账号' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('恢复期')
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await restore.click()
+    await expect(password).toHaveValue('')
+    await page.route('**/api/me/accounts/*/restore', route => {
+      api.setAccounts([USER_ACCOUNT])
+      return route.fulfill({ json: USER_ACCOUNT })
+    })
+    await password.fill(SESSION_PASSWORD)
+    await dialog.getByRole('button', { name: '恢复签到账号' }).click()
+    await expect(page.locator('.un-state-toggle')).toBeVisible()
+    await page.reload()
+    await expect(page.locator('.un-state-toggle')).toContainText('暂停签到')
+    await expect(restore).toHaveCount(0)
+  })
+
+  test('photo removal shows its target, keeps failed confirmation and rereads the list', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', photos: createPhotoFixture() })
+    await page.goto('/app/me/account')
+    const tiles = page.locator('.un-photos__tile')
+    await tiles.first().getByRole('button').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.locator('img')).toHaveAttribute('src', /photo-alpha/)
+    await page.route('**/api/me/photos/photo-alpha', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    const remove = dialog.getByRole('button', { name: '删除照片' })
+    await remove.click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await remove.click()
+    await expect(dialog).toBeHidden()
+    await expect(tiles).toHaveCount(1)
+    await page.reload()
+    await expect(tiles).toHaveCount(1)
+  })
+})
+
+test.describe('user shell continuity', () => {
+  test('cancelling a tab switch keeps the correct section and draft on both navs', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await mockUserAppApi(page)
+    await page.goto('/app/me/time')
+    const slot = page.getByRole('option', { name: '07:10' })
+    await slot.click()
+    const dock = page.locator('.sl-capsule')
+    await dock.locator('a', { hasText: '记录' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '继续编辑' }).click()
+    await expect(slot).toHaveAttribute('aria-selected', 'true')
+    await expect(dock.locator('a[aria-current="page"]')).toHaveText(/我的/)
+    await expect(dock).toHaveCSS('--sl-nav-index', '2')
+    await page.setViewportSize({ width: 820, height: 1024 })
+    const nav = page.locator('.uapp-top-nav')
+    await expect(nav.locator('[aria-current="page"]')).toHaveText('我的')
+    await nav.getByText('记录').click()
+    await page.getByRole('dialog').getByRole('button', { name: '放弃修改' }).click()
+    await expect(nav.locator('[aria-current="page"]')).toHaveText('记录')
+    await expect(page.locator('.uapp-brand')).not.toHaveAttribute('aria-current', 'page')
+  })
+
+  test('tablet security rows retain readable label widths across layout breakpoints', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me')
+    const label = page.locator('.vn-me__side .vn-row__label').first()
+    await expect(label).toHaveText('登录密码')
+    for (const width of [768, 820, 959, 960, 1000, 1024, 1025, 1440]) {
+      await page.setViewportSize({ width, height: 820 })
+      const panel = page.locator('.vn-me__side .vn-panel').first()
+      expect((await panel.boundingBox())!.width, 'panel at ' + width).toBeGreaterThanOrEqual(300)
+      expect((await label.boundingBox())!.height, 'label at ' + width).toBeLessThan(32)
+    }
+  })
+
+  test('tablet places monthly history next to detail and keeps all time slots usable', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await mockUserAppApi(page)
+    await page.goto('/app/history')
+    const detail = page.locator('.un-day-card')
+    const list = page.locator('.vn-month')
+    await expect(list).toBeVisible()
+    expect((await list.boundingBox())!.y).toBeCloseTo((await detail.boundingBox())!.y, 0)
+    await page.goto('/app/me/time')
+    const slots = page.getByRole('option')
+    await expect(slots).toHaveCount(16)
+    expect((await slots.first().boundingBox())!.y).toBe((await slots.nth(7).boundingBox())!.y)
+    await slots.first().press('ArrowDown')
+    await expect(slots.nth(8)).toBeFocused()
+  })
+
+  test('page changes animate only the content, with no replay on reduced motion', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/app')
+    await expect(page.locator('.d-hero__time')).toBeVisible()
+    // 观察浏览器真正创建的动画，兼容生产构建中的秒数简写。
+    await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>('.un-root')!
+      const seen = new Set<Animation>()
+      const track = () => {
+        for (const animation of document.getAnimations()) {
+          if (animation.id !== 'un-route' || seen.has(animation)) continue
+          seen.add(animation)
+          const effect = animation.effect as KeyframeEffect
+          shell.dataset.transitions = String(seen.size)
+          shell.dataset.duration = String(effect.getTiming().duration)
+          shell.dataset.contentOnly = String(effect.target === document.querySelector('#uapp-main > .un-container'))
+        }
+        requestAnimationFrame(track)
+      }
+      track()
+    })
+    const shell = page.locator('.un-root')
+    const dock = page.locator('.sl-capsule')
+    await dock.locator('a', { hasText: '记录' }).press('Enter')
+    await expect(shell).toHaveAttribute('data-duration', '220')
+    await expect(shell).toHaveAttribute('data-content-only', 'true')
+    await expect(page.locator('#uapp-main')).toBeFocused()
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await dock.locator('a', { hasText: '我的' }).click()
+    await expect(page.locator('.vn-me__account-name')).toBeVisible()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(shell).toHaveAttribute('data-transitions', '1')
+  })
+
+  test('reselecting the current tab returns to the top without dropping the selected date', async ({ page }) => {
+    await mockUserAppApi(page)
+    await page.setViewportSize({ width: 390, height: 720 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/app/history?day=2026-11-10')
+    await expect(page.locator('.vn-day__title')).toContainText('11月10日')
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(100)
+    await page.locator('.sl-capsule a[aria-current="page"]').click()
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0)
+    await expect(page).toHaveURL(/history\?day=2026-11-10$/)
+    await expect(page.locator('.vn-day__title')).toContainText('11月10日')
+  })
+})
+
+test.describe('mobile journey continuity', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+  })
+
+  test('registration to approval survives accidental navigation and a lost creation response', async ({ page }) => {
+    const api = await mockUserAppApi(page, { role: null, accounts: [], signStatus: [], diagnostics: [] })
+    await page.goto('/register')
+    await page.locator('#register-email').fill('new@example.com')
+    await page.locator('#register-password').fill('Correct-horse-9!')
+    await page.locator('#register-confirm').fill('Correct-horse-9!')
+    await page.locator('.app-register-agree .box').click()
+    await page.getByRole('button', { name: '创建账号' }).click()
+    await page.getByRole('button', { name: '绑定校园账号' }).click()
+    await page.getByLabel('易班手机号').fill('13800138000')
+    await page.locator('#uapp-new-password').fill('platform-pass')
+    await page.getByRole('button', { name: '识别我的账号' }).click()
+    await page.locator('#uapp-new-name').fill('东区宿舍')
+    await page.locator('.sl-capsule a[href="/app/history"]').click()
+    const dialog = page.getByRole('dialog', { name: '离开账号绑定？' })
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: '继续填写' }).click()
+    await expect(page.locator('#uapp-new-name')).toHaveValue('东区宿舍')
+    await page.getByRole('button', { name: '继续', exact: true }).click()
+    let creates = 0
+    await page.route('**/api/accounts', route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      creates++
+      api.setAccounts([{ ...USER_ACCOUNT, status: 'pending' }])
+      return route.abort('connectionreset')
+    })
+    await page.getByRole('button', { name: '跳过照片，直接提交' }).click()
+    await expect(page.getByRole('button', { name: /直接提交/ })).toHaveCount(0)
+    await page.getByRole('button', { name: '核对提交结果' }).click()
+    await page.getByRole('link', { name: '查看现有账号' }).click()
+    await expect(page.getByRole('heading', { name: '等待审核结果' })).toBeVisible()
+    expect(creates).toBe(1)
+    api.setAccounts([USER_ACCOUNT])
+    await page.getByRole('button', { name: '刷新进度' }).click()
+    await expect(page.locator('.un-account-hero__side')).toContainText('运行中')
+  })
+
+  test('empty month never reports a zero rate or fake records and offers a binding shortcut', async ({ page }) => {
+    const calendarDays = Object.fromEntries(Array.from({ length: 11 }, (_, i) => ['2026-11-' + String(i + 1).padStart(2, '0'), {}]))
+    await mockUserAppApi(page, { role: 'user', accounts: [], calendarDays })
+    await page.goto('/app/history')
+    await expect(page.locator('.vn-cal__summary')).toContainText('本月暂无记录')
+    await expect(page.locator('.vn-month__row')).toHaveCount(0)
+    await page.getByRole('link', { name: '绑定校园账号' }).click()
+    await expect(page.locator('#uapp-new-phone')).toBeVisible()
+    await page.locator('.sl-capsule a[href="/app/history"]').click()
+    await expect(page.locator('.vn-cal__summary')).toContainText('本月暂无记录')
+  })
+
+  test('offline preferences stay readable and reconnect does not send a delayed write', async ({ page, context }) => {
+    await mockUserAppApi(page)
+    const writes: string[] = []
+    await page.route('**/api/me/mail-notify', route => {
+      if (route.request().method() === 'PUT') writes.push('mail')
+      return route.fallback()
+    })
+    await page.goto('/app/me')
+    const toggle = page.getByRole('switch', { name: '失败邮件' })
+    await expect(toggle).toBeChecked()
+    await context.setOffline(true)
+    await expect(page.getByText('网络已断开', { exact: true })).toBeVisible()
+    await expect(toggle).toBeDisabled()
+    await expect(page.getByLabel('照片保留期')).toBeDisabled()
+    await context.setOffline(false)
+    await expect(toggle).toBeEnabled()
+    await expect(toggle).toBeChecked()
+    expect(writes).toHaveLength(0)
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+    await page.reload()
+    await expect(toggle).not.toBeChecked()
+    expect(writes).toHaveLength(1)
+  })
+
+  test('slow first read shows useful progress without claiming a result or an empty account', async ({ page }) => {
+    await mockUserAppApi(page)
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/accounts?**', async route => { await wait; await route.fallback() })
+    await page.goto('/app')
+    try {
+      await expect(page.getByText('正在读取今天的签到信息')).toBeVisible()
+      await expect(page.getByText(/比平时久/)).toBeVisible()
+      await expect(page.getByRole('button', { name: '绑定校园账号' })).toHaveCount(0)
+      await expect(page.locator('.d-status-pill')).toHaveCount(0)
+    } finally {
+      release()
+    }
+    await expect(page.locator('.d-hero__time')).toHaveText('07:02')
+  })
+
+  test('a new receipt replaces a recently viewed failure in history and its month', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-11-11T07:12:00+08:00'))
+    const signStatus: typeof USER_SIGN_STATUS = [{ ...USER_SIGN_STATUS[0], state: 'failed' }]
+    const calendarDays = { '2026-11-11': { failed: 1, success: 0 } }
+    await mockUserAppApi(page, {
+      role: 'user', signStatus, calendarDays, diagnostics: [{ ...USER_DIAGNOSTICS[0], state: 'failed', result: '', suggestion: 'retry_now' }],
+    })
+    await page.goto('/app/history')
+    await expect(page.locator('.un-day-list .un-chip')).toHaveText('失败')
+    await page.locator('.sl-capsule a[href="/app"]').click()
+    await page.getByRole('button', { name: '再试一次' }).click()
+    await expect(page.locator('.d-stage')).toContainText('已提交，等待结果')
+    signStatus[0] = USER_SIGN_STATUS[0]
+    calendarDays['2026-11-11'] = { failed: 0, success: 1 }
+    await page.getByRole('button', { name: '刷新结果' }).click()
+    await page.getByRole('button', { name: '查看回执' }).click()
+    await expect(page.locator('.un-day-list .un-chip')).toHaveText('成功')
+    await expect(page.locator('.vn-month__row.is-selected')).toContainText('已签')
+  })
+
+  test('unknown submission checks again after failed read and only retries after confirmed absence', async ({ page }) => {
+    await mockUserAppApi(page, { role: 'user', accounts: [] })
+    await page.goto('/app/me/account/new')
+    await page.getByLabel('易班手机号').fill('13800138000')
+    await page.locator('#uapp-new-password').fill('platform-pass')
+    await page.getByRole('button', { name: '识别我的账号' }).click()
+    await page.getByRole('button', { name: '继续' }).click()
+    let attempts = 0
+    await page.route('**/api/accounts', route => {
+      if (route.request().method() === 'POST' && ++attempts === 1) return route.abort()
+      return route.fallback()
+    })
+    const submit = page.getByRole('button', { name: '跳过照片，直接提交' })
+    await submit.click()
+    await page.route('**/api/accounts?**', route => route.abort(), { times: 2 })
+    const check = page.getByRole('button', { name: '核对提交结果' })
+    await check.click()
+    await expect(page.getByRole('alert')).toContainText('还没能核对结果')
+    await expect(submit).toHaveCount(0)
+    await check.click()
+    await expect(page.getByRole('status')).toContainText('资料已保留')
+    expect(attempts).toBe(1)
+    await submit.click()
+    await expect(page.getByRole('heading', { name: '已提交审核' })).toBeVisible()
+    expect(attempts).toBe(2)
+  })
+
+  test('slow registration cannot switch tabs or resubmit and a lost response offers login', async ({ page }) => {
+    await mockUserAppApi(page, { role: null })
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    let attempts = 0
+    await page.route('**/api/auth/register', async route => {
+      attempts++
+      await wait
+      await route.abort('connectionreset')
+    })
+    await page.goto('/register')
+    await page.locator('#register-email').fill('new@example.com')
+    await page.locator('#register-password').fill('Correct-horse-9!')
+    await page.locator('#register-confirm').fill('Correct-horse-9!')
+    await page.locator('.app-register-agree .box').click()
+    await page.getByRole('button', { name: '创建账号' }).click()
+    try {
+      await expect(page.getByRole('tab', { name: '登录' })).toBeDisabled()
+      await expect(page.locator('#register-email')).not.toBeEditable()
+      await expect(page.getByRole('button', { name: '创建中…' })).toBeDisabled()
+    } finally {
+      release()
+    }
+    await page.getByRole('button', { name: '去登录确认' }).click()
+    await expect(page.locator('#login-password')).toHaveValue('')
+    await expect(page.locator('#login-email')).toBeVisible()
+    expect(attempts).toBe(1)
+  })
+
+  for (const target of ['time', 'binding']) {
+    test('expired session takes precedence over an unsaved ' + target + ' draft', async ({ page }) => {
+      await mockUserAppApi(page, { role: 'user', accounts: target === 'binding' ? [] : [USER_ACCOUNT] })
+      if (target === 'time') {
+        await page.goto('/app/me/time')
+        await page.getByRole('option', { name: '07:10' }).click()
+        await page.route('**/api/me/time-pref', route => route.fulfill({ status: 401, json: {} }))
+        await page.getByRole('button', { name: '保存时间偏好' }).click()
+      } else {
+        await page.goto('/app/me/account/new')
+        await page.locator('#uapp-new-phone').fill('13800138000')
+        await page.locator('#uapp-new-password').fill('platform-pass')
+        await page.getByRole('button', { name: '识别我的账号' }).click()
+        await page.getByRole('button', { name: '继续' }).click()
+        await page.route('**/api/accounts', route => route.fulfill({ status: 401, json: {} }))
+        await page.getByRole('button', { name: '跳过照片，直接提交' }).click()
+      }
+      await expect(page.getByText('会话已过期，请重新登录')).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await expect(page.locator('#uapp-new-password, .un-time__actions')).toHaveCount(0)
+      await expect(page.locator('#login-password')).toHaveValue('')
+    })
+  }
+
+  test('slow login locks both alternate links as well as tabs', async ({ page }) => {
+    await mockUserAppApi(page, { role: null, loginRole: 'user' })
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/auth/login', async route => { await wait; await route.fallback() })
+    await page.goto('/login')
+    await page.locator('#login-email').fill('operator@example.com')
+    await page.locator('#login-password').fill('not-a-real-password')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    try {
+      await expect(page.getByRole('tab', { name: '注册' })).toBeDisabled()
+      await expect(page.locator('#auth-panel-login a[href]')).toHaveCount(0)
+    } finally {
+      release()
+    }
+    await expect(page).toHaveURL(/\/app$/)
+  })
+
+  test('a stale read after reconnect cannot roll back saved time or automatic preferences', async ({ page, context }) => {
+    await mockUserAppApi(page)
+    await page.goto('/app/me/time')
+    await page.getByRole('option', { name: '07:10' }).click()
+    for (const time of [true, false]) {
+      if (!time) {
+        await page.getByRole('link', { name: '返回我的' }).click()
+        await expect(page.getByRole('switch')).toBeChecked()
+        await expect(page.getByLabel('照片保留期')).toHaveValue('90')
+      }
+      const endpoints = time ? ['time-pref'] : ['mail-notify', 'photo-retention']
+      const reads = new Set<string>()
+      const finished = endpoints.map(key => page.waitForResponse(response =>
+        response.url().endsWith('/api/me/' + key) && response.request().method() === 'GET',
+      ))
+      let release!: () => void
+      const wait = new Promise<void>(resolve => { release = resolve })
+      for (const key of endpoints) {
+        await page.route('**/api/me/' + key, async route => {
+          if (route.request().method() !== 'GET' || reads.has(key)) return route.fallback()
+          reads.add(key)
+          await wait
+          const json = key === 'time-pref' ? USER_TIME_PREF : key === 'mail-notify' ? { enabled: true } : { days: 90 }
+          await route.fulfill({ json })
+        })
+      }
+      await context.setOffline(true)
+      await expect(page.locator('.app-offline')).toBeVisible()
+      await context.setOffline(false)
+      try {
+        await expect.poll(() => reads.size).toBe(endpoints.length)
+        if (time) {
+          await page.getByRole('button', { name: '保存时间偏好' }).click()
+          await expect(page.locator('.un-time__saved')).toContainText('07:10')
+        } else {
+          await page.getByRole('switch').click()
+          await page.getByLabel('照片保留期').selectOption('180')
+          await expect(page.getByRole('switch')).not.toBeChecked()
+          await expect(page.getByLabel('照片保留期')).toHaveValue('180')
+        }
+      } finally {
+        release()
+      }
+      // 让被延迟的 GET 完成响应，再从页面读回，避免把 PUT 瞬间的乐观显示当作稳定结果。
+      await Promise.all(finished)
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      if (time) {
+        await expect(page.locator('.un-time__saved')).toContainText('07:10')
+      } else {
+        await expect(page.getByRole('switch')).not.toBeChecked()
+        await expect(page.getByLabel('照片保留期')).toHaveValue('180')
+      }
+    }
+  })
+})
+
+
+for (const [hour, state, stale] of [
+  ['07', 'failed', false],
+  ['20', 'failed', false],
+  ['07', 'failed', true],
+  ['20', 'skipped', true],
+  ['07', 'skipped', false],
+] as const) {
+  test('unconfirmed submission stays uncertain at ' + hour + ' ' + state + ' stale=' + stale, async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-11-11T' + hour + ':30:00+08:00'))
+    await mockUserAppApi(page, {
+      role: 'user',
+      signStatus: [{ ...USER_SIGN_STATUS[0], state, stale }],
+      diagnostics: [{ ...USER_DIAGNOSTICS[0], state, result: 'submit_unconfirmed',
+        next_retry_at: null, suggestion: state === 'skipped' ? 'wait' : hour === '07' ? 'retry_now' : 're_arm' }],
+    })
+    await page.goto('/app')
+    await expect(page.locator('.d-status-pill')).toHaveText('签到结果待核对')
+    await expect(page.locator('.d-stage')).toContainText('请先到易班核对')
+    await expect(page.getByRole('button', { name: '刷新结果' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '再试一次' })).toHaveCount(0)
+    await expect(page.locator('body')).not.toContainText('今日未签到')
+  })
+}

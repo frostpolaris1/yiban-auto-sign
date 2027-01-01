@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """从 ui/lab/product/product.css 生成 user-next 的组件样式层。
 
-只搬选择器里带 .d- 的顶层规则、含这类规则的 @media / @supports / @starting-style，
-以及 d-* 动画；@font-face、令牌块与全局元素规则不搬。
+只搬 user-next 使用的 .d- 组件规则、含这类规则的 @media / @supports / @starting-style，
+以及对应的 d-* 动画；@font-face、令牌块与全局元素规则不搬。
 """
 
 from __future__ import annotations
 
+import argparse
 import re
 from pathlib import Path
 
@@ -18,7 +19,7 @@ HEADER = """/*
  * user-next/ledger-components.css — Sign Ledger 设计层的组件规则。
  *
  * 来源：ui/lab/product/product.css（演示稿是设计源）。生成脚本：ui/lab/gen-ledger-css.py。
- * 只搬选择器里带 .d- 的规则，以及含这类规则的 @media / @supports / @starting-style；
+ * 按 src/user-next 下 TSX 用到的 .d- 组件提取，同组选择器、子元素和动态修饰类一起保留。
  * 全局元素规则、@font-face、令牌块一律不搬（令牌走 tokens.css + ledger.css 的桥）。
  * 不要手改本文件：改演示稿后重新生成。
  */
@@ -81,32 +82,53 @@ def split_top_level(text: str) -> list[tuple[str, str]]:
     return blocks
 
 
-def nested_rules(inner: str) -> list[tuple[str, str]]:
+# 按组件名匹配，例如 d-day__seal 和运行时拼接的 d-day--signed 都属于 d-day。
+# 不拆逗号选择器，以保留 :is() 等复合选择器的优先级和原有顺序。
+COMPONENT = re.compile(r'(?<![\w-])d-[a-z][a-z0-9]*(?:-[a-z0-9]+)*')
+
+
+def used_components() -> set[str]:
+    return {
+        name
+        for file in (ROOT / 'ui/src/user-next').rglob('*.tsx')
+        for name in COMPONENT.findall(file.read_text(encoding='utf-8'))
+    }
+
+
+def matches(selector: str, components: set[str]) -> bool:
+    return '.d-' in selector and not components.isdisjoint(COMPONENT.findall(selector))
+
+
+def nested_rules(inner: str, components: set[str]) -> list[tuple[str, str]]:
     """提取 @media / @supports / @starting-style 内带 .d- 的直接规则。"""
     parts = []
     for selector, body in split_top_level(inner):
         if selector.startswith('@'):
             continue
         clean = COMMENT.sub('', selector).strip()
-        if '.d-' in clean:
+        if matches(clean, components):
             parts.append((clean, body))
     return parts
 
 
 def transform(source: str) -> str:
+    components = used_components()
     chunks: list[str] = []
+    animations: dict[str, str] = {}
     for prelude, inner in split_top_level(source):
         if prelude.startswith('@'):
             if prelude.startswith(NESTED_AT_RULES):
-                rules = nested_rules(inner)
+                rules = nested_rules(inner, components)
                 if rules:
                     rendered = '\n'.join(f'{sel} {{{body}}}' for sel, body in rules)
                     chunks.append(f'{prelude} {{\n{rendered}\n}}')
             elif prelude.startswith('@keyframes') and 'd-' in prelude:
-                chunks.append(f'{prelude} {{{inner}}}')
+                animations[prelude.split()[-1]] = f'{prelude} {{{inner}}}'
             continue
-        if '.d-' in prelude:
+        if matches(prelude, components):
             chunks.append(f'{prelude} {{{inner}}}')
+    used = set(re.findall(r'\bd-[\w-]+', '\n'.join(chunks)))
+    chunks.extend(rule for name, rule in animations.items() if name in used)
     output = '\n' + '\n\n'.join(chunks) + '\n'
     for old, new in TOKEN_REPLACEMENTS:
         output = output.replace(old, new)
@@ -116,9 +138,17 @@ def transform(source: str) -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='只检查生成物是否与组件和设计稿一致')
+    args = parser.parse_args()
     output = HEADER + transform(SOURCE.read_text(encoding='utf-8'))
+    if args.check:
+        if not TARGET.exists() or TARGET.read_bytes() != output.encode('utf-8'):
+            raise SystemExit('ledger-components.css 已过期，请在 ui 目录执行 python lab/gen-ledger-css.py')
+        print('ledger-components.css 已同步')
+        return
     TARGET.write_bytes(output.encode('utf-8'))
-    print(f'wrote {TARGET.relative_to(ROOT).as_posix()} ({len(output)} bytes)')
+    print(f"wrote {TARGET.relative_to(ROOT).as_posix()} ({len(output.encode('utf-8'))} bytes)")
 
 
 if __name__ == '__main__':

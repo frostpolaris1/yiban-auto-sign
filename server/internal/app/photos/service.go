@@ -445,14 +445,34 @@ func (s *Service) Retention(ctx context.Context, scope corescope.Scope) (int, er
 }
 
 // SetRetention 设置用户的保留期。只接受闭集值。
-func (s *Service) SetRetention(ctx context.Context, scope corescope.Scope, days int) (int, error) {
+// 写入与一条 photo.retention 审计同事务；审计失败整体回滚。
+func (s *Service) SetRetention(ctx context.Context, scope corescope.Scope, days int, actor appaudit.Actor) (int, error) {
 	if err := requireUser(scope); err != nil {
 		return 0, err
+	}
+	if actor.UserID != scope.UserID() {
+		return 0, errs.New(errs.CodeForbidden, "photo retention belongs to the signed-in user")
 	}
 	if !corephoto.ValidRetention(days) {
 		return 0, errs.New(errs.CodeValidation, "retention must be one of "+retentionChoices())
 	}
-	if err := s.deps.Store.PutRetention(ctx, scope.UserID(), days, s.deps.Clock.Now()); err != nil {
+	err := s.deps.Tx.InTx(ctx, func(ctx context.Context) error {
+		if err := s.deps.Store.PutRetention(ctx, scope.UserID(), days, s.deps.Clock.Now()); err != nil {
+			return err
+		}
+		_, err := s.deps.Audit.Append(ctx, coreaudit.Entry{
+			TS:          s.deps.Clock.Now().UTC(),
+			ActorUserID: actor.UserID,
+			ActorRole:   actor.Role,
+			ActorLabel:  actor.Label,
+			Action:      coreaudit.ActionPhotoRetention,
+			TargetType:  "user",
+			TargetID:    scope.UserID(),
+			Detail:      map[string]any{"field": "retention_days", "retention_days": days},
+		})
+		return err
+	})
+	if err != nil {
 		return 0, err
 	}
 	return days, nil

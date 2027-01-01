@@ -35,6 +35,8 @@ func TestMetricsEndpointServesFourFamilies(t *testing.T) {
 	env := newAuthEnvWith(t, func(cfg *config.Config) {
 		// 取配置缺省常量，不写字面量：时区词的属主是 core/clock。
 		cfg.Timezone = config.DefaultTimezone
+		// /metrics 来源白名单与生产同源：手工 Config 缺省为空会按 fail-closed 全部 404。
+		cfg.MetricsAllowedCIDRs = config.DefaultMetricsAllowedCIDRs
 	}, nil)
 	mx := env.stack.Metrics
 	if mx == nil {

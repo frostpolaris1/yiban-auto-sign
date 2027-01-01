@@ -65,6 +65,7 @@ func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
+	warnDSNFlag(stderr, "user create-master", *dsn)
 	if strings.TrimSpace(*email) == "" {
 		_, _ = fmt.Fprintln(stderr, "user create-master: --email 必填")
 		return 2
@@ -129,6 +130,7 @@ func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Quota:         quotaResolver,
 		Sessions:      cliSessions{},
 		OwnerAccounts: userRepo,
+		Resets:        pg.NewPasswordResetRepo(db),
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "user create-master: %v\n", err)

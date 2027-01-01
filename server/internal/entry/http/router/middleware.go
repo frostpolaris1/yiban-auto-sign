@@ -60,9 +60,13 @@ var publicPaths = map[string]struct{}{
 	"/privacy":                  {},
 	"/robots.txt":               {},
 	// /metrics 是运维抓取端点（同机 cron），不要求会话：
-	// 对外可达性由部署面收敛，见 deploy/README 运维节。
-	"/metrics":   {},
-	"/site-meta": {},
+	// 来源网段白名单在处理器前判定（网段外回 404）；
+	// 反代/Tunnel 片段拒绝是主控，见 deploy/README 运维节。
+	"/metrics": {},
+	// /metrics/*rest 是尾斜杠/多斜杠/编码变体的 catch-all 404 路由：
+	// 登记公开只是为了让鉴权中间件不先回 401，最终响应仍是 404 且不泄露端点。
+	"/metrics/*rest": {},
+	"/site-meta":     {},
 }
 
 // csrfExemptPaths 要么建立会话，要么不携带会话权限。
@@ -233,17 +237,32 @@ func securityHeaders(turnstile bool) gin.HandlerFunc {
 // rateLimitedPaths 是按客户端 IP 限流的端点。
 // 模式取 Gin 注册形状（:id），不是契约的 {id}。
 var rateLimitedPaths = map[string]struct{}{
-	"/api/auth/login":               {},
-	"/api/auth/register":            {},
-	"/api/auth/forgot-password":     {},
-	"/api/auth/reset-password":      {},
-	"/api/auth/change-password":     {},
-	"/api/me/restore":               {},
-	"/api/accounts/detect":          {},
-	"/api/accounts/:id/verify":      {},
-	"/api/accounts/:id/person-name": {},
-	"/api/accounts/:id/sign":        {},
-	"/api/accounts/batch/sign":      {},
+	"/api/auth/login":                  {},
+	"/api/auth/forgot-password":        {},
+	"/api/auth/reset-password":         {},
+	"/api/auth/change-password":        {},
+	"/api/me/restore":                  {},
+	"/api/accounts/detect":             {},
+	"/api/accounts/:id/verify":         {},
+	"/api/accounts/:id/person-name":    {},
+	"/api/accounts/:id/sign":           {},
+	"/api/accounts/batch/sign":         {},
+	"/api/accounts/:id/device-refresh": {},
+}
+
+// exportLimitedPaths 是导出端点，仅 GET 走独立的每 IP 桶。
+// 导出是高成本读放大（最多 10000 行、最坏 ~41MB 序列化），
+// 阈值（缺省 6/分钟）比通用桶紧，且不与登录/签到互相占额度。
+var exportLimitedPaths = map[string]struct{}{
+	"/api/admin/audit/export": {},
+	"/api/admin/tasks/export": {},
+}
+
+// registerLimitedPaths 是公开注册端点，仅 POST 走独立的滑动窗口每 IP 桶。
+// 与通用桶分开：单一来源刷注册打不满登录/签到额度，反之亦然；
+// 缺省 5 次/10 分钟（沿用旧栈生产实测值）专防匿名批量占域。
+var registerLimitedPaths = map[string]struct{}{
+	"/api/auth/register": {},
 }
 
 // createLimitedPaths 是建号面端点，仅 POST 走独立的每 IP 桶。
@@ -281,13 +300,22 @@ func (s *server) clientMeta() gin.HandlerFunc {
 }
 
 // ipGateFor 返回该请求应使用的每 IP 判定，nil 表示不限流。
-// 建号面命中独立桶——只认 POST：GET /api/accounts 与建号同路径，
-// 若不按方法分发，正常列账号也会被 10/分钟掐断。
+// 建号面与公开注册面命中各自独立桶——只认 POST：GET /api/accounts 与
+// 建号同路径，若不按方法分发，正常列账号也会被 10/分钟掐断。
+// 导出端点只认 GET，命中独立导出桶。
 // 其余受限路径命中通用桶（表内路径在路由注册面上只有 POST 方法）。
 func (s *server) ipGateFor(method, path string) func(string, []string) (bool, time.Duration) {
+	if method == http.MethodGet {
+		if _, ok := exportLimitedPaths[path]; ok {
+			return s.rateLimit.AllowExportIP
+		}
+	}
 	if method == http.MethodPost {
 		if _, ok := createLimitedPaths[path]; ok {
 			return s.rateLimit.AllowCreateIP
+		}
+		if _, ok := registerLimitedPaths[path]; ok {
+			return s.rateLimit.AllowRegisterIP
 		}
 	}
 	if _, ok := rateLimitedPaths[path]; ok {

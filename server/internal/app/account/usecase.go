@@ -550,6 +550,7 @@ func (s *Service) Update(ctx context.Context, scope corescope.Scope, id string, 
 		record = locked
 		rebind := in.Phone != nil && *in.Phone != locked.Phone
 		// 凭据编辑才是重提：备注名是标签，只改它不把被拒账号送回队列。
+		// 机型算重提材料（rejected 回 pending），但不是 credential_error 的恢复判据。
 		// 同值手机号不是编辑，不单独触发重提。
 		credentialEdit := rebind || in.Password != nil ||
 			in.DeviceCode != nil || in.PhoneModel != nil
@@ -576,7 +577,10 @@ func (s *Service) Update(ctx context.Context, scope corescope.Scope, id string, 
 		}
 		// 改绑优先于凭据恢复：换号后必须重审，不能借恢复路径免审回 active。
 		// 同值手机号不是凭据变更，不触发恢复。
-		recovered := !needsReview && needCredential && locked.Status == StatusCredentialError
+		// 机型只是标签，不是真实凭据：它仍是 rejected 重提材料，但不得把
+		// credential_error 放回排期；只有口令或设备码写入才恢复。
+		credentialRecovered := in.Password != nil || in.DeviceCode != nil
+		recovered := !needsReview && credentialRecovered && locked.Status == StatusCredentialError
 		switch {
 		case needsReview:
 			// 行锁已在本事务内，CAS 必然命中；并发状态写已被锁挡住。

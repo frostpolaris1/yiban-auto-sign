@@ -3,13 +3,40 @@
  *
  * ≥768：三签放进顶栏做横向页签（品牌左、页签居中、主题开关右），底部胶囊收起。
  * <768：只有底部悬浮胶囊，顶栏页签收起。
- * 页签沿用 shell.css 的 .un-nav__link：当前页靠字重与 2px 短下划线认，不加底色、不加描边。
+ * 顶栏和底栏使用同一套图标、强调色和已选索引。
  * 胶囊让出的 104px 底部留白在同一断点收回，否则桌面页尾会空掉半屏。
  */
 
-.un-bar .uapp-top-nav {
-  display: none;
+.un-root.sl-scope .un-bar {
+  background: color-mix(in srgb, var(--un-canvas) 90%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--un-line-strong) 28%, transparent);
 }
+.un-bar .uapp-top-nav { display: none; }
+.un-bar .un-brand { gap: 8px; font-size: var(--un-text-h2); letter-spacing: -.02em; }
+.un-bar .un-brand__glyph {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  stroke-width: 2.6;
+  border-radius: var(--un-radius-sm);
+}
+.un-bar .un-icon-btn {
+  position: relative;
+  border-radius: 50%;
+  color: var(--un-ink-soft);
+  background: transparent;
+}
+.un-bar .un-icon-btn::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: inherit;
+  background: var(--un-surface);
+  box-shadow: var(--un-shadow-sm);
+}
+.un-bar .un-icon-btn svg { position: relative; }
+.un-bar .un-icon-btn:hover { color: var(--un-blue); }
+.un-bar .un-icon-btn:hover::before { background: var(--un-blue-soft); }
 
 @media (min-width: 768px) {
   /* 三列网格：中间列按内容宽，页签才能真居中，不受品牌与按钮长短影响。 */
@@ -20,41 +47,41 @@
   }
 
   .un-bar .uapp-top-nav {
-    display: flex;
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--sl-nav-count), minmax(92px, 1fr));
+    gap: 0;
     align-self: stretch;
     margin-left: 0;
   }
 
   .un-bar .un-nav__link {
-    align-self: stretch;
-    padding: 0 16px;
-    font-size: 0.875rem;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 12px;
+    font-size: var(--un-text-body);
   }
 
   .un-bar .un-nav__link[aria-current="page"] {
-    color: var(--un-ink);
-    font-weight: 600;
+    color: var(--un-blue);
+    font-weight: 650;
   }
 
-  /* 下划线按两字宽给足：22px 只到字宽一半，两字标签看着像挂着一小段蓝渣。 */
-  .un-bar .un-nav__link::after {
-    width: 28px;
-    margin-left: -14px;
-  }
-
-  .un-bar .un-nav__link[aria-current="page"]::after {
-    opacity: 1;
-    transform: scaleX(1);
+  .un-bar .uapp-top-nav::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: calc(100% / var(--sl-nav-count));
+    height: 3px;
+    background: var(--un-blue);
+    transform: translateX(calc(var(--sl-nav-index) * 100%)) scaleX(.6);
+    border-radius: 4px 4px 0 0;
   }
 
   .un-bar .un-bar__actions {
     margin-left: 0;
     justify-self: end;
-  }
-
-  /* 顶栏压在滚动内容上：给一条极浅的边缘，避免正文从顶栏下缘直接切过去。 */
-  .un-root.sl-scope .un-bar {
-    box-shadow: var(--un-shadow-sm);
   }
 
   .sl-capsule,
@@ -70,7 +97,46 @@
 
 @media (min-width: 768px) and (prefers-reduced-motion: reduce) {
   .un-bar .un-nav__link,
-  .un-bar .un-nav__link::after {
+  .un-bar .uapp-top-nav::after {
     transition: none;
+  }
+}
+
+/* Tab 和自动聚焦的滚动目标应在固定顶栏与悬浮底栏之间。 */
+.un-main :where(a, button, input, select, summary, textarea, [tabindex]) {
+  scroll-margin-block: 76px calc(var(--sl-nav-clear) + env(safe-area-inset-bottom, 0px));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .un-bar .uapp-top-nav::after { transition: transform var(--un-transition) var(--un-ease); }
+  .un-bar .un-nav__link svg, .un-bar .un-brand__glyph,
+  .un-bar .un-icon-btn svg,
+  .un-main .vn-me__chevron,
+  .un-main .vn-row__chevron,
+  .un-main .un-row__chevron,
+  .un-main .d-account > svg {
+    transition: transform var(--un-switch) var(--un-ease);
+  }
+
+  .un-bar .un-nav__link:active svg { transform: translateY(2px) scale(.9); }
+  .un-bar .un-brand:active .un-brand__glyph { transform: rotate(-8deg) scale(.92); }
+  .un-bar .un-icon-btn::before { transition: background-color var(--un-switch), transform var(--un-switch); }
+  .un-bar .un-icon-btn:active::before { transform: scale(.9); }
+  .un-bar .un-icon-btn:active svg { transform: rotate(-28deg) scale(.88); }
+  .un-main :is(a, button):active > :is(.vn-me__chevron, .vn-row__chevron, .un-row__chevron),
+  .un-main .d-account:active > svg { transform: translateX(3px); }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .un-bar .un-nav__link:hover:not(:active) svg { transform: translateY(-2px); }
+  .un-bar .un-brand:hover:not(:active) .un-brand__glyph { transform: rotate(-6deg); }
+}
+@media (forced-colors: active) {
+  .sl-capsule__pill { display: none; }
+  .sl-capsule, .un-bar .un-icon-btn::before { border: 1px solid CanvasText; }
+  .sl-capsule a[aria-current], .un-bar .un-nav__link[aria-current] { border-bottom: 3px solid Highlight; }
+  .un-root .un-main :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }

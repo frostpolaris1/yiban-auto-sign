@@ -587,6 +587,10 @@ cloudflared tunnel route dns yiban <你的域名>     # 给域名加隧道记录
 tunnel: <TUNNEL_UUID>
 credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
 ingress:
+  # 运维指标不对外：在隧道入口直接拒绝（部署面是主控，应用层白名单是纵深）。
+  - hostname: <你的域名>
+    path: ^/metrics$
+    service: http_status:403
   - hostname: <你的域名>
     service: http://127.0.0.1:47183   # 应用监听地址：回环回源
   - service: http_status:404          # 兜底项必带，否则配置校验失败
@@ -647,6 +651,8 @@ server {
     # 缺 CF-Connecting-IP＝绕过 CDN 的直连。注意：该头可伪造，此条只防误连与
     # 裸扫描；真正的防线是上面的防火墙白名单或下面的 Authenticated Origin Pulls。
     if ($http_cf_connecting_ip = "") { return 444; }
+    # 运维指标不对外：反代层显式拒绝（主控），不依赖应用层网段白名单。
+    location = /metrics { return 403; }
     location / {
         proxy_pass http://127.0.0.1:47183;
         # Host 必须透传公网域名：缺 Sec-Fetch-Site 的客户端走服务端兜底同源判据
@@ -665,6 +671,11 @@ Caddyfile 等价（`handle` 顺序：先拒直连，再回源）：
 
 ```caddyfile
 <你的域名> {
+	# 运维指标不对外：反代层显式拒绝（主控）。
+	@metrics path /metrics
+	handle @metrics {
+		respond "forbidden" 403
+	}
 	@no-cf {
 		not header CF-Connecting-IP *
 	}
@@ -756,18 +767,20 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 |---|---|---|
 | `YIBAN_DATABASE_URL` | PostgreSQL DSN | production 必填；其他环境留空须显式 `YIBAN_ALLOW_NO_DB=1` |
 | `YIBAN_HASH_PEPPER` | 摘要与审计链密钥 | 必填 |
-| `YIBAN_CREDENTIAL_KEY` | 凭据加密钥（32 字节） | 必填 |
+| `YIBAN_CREDENTIAL_KEY` | 凭据加密钥（32 字节；单密钥，不支持轮换，更换会使既有凭据与 SMTP 口令密文全部不可解密，多 kid 重加密未实现） | 必填 |
 | `YIBAN_HTTP_ADDR` | 监听地址 | `127.0.0.1:47183` |
 | `YIBAN_EDGE_MODE` | 部署形态（`auto`/`loopback`/`proxy-tls`/`tunnel`/`vpn`/`plain-http-dev`）；非回环监听必须声明前置 TLS/VPN，否则拒绝启动 | `auto`：非回环即拒绝 |
 | `YIBAN_UI_DIR` | 前端产物目录（含 `index.html`） | 空：只提供 API |
 | `YIBAN_DOCS_DIR` | 合规文档目录（`CHANGELOG.md`、`USER_AGREEMENT.md`、`PRIVACY_POLICY.md`） | 空或文件缺失：`/api/changelog` 回「暂无更新日志」，`/terms` 与 `/privacy` 回占位页 |
 | `YIBAN_TRUSTED_PROXIES` | 可信代理 IP/CIDR，逗号分隔 | 空：不信任转发头（compose 默认 `172.16.0.0/12,127.0.0.1`） |
+| `YIBAN_METRICS_ALLOWED_CIDRS` | `/metrics` 应用层允许来源网段（逗号分隔 CIDR）；网段外一律 404；未设置用缺省，显式设为空/纯空白=全部拒绝；非法值启动失败 | 回环 + RFC1918 + 链路本地 + ULA |
 | `YIBAN_PHOTO_DIR` | 照片目录 | `data/photos` |
 | `YIBAN_AUDIT_ANCHOR_FILE` | 库外审计锚点文件（append-only，0600） | 空：巡检端点不做锚点比对 |
 | `YIBAN_TURNSTILE_MODE` / `_SITE_KEY` / `_SECRET` | 公开注册的人机验证（auto/off/log/on）；两把密钥成对设置，开启时 CSP 放开 Cloudflare 源 | `auto`：缺密钥即关闭 |
 | `YIBAN_TURNSTILE_EXPECTED_HOSTNAME` / `_EXPECTED_ACTION` | 可选的令牌绑定：回执 hostname（忽略大小写）或 action（区分大小写）不匹配即判令牌不合格；留空不校验。开启 action 时必须设为 `register`——注册界面控件已固定携带该动作，设成别的值会让开档注册必 400。任一期望非空而私钥为空即启动错误 | 两项都空 |
 | `YIBAN_EMAIL_DOMAIN_ALLOWLIST` / `_BLOCKLIST_EXTRA` | 注册邮箱域名管控：白名单非空即白名单制（仅精确命中放行，黑名单不再参与；配了却解析不出有效域名则**拒绝启动**，不静默回落）；追加表与内置一次性域名黑名单合并（祖先域匹配，表内 `x.com` 连带拦 `sub.x.com`）。拒绝回 400，文案不回显命中哪张表 | 两项都空（内置一次性域名黑名单生效） |
-| `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` / `_WINDOW_SEC` | 同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败自动释放）与窗口秒数；到顶该域回 429 并带 `Retry-After`。单进程内存态，多副本各自计 | 5 / 600；上限设 0 关闭 |
+| `YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT` / `_WINDOW_SEC` | 同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败自动释放）与窗口秒数；到顶该域回 429 并带 `Retry-After`。它是跨 IP 兜底，与公开注册每 IP 桶（下表）配合：每 IP 桶挡单一来源，域名桶防跨 IP 灌号，不会因少数假地址就封死整个公共邮箱域。单进程内存态，多副本各自计 | 20 / 600；上限设 0 关闭 |
+| `YIBAN_REGISTER_IP_LIMIT` / `_WINDOW_SEC` | 公开注册（`POST /api/auth/register`）每客户端 IP 在滑动窗口内的请求上限与窗口秒数；超限回 429 并带 `Retry-After`。来源 IP 走 `YIBAN_TRUSTED_PROXIES` 的可信代理解析。单进程内存态，多副本各自计 | 5 / 600（沿用旧栈生产实测的 5 次/10 分钟）；上限设 0 关闭 |
 
 完整名册与每键说明见 `server/internal/configdata/registry.json`（编译期嵌入二进制）。
 
@@ -910,13 +923,23 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 
 总开关 `YIBAN_RATE_LIMIT_ENABLE`（缺省 `true`；production 下关它是启动错误）。
 进程内令牌桶，单实例语义；多实例部署时限流只在各进程内成立。
-超限一律回 HTTP 429 `rate_limited`（带 `Retry-After` 秒数）。三个独立桶：
+超限一律回 HTTP 429 `rate_limited`（带 `Retry-After` 秒数）。三个独立每 IP 桶
+加每账号桶：
 
 | 桶 | 键（缺省） | 覆盖路由 |
 |---|---|---|
-| 通用每 IP | `YIBAN_RATE_IP_PER_MIN`（60）/ `YIBAN_RATE_IP_BURST`（20） | 登录、注册、忘记密码、重置、改密、`/api/me/restore`、`/api/accounts/detect`、`/api/accounts/:id/verify`、`/api/accounts/:id/person-name`、`/api/accounts/:id/sign`、`/api/accounts/batch/sign` |
+| 通用每 IP | `YIBAN_RATE_IP_PER_MIN`（60）/ `YIBAN_RATE_IP_BURST`（20） | 登录、忘记密码、重置、改密、`/api/me/restore`、`/api/accounts/detect`、`/api/accounts/:id/verify`、`/api/accounts/:id/person-name`、`/api/accounts/:id/sign`、`/api/accounts/batch/sign`、`/api/accounts/:id/device-refresh` |
 | 每账号键 | `YIBAN_RATE_ACCOUNT_PER_MIN`（10）/ `YIBAN_RATE_ACCOUNT_BURST`（5） | 按规范化邮箱、令牌摘要、用户/账号 id 等账号键计数（登录失败、改密、账号写操作等） |
 | 建号每 IP | `YIBAN_RATE_CREATE_PER_MIN`（10）/ `YIBAN_RATE_CREATE_BURST`（5） | 仅 `POST /api/accounts` |
+| 导出每 IP | `YIBAN_RATE_EXPORT_PER_MIN`（6）/ `YIBAN_RATE_EXPORT_BURST`（2） | 仅 `GET /api/admin/audit/export`、`GET /api/admin/tasks/export` |
+| 公开注册每 IP | `YIBAN_REGISTER_IP_LIMIT`（5）/ `YIBAN_REGISTER_IP_WINDOW_SEC`（600） | 仅 `POST /api/auth/register` |
+
+公开注册单独成闸：默认 5 次/10 分钟沿用旧栈生产实测值，与通用桶（60/分钟）
+分开后，单一来源的注册洪水既不占登录/签到额度，也不能用 5 个假地址把整个
+公共邮箱域打到 429。域名桶（`YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT`，默认 20；
+只数成功注册、失败自动释放）保留为**跨 IP 兜底**，封顶分布式灌号速率。
+两种桶都是单进程内存态，多副本各自计。注册闸位于会话解析与口令派生之前，
+超限请求不付 KDF、不落库。
 
 建号单独成闸：批量建号脚本是主要风险面，通用桶的 60/min 对它太松；独立桶
 又保证建号洪峰与登录/签到流量互不挤兑。闸位于会话解析之前，超限请求不进
@@ -927,11 +950,18 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 
 ### 6.3 指标端点（/metrics：同机 cron 抓取与阈值告警）
 
-**端点。** `GET /metrics` 输出 Prometheus 文本格式，属运维面、**不进契约**：
-免会话（路由登记为公开路径），不出现在 OpenAPI 里。进程缺省只监听回环
-（裸机 `127.0.0.1:47183`，容器发布 `127.0.0.1:8080`），指标面天然仅本机可达；
-**反向代理不要透传 `/metrics`**（§5 的转发面即不含它）。未配置数据库时
-端点仍服务：只缺队列积压四表（没有库就没有水位可读），计数与直方图照常。
+**端点与边界。** `GET /metrics` 输出 Prometheus 文本格式，属运维面、**不进契约**：
+免会话（路由登记为公开路径），不出现在 OpenAPI 里。
+**主控是部署面**：§5 的三个片段（Tunnel ingress、nginx、Caddy）都显式拒绝
+`/metrics`（403），按模板部署时公网读不到指标；
+**应用层网段白名单是纵深**：`GET /metrics` 只放行 `YIBAN_METRICS_ALLOWED_CIDRS`
+内的来源（默认回环 + RFC1918 + 链路本地 + ULA），其余一律 404；来源判定走
+可信代理解析（配了 `YIBAN_TRUSTED_PROXIES` 时取真实客户端 IP，否则只看直连
+对端、忽略转发头）。经反代/隧道进来的请求对端是回环，应用层分不出来，
+所以反代片段才是主控。**应用端口不得直接对外**：裸机只绑回环
+（`127.0.0.1:47183`），容器只把宿主端口发布到回环，防火墙不放行应用端口。
+未配置数据库时端点仍服务：只缺队列积压四表（没有库就没有水位可读），
+计数与直方图照常。
 
 **指标族（前缀 `yiban_`）。**
 
@@ -959,7 +989,7 @@ sum(increase(yiban_worker_batch_duration_seconds_sum{fill="full"}[15m]))
 收件人分组并发，在途组上限 8、组内串行——同一收件人的多条通知在轮内
 保持先后，不同收件人互不等待。单轮墙钟取决于收件人分布：均衡分布约 70s
 （ceil(50/8)×10s），单收件人偏斜（50 行同一人）或全 webhook 轮最坏 500s
-（50×10s，组内串行或额度串行）。webhook 行的当日额度判定与发送整段串行，
+（50×10s，组内串行或额度串行）。webhook 行的整条通道当日额度判定与发送整段串行，
 额度仍是精确上限；邮件行不受该锁影响。吞吐上界按均衡分布约 100 行/分钟
 （每轮 50 行、每 30 秒一轮），万级积压靠多轮消化。
 
@@ -1142,7 +1172,8 @@ report_contact: "", notice: "…"}`；`official_domains` 空时回 `[]` 不回
 | 注册回 `human verification failed` | 令牌是否 300 秒内、未重复使用；secret 与站点是否配对；`log` 档可先在日志看 outcome/codes |
 | 注册回 `email domain is not accepted; please use a common email provider` | 该域是一次性服务、名单外域（白名单制优先）或含全角/表意句点等非法域字符——同一文案不区分原因。确有正当域被拦时看 §6.3——黑名单只能追加（EXTRA），内置表随版本升级更新，白名单清空即回黑名单制 |
 | 进程启动即报 `email domain policy` | `YIBAN_EMAIL_DOMAIN_ALLOWLIST` 非空但解析不出有效域名（fail-closed，防「配了白名单没生效」）；改配置或清空该项 |
-| 注册回 `too many registrations from this email domain` | 该邮箱域窗口内成功注册已到顶（默认 5/10 分钟）；按 `Retry-After` 稍后重试，或按 §6.3 调高/关闭上限 |
+| 注册回 `too many registrations from this email domain` | 该邮箱域窗口内成功注册已到顶（默认 20/10 分钟）；按 `Retry-After` 稍后重试，或按 §6.3 调高/关闭上限 |
+| 注册回 `too many requests` | 同一来源 IP 的公开注册每 IP 桶到顶（默认 5 次/10 分钟）；按 `Retry-After` 稍后重试；确认 `YIBAN_TRUSTED_PROXIES` 配对了反代地址，避免所有用户被算成同一对端 |
 | 进程起不来 | `YIBAN_UI_DIR` 指向的目录缺 `index.html` 时服务端**拒绝启动**。这是有意行为 |
 | 启动即退出，日志 `assembly.startup_lock_held` | 同库已有实例持启动锁。先确认是否真有一份在跑（`systemctl status yiban` 或 `docker ps`）；确认无实例后查持锁会话：`psql "$YIBAN_DATABASE_URL" -c "SELECT pid, application_name, state FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE locktype = 'advisory' AND classid = 0 AND objid = 71010005 AND objsubid = 1"`；不要 terminate 正在服务的实例 |
 | 日志 `assembly.startup_lock_lost` 后进程退出 | 持锁连接断了（数据库重启、网络分区、被 terminate）。fail-stop 是防双实例的设计：直接重启服务；未结算任务在租约到期后由下次启动回收 |

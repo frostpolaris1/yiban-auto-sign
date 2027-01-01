@@ -18,8 +18,8 @@
 // 响应只给契约 User 的字段集；口令与哈希**不出本层**。
 // temp_password 只在 password-reset 的响应出现一次，本层不留副本。
 // 改角色/状态、删用户、重置口令、恢复用户与新建用户（可建 master）
-// 是危险操作：先验二次口令（acting user 自己的登录口令）再进用例，
-// 失败零写入。
+// 是危险操作：先判角色（master-only）再验二次口令（acting user 自己的
+// 登录口令）再进用例，失败零写入；无权用户 403 且不付 KDF。
 // 列表与 lookup 的 items 空页输出 []，不是 null。
 // 错误一律走 respond.Error，形状由信封包保证。
 
@@ -99,11 +99,24 @@ func (h *Handler) WithReauth(r Reauth) *Handler {
 	return h
 }
 
+// requireMasterScope 是角色门先于请求体与二次口令的实现：
+// 无权用户一律 403，不付 KDF、不写 auth.reauth_failed、不消耗再认证节流。
+func requireMasterScope(c *gin.Context, scope corescope.Scope) bool {
+	if scope.Kind() != corescope.KindMaster {
+		fail(c, errs.New(errs.CodeForbidden, "master role is required"))
+		return false
+	}
+	return true
+}
+
 // Create 实现 POST /api/users。
 // 该端点可建 master/admin，故与改角色同级：总是要求二次口令。
 func (h *Handler) Create(c *gin.Context, _ oapi.UserCreateParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireMasterScope(c, scope) {
 		return
 	}
 	var body oapi.UserCreate
@@ -184,6 +197,9 @@ func (h *Handler) Update(c *gin.Context, id string, _ oapi.UserUpdateParams) {
 	if !ok {
 		return
 	}
+	if !requireMasterScope(c, scope) {
+		return
+	}
 	var body oapi.UserUpdate
 	if !decode(c, &body) {
 		return
@@ -215,6 +231,9 @@ func (h *Handler) PasswordReset(c *gin.Context, id string, _ oapi.UserPasswordRe
 	if !ok {
 		return
 	}
+	if !requireMasterScope(c, scope) {
+		return
+	}
 	var body oapi.UserPasswordResetRequest
 	if !decode(c, &body) {
 		return
@@ -236,6 +255,9 @@ func (h *Handler) Delete(c *gin.Context, id string, _ oapi.UserDeleteParams) {
 	if !ok {
 		return
 	}
+	if !requireMasterScope(c, scope) {
+		return
+	}
 	var body oapi.UserDeleteRequest
 	if !decode(c, &body) {
 		return
@@ -255,6 +277,9 @@ func (h *Handler) Delete(c *gin.Context, id string, _ oapi.UserDeleteParams) {
 func (h *Handler) Restore(c *gin.Context, id string, _ oapi.UserRestoreParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireMasterScope(c, scope) {
 		return
 	}
 	var body oapi.UserRestoreRequest
@@ -280,6 +305,9 @@ func (h *Handler) Purge(c *gin.Context, id string, _ oapi.UserPurgeParams) {
 	if !ok {
 		return
 	}
+	if !requireMasterScope(c, scope) {
+		return
+	}
 	var body oapi.UserPurgeRequest
 	if !decode(c, &body) {
 		return
@@ -303,6 +331,9 @@ func (h *Handler) Purge(c *gin.Context, id string, _ oapi.UserPurgeParams) {
 func (h *Handler) Batch(c *gin.Context, _ oapi.UserBatchParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireMasterScope(c, scope) {
 		return
 	}
 	var body oapi.UserBatchRequest

@@ -153,7 +153,7 @@ func (f *fakeTimePrefs) Get(_ context.Context, userID string) (apptimepref.View,
 	return f.view, f.err
 }
 
-func (f *fakeTimePrefs) Set(_ context.Context, userID string, offset *int) (apptimepref.View, error) {
+func (f *fakeTimePrefs) Set(_ context.Context, userID string, offset *int, _ appaudit.Actor) (apptimepref.View, error) {
 	f.sets++
 	f.lastSetUser = userID
 	f.lastOffset = offset
@@ -477,6 +477,12 @@ func TestPlanBuilds(t *testing.T) {
 	if planner.lastInput.Day != "2026-10-29" || planner.lastInput.SchoolID != "s1" ||
 		planner.lastInput.SchoolTaskID != "t1" {
 		t.Fatalf("输入 = %+v", planner.lastInput)
+	}
+	wantActor := appaudit.NewActor(coreauth.User{
+		ID: "u1", Email: "boss@example.com", Role: coreauth.RoleMaster, Status: coreauth.StatusActive,
+	})
+	if planner.lastInput.Actor != wantActor {
+		t.Fatalf("Actor = %+v, want %+v（手动建计划审计归因到会话主体）", planner.lastInput.Actor, wantActor)
 	}
 	var body oapi.SchedulePlan
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {

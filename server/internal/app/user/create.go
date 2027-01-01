@@ -60,6 +60,8 @@ type Deps struct {
 	Sessions coreauth.SessionIssuer
 	// OwnerAccounts 是名下活跃账号计数端口，由 assembly 注入。
 	OwnerAccounts OwnerAccountCounter
+	// Resets 作废用户未用的重置令牌（管理员重置口令时同事务调用）。
+	Resets PasswordResetRevoker
 }
 
 // Service 承载用户管理用例。
@@ -86,6 +88,8 @@ func NewService(deps Deps) (*Service, error) {
 		return nil, errors.New("user: nil session issuer")
 	case deps.OwnerAccounts == nil:
 		return nil, errors.New("user: nil owner account counter")
+	case deps.Resets == nil:
+		return nil, errors.New("user: nil password reset revoker")
 	}
 	return &Service{deps: deps}, nil
 }

@@ -1,6 +1,9 @@
 /*
  * user-next/base.css — reset, type, paper material, and motion guardrails.
- * All rules are scoped to .un-root so the Adminator surface is untouched.
+ *
+ * 多数规则限定在 .un-root 内；文件末尾的 :root[data-theme] color-scheme 规则例外，
+ * 它作用于全站原生控件（含管理台深色模式），是有意保留的：1440 与 390 的深色基线
+ * 都已吸收该效果，收窄作用域会连带大面积重录基线。
  */
 
 @font-face {
@@ -21,7 +24,6 @@
 
 .un-root {
   min-height: 100dvh;
-  background: var(--un-canvas);
   color: var(--un-ink);
   font-family: var(--un-font-sans);
   font-size: var(--un-text-body);
@@ -107,40 +109,6 @@
 
 .un-skip:focus-visible {
   transform: translateY(0);
-}
-
-.un-eyebrow {
-  font-size: var(--un-text-micro);
-  line-height: var(--un-leading-micro);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  font-weight: 600;
-  color: var(--un-ink-muted);
-}
-
-.un-serif {
-  font-family: var(--un-font-sans);
-  font-variant-numeric: lining-nums tabular-nums;
-  font-feature-settings: "lnum" 1, "tnum" 1;
-  letter-spacing: -0.03em;
-}
-
-.un-mono {
-  font-family: var(--un-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.un-num {
-  font-variant-numeric: lining-nums tabular-nums;
-  font-feature-settings: "lnum" 1, "tnum" 1;
-}
-
-.un-muted {
-  color: var(--un-ink-muted);
-}
-
-.un-soft {
-  color: var(--un-ink-soft);
 }
 
 .un-sr-only {

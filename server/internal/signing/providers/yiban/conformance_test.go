@@ -111,8 +111,11 @@ func (h *yibanHarness) SeedOutcome(req *contract.SignRequest, want contract.Outc
 		h.up.signInBody = []byte("<html><body>风险访问</body></html>")
 		h.up.mu.Unlock()
 	case contract.OutcomeTransient:
+		// 提交写出后的非明确结果（含非 2xx、解析失败与 signIn 信封 999）
+		// 均归未确认（ErrSubmitUnconfirmed）；这里在发现阶段布种会话失效，
+		// 得到可复现的 transient 结论（发现阶段的 999 仍是明确 transient）。
 		h.up.mu.Lock()
-		h.up.signInStatus = 500
+		h.up.signPositionBody = []byte(`{"code":999,"msg":"expired"}`)
 		h.up.mu.Unlock()
 	case contract.OutcomeRejected:
 		h.up.mu.Lock()
@@ -126,9 +129,9 @@ func (h *yibanHarness) SeedOutcome(req *contract.SignRequest, want contract.Outc
 		// 能力豁免：ImageRequired=false 时不存在无图分支。
 		return false
 	case contract.OutcomeUnknown:
-		// 截断的 JSON：结构坏了但不像 WAF，只能判 unknown。
+		// 提交后解析失败归未确认；这里在发现阶段布种畸形响应，得到 unknown 结论。
 		h.up.mu.Lock()
-		h.up.signInBody = []byte(`{"code":0`)
+		h.up.signPositionBody = []byte(`{"code":0`)
 		h.up.mu.Unlock()
 	default:
 		return false

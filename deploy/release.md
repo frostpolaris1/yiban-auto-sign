@@ -106,12 +106,13 @@ bash scripts/e2e/deploy-baremetal-e2e.sh --keep --log-dir /tmp/yiban-baremetal-e
 指向：
 
 ```bash
-# Go 服务端形态（pg + GPG）：--out/--dsn/--passphrase-file 必填，恢复目标须为空库
+# Go 服务端形态（pg + GPG）：--out/--passphrase-file 必填，恢复目标须为空库
+# 连接串走环境变量（推荐；--dsn 会触发告警并进入 argv）：备份读取 YIBAN_DATABASE_URL
 # YIBAN_RESTORE_DSN 必须显式给出；未设置时参数展开直接失败，绝不回退生产 DSN
-yiban-cli backup --out <备份文件> --dsn "$YIBAN_DATABASE_URL" \
+yiban-cli backup --out <备份文件> \
   --passphrase-file <0600 口令文件>
-yiban-cli restore --in <备份文件> \
-  --dsn "${YIBAN_RESTORE_DSN:?must point at an empty restore target, never YIBAN_DATABASE_URL}" \
+YIBAN_DATABASE_URL="${YIBAN_RESTORE_DSN:?must point at an empty restore target, never YIBAN_DATABASE_URL}" \
+  yiban-cli restore --in <备份文件> \
   --passphrase-file <0600 口令文件> --force
 bash scripts/e2e/deploy-container-e2e.sh   # 含 C4c 备份 / C4d 恢复冒烟
 ```

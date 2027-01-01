@@ -1291,16 +1291,21 @@ h1, h2, h3, p, ol, ul, dl, dd {
   color: var(--c-ink);
 }
 
-.d-day__foot {
-  color: var(--c-faint);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  white-space: nowrap;
+.d-day__seal {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  background: var(--seal-bg, var(--c-sunken));
+  color: var(--seal, var(--c-muted));
+  border-radius: 50%;
 }
-
-.d-day--missed .d-day__foot { color: var(--c-danger); font-weight: 500; }
-.d-day--pending .d-day__foot { color: var(--c-accent); font-weight: 500; }
+.d-day__seal svg { stroke-width: 2.6; }
+.d-day--signed { --seal: var(--c-success); --seal-bg: var(--c-success-soft); }
+.d-day--missed { --seal: var(--c-danger); --seal-bg: var(--c-danger-soft); }
+.d-day--skipped { --seal: var(--c-warning); --seal-bg: var(--c-warning-soft); }
+.d-day--pending { --seal: var(--c-accent); --seal-bg: var(--c-accent-soft); }
+.d-day--none .d-day__seal { background: transparent; }
 
 .d-mark {
   width: 8px;
@@ -1320,6 +1325,7 @@ h1, h2, h3, p, ol, ul, dl, dd {
 }
 
 .d-week__legend {
+  position: relative;
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--c-line-soft);
@@ -1362,12 +1368,44 @@ h1, h2, h3, p, ol, ul, dl, dd {
    Right Rail · Today's Execution Log & Bound Account
    ========================================================================== */
 
-.d-flow-card {
-  padding: 20px 24px;
+.d-week__perfect, .d-week__other, .d-week__other > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 550;
 }
+.d-week__perfect { color: var(--c-success); }
+.d-week__other { flex-wrap: wrap; gap: 8px; }
+.d-week__other > span { color: var(--seal, var(--c-muted)); }
+.d-flow-card { padding: 10px 24px; }
+.d-flow-card h2 { margin: 0; }
+.d-flow__toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-ink);
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: left;
+}
+.d-flow__toggle .d-chip { margin-left: auto; }
+.d-flow__arrow { color: var(--c-muted); }
+.d-flow__toggle[aria-expanded="true"] .d-flow__arrow { transform: rotate(180deg); }
+.d-flow-card .d-flow__list[hidden] { display: none; }
+
+
+.d-flow__hint { margin-left: auto; color: var(--c-muted); font-size: 13px; font-weight: 500; }
+.d-week__legend:has(.d-week__peek) :is(.d-week__perfect, .d-week__other) { visibility: hidden; }
+.d-week__peek { position: absolute; right: 0; bottom: 0; color: var(--c-accent); font-size: 13px; font-weight: 550; }
 
 .d-flow__list {
-  margin-top: 16px;
+  margin: 10px 0;
   padding: 0;
   list-style: none;
   display: flex;
@@ -3295,10 +3333,6 @@ h1, h2, h3, p, ol, ul, dl, dd {
     font-size: 16px;
   }
 
-  .d-day__foot {
-    font-size: 12px;
-  }
-
   .d-page__head {
     flex-wrap: wrap;
     align-items: center;
@@ -3583,33 +3617,9 @@ h1, h2, h3, p, ol, ul, dl, dd {
   line-height: 1.5;
 }
 
-/* ≤380：7 天条改横向滚动，单项 48×48 保证触控 */
 @media (max-width: 380px) {
-  .d-week__row {
-    display: flex;
-    min-width: 0;
-    max-width: 100%;
-    /* 横向滚动的内容不该把页面撑宽：paint 收纳阻断 scrollable overflow 上浮 */
-    contain: paint;
-    gap: 4px;
-    overflow-x: auto;
-    padding-bottom: 4px;
-    scroll-snap-type: x mandatory;
-    scrollbar-width: none;
-  }
-
-  .d-week__row::-webkit-scrollbar {
-    display: none;
-  }
-
-  .d-week__row > li {
-    flex: 0 0 48px;
-    scroll-snap-align: start;
-  }
-
-  .d-day {
-    padding-inline: 0;
-  }
+  .d-week__row { gap: 0; }
+  .d-day { padding-inline: 0; }
 }
 
 /* 页脚：一行事实，发丝线上框；桌面把内容垂直居中后，页脚坐落视口底部 */

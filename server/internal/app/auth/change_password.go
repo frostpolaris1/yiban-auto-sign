@@ -18,8 +18,8 @@ var ErrPasswordUnchanged = errs.New(errs.CodeConflict, "new password must differ
 
 // ChangePassword 校验旧口令并替换为新口令。
 //
-// 以下五步同属一个事务：读用户、校验旧口令、写新哈希、
-// 撤销本人其余会话、写审计。任一步失败即整体回滚。
+// 以下六步同属一个事务：读用户、校验旧口令、写新哈希、
+// 作废该用户未用的重置令牌、撤销本人其余会话、写审计。任一步失败即整体回滚。
 // 旧口令错误与用户消失都返回 ErrInvalidCredentials，**不区分**。
 // 新口令等于旧口令返回 ErrPasswordUnchanged；新口令按会话用户的
 // 角色档判强度策略（见 core/auth 口令分档）。
@@ -72,6 +72,10 @@ func (s *Service) ChangePassword(ctx context.Context, sess coreauth.Session, kee
 			return ErrPasswordUnchanged
 		}
 		if err := s.users.UpdatePassword(ctx, rec.ID, newHash, false, now); err != nil {
+			return err
+		}
+		// 改密即止损：未用的重置令牌在同一事务内作废，旧邮件链接不能再改口令。
+		if err := s.resets.RevokeUnused(ctx, rec.ID, now); err != nil {
 			return err
 		}
 		if err := s.others.RevokeOthers(ctx, rec.ID, coreauth.HashToken(keepToken), now); err != nil {

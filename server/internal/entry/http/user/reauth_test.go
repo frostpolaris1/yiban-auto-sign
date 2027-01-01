@@ -375,3 +375,61 @@ func TestUserPurgeWithoutWiredReauthFailsClosed(t *testing.T) {
 		t.Fatal("unwired reauth must not reach the use case")
 	}
 }
+
+// nonMasterAuthorizer 解析出普通用户作用域：无 master 权限。
+type nonMasterAuthorizer struct{}
+
+func (nonMasterAuthorizer) Authorize(context.Context, coreauth.User) (corescope.Scope, appaudit.Actor, error) {
+	return corescope.User("u1"), appaudit.Actor{UserID: "u1", Role: coreauth.RoleUser}, nil
+}
+
+// 无权用户调用 master 专属写端点必须在二次口令之前拿到 403：
+// 不触发 KDF、不写 auth.reauth_failed、不消耗再认证节流、用例零调用。
+func TestUserWriteEndpointsForbidNonMasterBeforeReauth(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		invoke func(*userhttp.Handler, *gin.Context)
+	}{
+		{"create", http.MethodPost, "/api/users",
+			`{"email":"new@example.com","password":"strongpass1!","role":"user","current_password":"pw"}`,
+			func(h *userhttp.Handler, c *gin.Context) { h.Create(c, oapi.UserCreateParams{}) }},
+		{"update", http.MethodPatch, "/api/users/t1",
+			`{"role":"admin","current_password":"pw"}`,
+			func(h *userhttp.Handler, c *gin.Context) { h.Update(c, "t1", oapi.UserUpdateParams{}) }},
+		{"password-reset", http.MethodPost, "/api/users/t1/password-reset",
+			`{"current_password":"pw"}`,
+			func(h *userhttp.Handler, c *gin.Context) { h.PasswordReset(c, "t1", oapi.UserPasswordResetParams{}) }},
+		{"delete", http.MethodDelete, "/api/users/t1",
+			`{"current_password":"pw"}`,
+			func(h *userhttp.Handler, c *gin.Context) { h.Delete(c, "t1", oapi.UserDeleteParams{}) }},
+		{"restore", http.MethodPost, "/api/users/t1/restore",
+			`{"current_password":"pw"}`,
+			func(h *userhttp.Handler, c *gin.Context) { h.Restore(c, "t1", oapi.UserRestoreParams{}) }},
+		{"purge", http.MethodPost, "/api/users/t1/purge",
+			`{"current_password":"pw"}`,
+			func(h *userhttp.Handler, c *gin.Context) { h.Purge(c, "t1", oapi.UserPurgeParams{}) }},
+		{"batch", http.MethodPost, "/api/users/batch",
+			`{"action":"disable","ids":["t1"],"current_password":"pw"}`,
+			func(h *userhttp.Handler, c *gin.Context) { h.Batch(c, oapi.UserBatchParams{}) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeUserService{}
+			r := &recordingReauth{}
+			h := userhttp.NewHandler(svc, nonMasterAuthorizer{}).WithReauth(r)
+			code, payload, _ := callUserHandler(t, h, tc.method, tc.path, tc.body, tc.invoke)
+			if code != http.StatusForbidden {
+				t.Fatalf("%s status = %d, want 403; body=%s", tc.name, code, payload)
+			}
+			if r.calls != 0 {
+				t.Fatalf("%s 在角色门之前调用了二次口令: %d 次", tc.name, r.calls)
+			}
+			if svc.creates+svc.updates+svc.resets+svc.deletes+svc.restores+svc.purges != 0 {
+				t.Fatalf("%s 无权用户到达了用例", tc.name)
+			}
+		})
+	}
+}

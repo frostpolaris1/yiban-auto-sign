@@ -38,6 +38,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	appmetrics "github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/metrics"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
@@ -95,6 +97,7 @@ type buildState struct {
 
 	// 只依赖配置的共享面。
 	trustedProxies   []ratelimit.Prefix
+	metricsAllow     []ratelimit.Prefix
 	guard            *ratelimit.Guard
 	mailTestThrottle *ratelimit.Throttle
 	mx               *appmetrics.Metrics
@@ -185,6 +188,12 @@ func (s *buildState) prepare() error {
 		return fmt.Errorf("assembly: trusted proxies: %w", err)
 	}
 	s.trustedProxies = trustedProxies
+	// /metrics 来源白名单：非法 CIDR 即启动失败，不静默忽略。
+	metricsAllow, err := ratelimit.ParsePrefixes(cfg.MetricsAllowedCIDRs)
+	if err != nil {
+		return fmt.Errorf("assembly: metrics allowed cidrs: %w", err)
+	}
+	s.metricsAllow = metricsAllow
 	// 限流面只依赖配置：提前构造，账号处理器与路由共用同一实例。
 	guard, err := buildRateLimit(cfg)
 	if err != nil {
@@ -221,6 +230,19 @@ func (s *buildState) pushClose(fn func()) {
 	}
 }
 
+// ginModeForEnv 把 YIBAN_ENV 映射到 Gin 运行模式：
+// development 保留 debug 便于本地排查，test 用 test，staging/production 用 release。
+func ginModeForEnv(env string) string {
+	switch env {
+	case "development":
+		return gin.DebugMode
+	case "test":
+		return gin.TestMode
+	default:
+		return gin.ReleaseMode
+	}
+}
+
 // Build 装配数据库、用例与路由。
 //
 // 有 DSN 时：迁移 → 连接池 → 仓储 → 认证与全部业务域用例。
@@ -235,6 +257,9 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	// Gin 运行模式按现有环境模型定型；必须在建路由之前设置，
+	// 否则 production 默认 debug 会把整张路由表打印到 stdout。
+	gin.SetMode(ginModeForEnv(cfg.Env))
 	s := newBuildState(cfg, logger)
 	if err := s.prepare(); err != nil {
 		return nil, s.fail(err)

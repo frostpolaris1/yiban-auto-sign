@@ -138,6 +138,7 @@ either side drifts.
 | POST | `/api/accounts/:id/pause` | master/admin/user | P1 |
 | DELETE | `/api/accounts/:id` | master/admin/user | P1 |
 | POST | `/api/accounts/:id/device-refresh` | master/admin/user | P4 |
+|  |  |  |  | 通用每 IP 桶限流（429 带 Retry-After）；二次口令节流另计。 |
 | POST | `/api/accounts/:id/restore` | master/admin | P4 |
 | POST | `/api/accounts/:id/purge` | master/admin | qru |
 |  |  |  | 物理删除已软删账号：凭据、出口、定位与任务行一并清空；审计 `account.purge` 且审计行保留；活账号 409。 |
@@ -204,6 +205,7 @@ either side drifts.
 |  |  |  | 进程内并发流上限 10（sfr 卫生批；本批补契约 429 注）：超限回 429 `rate_limited`＋`Retry-After: 5`，不碰总线；断开即释放槽位。 |
 | GET | `/api/admin/tasks` | master/admin | UX-3 swh |
 | GET | `/api/admin/tasks/export` | master/admin | UX-3 swh |
+|  |  |  |  | 按客户端 IP 独立导出桶限流（默认 6/分钟、burst 2）；超限 429 带 Retry-After。 |
 | GET | `/api/admin/engine` | master/admin | UX-5 aqn |
 |  |  |  | 单进程执行监视快照；响应含 `paused`（全局暂停开关，settings 行 engine.paused，缺行=false，DB 持久跨重启）。 |
 | PUT | `/api/admin/engine/pause` | master | 3a 28l |
@@ -229,7 +231,7 @@ either side drifts.
 | GET | `/api/admin/mail-settings` | master/admin | smtp4 |
 |  |  |  | 读六枚 DB-only SMTP 键（mail.smtp_host/mail.smtp_port/mail.tls_mode/mail.from/mail.user/mail.pass）的生效值与来源：缺行=env 值（source=env）或 registry 缺省（source=default）；host/port/tls_mode 回真实值，from/user 只回 `{set, masked:"****", source}`，pass 只回 `{set, source}`（无值、无掩码、无密文）。坏行（空主机/越域端口/词表外 TLS/无法解密的密文）回退 env 并每键 Warn 一次；存储故障 500，不报成缺省。六键不进 GET /api/admin/settings 名册。 |
 | PUT | `/api/admin/mail-settings` | master | smtp4 |
-|  |  |  | 部分补丁写回六键：缺字段=不动该键、显式 null=删覆盖行回 env、值=upsert；host 收合法主机名/IP，port 收 1–65535 整数，tls_mode 收小写 auto|implicit|starttls，from 收可投递地址，user/pass 收非空串。**任一字段变更都要求 current_password**：缺失/空 400、口令错 403，均零写入零审计；pass 写入前用部署凭据钥 AES-GCM 加密（复用 account cipher），密文 base64 落 settings 行，明文不进日志/审计/响应；加密失败 500 零写入。越域、JSON 类型错、未知字段、空体 400 且零写入零审计；写入与恰一行 `settings.mail_writeback` 审计同事务，detail 的 from/user/pass 只记 set/cleared，host/port/tls_mode 记字面旧→新。写回热生效（下一次 SMTP 外呼即用新值，无需重启）。200 回生效设置报告。 |
+|  |  |  | 部分补丁写回六键：缺字段=不动该键、显式 null=删覆盖行回 env、值=upsert；host 收合法主机名/IP，port 收 1–65535 整数，tls_mode 收小写 auto|implicit|starttls，from 收可投递地址，user/pass 收非空串。**任一字段变更都要求 current_password**：缺失/空 400、口令错 403，均零写入零审计；pass 写入前用部署凭据钥 AES-GCM 加密（复用 account cipher），密文 base64 落 settings 行，明文不进日志/审计/响应；加密失败 500 零写入。**主机、端口或用户名任一有效值变更时必须同批带新 pass**（否则 400，稳定文案 `mail host, port or user changed; re-enter the mail password`，零写入零审计；幂等重提相同值不算变更）；越域、JSON 类型错、未知字段、空体 400 且零写入零审计；写入与恰一行 `settings.mail_writeback` 审计同事务，detail 的 from/user/pass 只记 set/cleared，host/port/tls_mode 记字面旧→新。写回热生效（下一次 SMTP 外呼即用新值，无需重启）。200 回生效设置报告。 |
 | POST | `/api/admin/mail/test` | master | c3e |
 |  |  |  | 向当前会话邮箱同步发一封测试信；空请求体，收件人不可由客户端指定；邮件投递关闭（SMTP 未启用）与无邮箱均 409（文案不同）、发送失败 502（不含 SMTP 应答/主机/口令）；每次外呼（成功/失败）写 `settings.mail_test` 审计，detail 只含 result 与粗分类；每管理员 60s 冷却（进程内，重启清空）429＋Retry-After。 |
 | POST | `/api/admin/webhook/test` | master | kqa |
@@ -241,6 +243,7 @@ either side drifts.
 | GET | `/api/audit-logs` | master/admin | 2ws A |
 |  |  |  | 只读审计行：游标分页＋action/actor/actor_user_id/target/from/to 筛选；actor 过滤值按写入同口径掩码；actor_user_id 按账号 id 精确过滤到人（非 uuid 形状 400）；过滤词精确匹配、大小写敏感；detail 出口过掩码口径；不校验链，批量导出见 GET /api/admin/audit/export（仅 master）。可见面按调用者收窄：master 读全部（含 school_id 为 NULL 的行）；admin 只读绑定校（admin_schools）的行，NULL 行不可见，空绑定回空页而非全量；user 403。 |
 | GET | `/api/admin/audit/export` | master | b2a |
+|  |  |  |  | 按客户端 IP 独立导出桶限流（默认 6/分钟、burst 2）；超限 429 带 Retry-After，且不落 audit.export 行。 |
 |  |  |  | master 专属批量导出：与列表同名过滤参数（action/actor/actor_user_id/target/from/to），过滤词精确匹配不改写；响应 application/x-ndjson，每行 JSON 字段 id/at/action/actor/target/detail（detail 为转义字符串），掩码与列表同口径；上限 10000 行，超限截断并回 X-Export-Truncated: true；正文先收集满再另起事务写一行 `audit.export` 审计（并发新行可能不进本次导出），detail 只含生效过滤条件与行数——形状容不下的过滤词记 "unmatched"，绝不伪记改写值，追加失败则整个导出失败不吐正文；非 master 403 且不读链、不落审计行。 |
 | GET | `/api/admin/audit-status` | master | 2cu |
 |  |  |  | 按需巡检审计链：按 id 升序分窗读行（每窗 2000 行，内存 O(窗)），逐行复算 HMAC 并校验 prev_hash，跨窗用上一窗末行哈希作锚点；完好 200 `ok=true`＋链头哈希；断链 200 `ok=false`＋`broken_at`（首个不符行 id）；空链 200 `ok=false,empty=true`（零行没有证明任何事，不是通过）。仅 master；admin/user 403 且不读链。只回结论、行数与时刻，不回审计正文/actor/detail。 |

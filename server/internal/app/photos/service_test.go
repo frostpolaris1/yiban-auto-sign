@@ -339,8 +339,13 @@ func (f *fakeTx) InTx(_ context.Context, fn func(context.Context) error) error {
 	for k, v := range f.store.recs {
 		snap[k] = v
 	}
+	retentionSnap := make(map[string]int, len(f.store.retention))
+	for k, v := range f.store.retention {
+		retentionSnap[k] = v
+	}
 	if err := fn(context.Background()); err != nil {
 		f.store.recs = snap
+		f.store.retention = retentionSnap
 		return err
 	}
 	return nil
@@ -712,24 +717,61 @@ func TestPurgeWritesSystemAudit(t *testing.T) {
 	}
 }
 
-// 保留期：缺省取 core/photo 的单一定义；闭集之外拒绝。
+// 保留期：缺省取 core/photo 的单一定义；闭集之外拒绝；每次成功写入恰一条审计。
 func TestRetention(t *testing.T) {
-	svc, _ := newService(t, newFakeStore(), newFakeBlobs())
+	svc, audits := newService(t, newFakeStore(), newFakeBlobs())
 	days, err := svc.Retention(context.Background(), owner("u1"))
 	if err != nil || days != corephoto.DefaultRetentionDays {
 		t.Fatalf("缺省保留期 = %d, %v", days, err)
 	}
-	if _, err := svc.SetRetention(context.Background(), owner("u1"), 45); err == nil {
+	if _, err := svc.SetRetention(context.Background(), owner("u1"), 45, actorOf("u1")); err == nil {
 		t.Fatal("非闭集值应被拒绝")
 	}
-	for _, want := range corephoto.RetentionDays() {
-		got, err := svc.SetRetention(context.Background(), owner("u1"), want)
+	if len(audits.entries) != 0 {
+		t.Fatalf("拒绝的写入不得产审计: %+v", audits.entries)
+	}
+	for i, want := range corephoto.RetentionDays() {
+		got, err := svc.SetRetention(context.Background(), owner("u1"), want, actorOf("u1"))
 		if err != nil || got != want {
 			t.Fatalf("set %d = %d, %v", want, got, err)
+		}
+		if len(audits.entries) != i+1 {
+			t.Fatalf("审计行数 = %d, want %d", len(audits.entries), i+1)
+		}
+		entry := audits.entries[i]
+		if entry.Action != coreaudit.ActionPhotoRetention || entry.TargetType != "user" ||
+			entry.TargetID != "u1" || entry.ActorUserID != "u1" {
+			t.Fatalf("entry = %+v", entry)
+		}
+		if entry.Detail["field"] != "retention_days" || entry.Detail["retention_days"] != want {
+			t.Fatalf("detail = %+v, want retention_days %d", entry.Detail, want)
+		}
+		if !audits.inTx[i] {
+			t.Fatal("photo.retention audit must run inside the transaction")
 		}
 	}
 	if _, err := svc.Retention(context.Background(), corescope.Admin([]string{"s1"})); err == nil {
 		t.Fatal("admin 不应有保留期端点")
+	}
+}
+
+// 保留期审计失败整体回滚；跨用户 actor 拒绝且零写入零审计。
+func TestRetentionAuditFailureRollsBackAndRejectsOtherActor(t *testing.T) {
+	store := newFakeStore()
+	svc, audits := newService(t, store, newFakeBlobs())
+	if _, err := svc.SetRetention(context.Background(), owner("u1"), 30, actorOf("u2")); err == nil ||
+		errs.From(err).Code != errs.CodeForbidden {
+		t.Fatalf("cross-user actor err = %v, want forbidden", err)
+	}
+	if len(store.retention) != 0 || len(audits.entries) != 0 {
+		t.Fatalf("拒绝写入有副作用: retention=%v audit=%d", store.retention, len(audits.entries))
+	}
+	audits.fail = errors.New("audit down")
+	if _, err := svc.SetRetention(context.Background(), owner("u1"), 30, actorOf("u1")); err == nil {
+		t.Fatal("audit failure must fail the write")
+	}
+	if got, ok := store.retention["u1"]; ok {
+		t.Fatalf("audit failure left retention=%d", got)
 	}
 }
 

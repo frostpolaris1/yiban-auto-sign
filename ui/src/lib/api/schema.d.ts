@@ -1361,6 +1361,7 @@ export interface paths {
          *     day, so a request without day reads tasks-<today>.csv. The export
          *     is capped at 10000 rows in key order; when the cap cuts rows the
          *     response carries X-Export-Truncated: true.
+         *     Rate limited per client IP in a dedicated export bucket (default 6/min, burst 2); a rejection answers 429 with Retry-After.
          */
         get: operations["AdminTaskExport"];
         put?: never;
@@ -1676,9 +1677,15 @@ export interface paths {
          *     (lowercase only); from accepts a deliverable address; user accepts
          *     a non-empty AUTH login; pass accepts a non-empty password, which is
          *     encrypted with the deployment credential key before it is stored
-         *     and is never echoed back. Every field change requires
-         *     current_password: a missing or empty value answers 400 and a wrong
-         *     password answers 403, both with zero writes and zero audit rows.
+         *     and is never echoed back. Changing host, port or user (compared by
+         *     effective value; re-submitting the same value is not a change)
+         *     requires a new pass in the same request while a mail password
+         *     remains in effect: changing any of them without a new pass answers
+         *     400 with the message "mail host, port or user changed; re-enter the
+         *     mail password", with zero writes and zero audit rows. Every field
+         *     change requires current_password: a missing or empty value answers
+         *     400 and a wrong password answers 403, both with zero writes and
+         *     zero audit rows.
          *     An out-of-domain value, a wrong JSON type, an unknown field or an
          *     empty update answers 400 with zero writes and zero audit rows.
          *     A password that cannot be encrypted answers 500 with zero writes.
@@ -1915,6 +1922,7 @@ export interface paths {
          *     (filter words that cannot be stored safely degrade to the word
          *     unmatched), never the exported content. The export fails if that
          *     audit row cannot be appended: an unrecorded export is not a success.
+         *     Rate limited per client IP in a dedicated export bucket (default 6/min, burst 2); a rejection answers 429 with Retry-After and appends no audit row.
          */
         get: operations["AuditExport"];
         put?: never;
@@ -2057,7 +2065,8 @@ export interface paths {
          * @description One row per business day in the inclusive range from..to, including
          *     days without task rows. Counts are per account: an account with
          *     several task rows on one day contributes once, using its most
-         *     recently updated row. Retries, attempts and event history are never
+         *     recently updated row. Unconfirmed submissions count as unknown.
+         *     Retries, attempts and event history are never
          *     counted. Accounts owned by another user and soft-deleted accounts
          *     are excluded. from and to are required, from <= to, and the range is
          *     at most 31 days. today and timezone come from the server so a client
@@ -2084,8 +2093,8 @@ export interface paths {
          * Per-account sign outcome for one business day.
          * @description One item per account that has at least one task row on the day. The
          *     state is that account's most recently updated row, normalised to
-         *     success, failed, skipped or unknown (pending and running are
-         *     unknown). Accounts owned by another user and soft-deleted accounts
+         *     success, failed, skipped or unknown (pending, running and submissions
+         *     without a confirmed outcome are unknown). Accounts owned by another user and soft-deleted accounts
          *     are excluded. A future day returns future=true and an empty accounts
          *     list, matching the range endpoint's zeroed future days. v1 carries
          *     no reason or suggestion: sign_tasks stores only result, and the
@@ -3698,9 +3707,9 @@ export interface components {
          * @description A user may not set device_code: the device code is the platform device
          *     identity, and a user can only obtain it through device-refresh. A
          *     create carrying a non-empty device_code from a user answers 403.
-         *     phone_model is not a device identity, but a model edit still counts as
-         *     a credential edit (a rejected account resubmits and a
-         *     credential_error account recovers), and every role may write it.
+         *     phone_model is not a device identity; a model edit counts as a
+         *     credential edit for rejected resubmission only (it does not recover a
+         *     credential_error account), and every role may write it.
          */
         AccountCreate: {
             school_id: string;
@@ -3765,10 +3774,10 @@ export interface components {
          * @description A user may not set or change device_code: the device code is the
          *     platform device identity, and a user can only obtain it through
          *     device-refresh. A user update carrying any device_code, including an
-         *     empty string, answers 403. phone_model is not a device identity, but
-         *     a model edit still counts as a credential edit (a rejected account
-         *     resubmits and a credential_error account recovers), and every role
-         *     may write it.
+         *     empty string, answers 403. phone_model is not a device identity; a
+         *     model edit counts as a credential edit for rejected resubmission only
+         *     (it does not recover a credential_error account), and every role may
+         *     write it.
          *     current_password is the acting user's own login password, never the
          *     account credential. The server requires it when the request carries
          *     phone, password or device_code and answers 400 when it is missing,
@@ -6668,6 +6677,7 @@ export interface operations {
             400: components["responses"]["ValidationError"];
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
+            429: components["responses"]["TooManyRequestsError"];
             default: components["responses"]["DefaultError"];
         };
     };
@@ -7260,6 +7270,7 @@ export interface operations {
             400: components["responses"]["ValidationError"];
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
+            429: components["responses"]["TooManyRequestsError"];
             default: components["responses"]["DefaultError"];
         };
     };

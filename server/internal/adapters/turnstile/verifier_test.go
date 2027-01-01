@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,5 +255,29 @@ func TestVerifyHonorsExpectedTokenBindings(t *testing.T) {
 				t.Fatalf("codes = %v, want [%s]", codes, tc.wantCode)
 			}
 		})
+	}
+}
+
+// siteverify 回 302 时不跟随：已带密钥的请求不得再发往 Location，
+// 重定向按校验服务不可用处理（error），不是「令牌不合格」。
+func TestVerifyDoesNotFollowRedirects(t *testing.T) {
+	var hits int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer target.Close()
+	v := newVerifier(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	})
+	ok, codes, err := v.Verify(context.Background(), "redirect-token", "")
+	if err == nil {
+		t.Fatalf("Verify = (%v, %v, nil), want an availability error on 302", ok, codes)
+	}
+	if ok {
+		t.Fatal("ok = true, want false")
+	}
+	if got := atomic.LoadInt32(&hits); got != 0 {
+		t.Fatalf("redirect target was called %d times, want 0", got)
 	}
 }

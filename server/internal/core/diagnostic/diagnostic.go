@@ -70,6 +70,7 @@ type View struct {
 
 // SuggestionFor 按状态与结论词映射封闭建议词。
 //
+//   - failed + submit_unconfirmed → wait：先核对平台结果，不建议直接重发；
 //   - failed + credential_invalid → contact_admin：只有管理员能修凭据；
 //   - failed + 窗口仍开 → retry_now：手动再签是正当动作；
 //   - failed + 窗口已关或未知 → re_arm：当日无可为，等系统重排；
@@ -78,7 +79,7 @@ type View struct {
 // result 先经掩码：结论词本无敏感内容，此步是纵深防御。
 func SuggestionFor(state, result string, win *WindowInfo, now time.Time) string {
 	result = coremask.MaskText(result)
-	if corestatus.TaskState(state) != corestatus.TaskFailed {
+	if corestatus.TaskState(state) != corestatus.TaskFailed || result == "submit_unconfirmed" {
 		return SuggestWait
 	}
 	if result == "credential_invalid" {

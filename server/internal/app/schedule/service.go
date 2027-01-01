@@ -97,6 +97,9 @@ type Input struct {
 	// override 是 Override 用例内部注入的待写覆盖：预览按它算，
 	// 不读库内旧覆盖，落库与覆盖行同事务。入口层不可设置（未导出）。
 	override *coreschedule.WindowOverride
+	// Actor 是 Build 审计的操作者；零值表示系统引擎（日切/启动补建）。
+	// 手动建计划由入口层传入会话主体，审计据此归因。
+	Actor coreaudit.Actor
 }
 
 // Row 是一行计划落点。
@@ -720,11 +723,45 @@ func (s *Service) buildOnce(ctx context.Context, in Input) (Preview, bool, error
 	if err != nil {
 		return Preview{}, false, err
 	}
-	changed, err := s.writeBuild(ctx, in, b, nil, nil)
+	// 审计是事务最后一条语句：计划写全成功才追加；缺审计端口或追加失败
+	// 整体回滚（fail-closed），不留下无归因的计划物化。
+	appendAudit := func(ctx context.Context) error {
+		if s.deps.Audit == nil {
+			return coreerrs.New(coreerrs.CodeInternal, "audit repository is not configured")
+		}
+		_, err := s.deps.Audit.Append(ctx, planBuildEntry(in, b, s.deps.Clock.Now().UTC()))
+		return err
+	}
+	changed, err := s.writeBuild(ctx, in, b, nil, appendAudit)
 	if err != nil {
 		return Preview{}, false, err
 	}
 	return b.preview, changed, nil
+}
+
+// planBuildEntry 构造一次计划构建的审计条目。
+// 操作者来自 Input.Actor；零值表示系统引擎（日切/启动补建）。
+// detail 只记字段与计划行数：无自由文本容量，不构成隐私面。
+func planBuildEntry(in Input, b *buildPlan, ts time.Time) coreaudit.Entry {
+	actor := in.Actor
+	label := actor.Label
+	if label == "" {
+		label = "engine"
+	}
+	return coreaudit.Entry{
+		TS:          ts.UTC(),
+		SchoolID:    in.SchoolID,
+		ActorUserID: actor.UserID,
+		ActorRole:   actor.Role,
+		ActorLabel:  label,
+		Action:      coreaudit.ActionSchedulePlanBuild,
+		TargetType:  "school_task",
+		TargetID:    in.SchoolTaskID,
+		Detail: map[string]any{
+			"field": "plan",
+			"count": int64(len(b.rows)),
+		},
+	}
 }
 
 // stalePendingResult 是跨日 pending 行的跳过结论词，与 worker 的
@@ -780,7 +817,7 @@ func (s *Service) writeBuild(ctx context.Context, in Input, b *buildPlan, before
 				return err
 			}
 		}
-		revived, err := s.deps.Plans.ReviveCapacityReleased(ctx, in.SchoolTaskID, in.Day)
+		revived, err := s.deps.Plans.ReviveCapacityReleased(ctx, in.SchoolTaskID, in.Day, planAccountIDs(b.rows))
 		if err != nil {
 			return err
 		}
@@ -846,6 +883,15 @@ func windowOverrideEntry(in Input, ov coreschedule.WindowOverride, prev *coresch
 			"reason": ov.Reason,
 		},
 	}
+}
+
+// planAccountIDs 取新计划名单里的账号集合（复活只允许命中这些行）。
+func planAccountIDs(rows []coreschedule.PlanRow) []string {
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.AccountID)
+	}
+	return ids
 }
 
 // planGeometryChanged 报告新计划是否与库内 pending 行不同（P1-8）。

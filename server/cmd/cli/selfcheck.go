@@ -150,6 +150,7 @@ func runSelfcheckWith(args []string, stdout, stderr io.Writer, lookup func(strin
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	warnDSNFlag(stderr, "selfcheck", *dsn)
 	if fs.NArg() > 0 {
 		_, _ = fmt.Fprintf(stderr, "selfcheck: 不认识的参数 %q\n", strings.Join(fs.Args(), " "))
 		selfcheckUsage(fs, stderr)

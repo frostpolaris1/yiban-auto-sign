@@ -63,6 +63,37 @@ func (e *w2cEnv) seedTask(accountID, schoolTaskID, day string, state corestatus.
 	}
 }
 
+func TestCalendarUnconfirmedIsNotAMissedSign(t *testing.T) {
+	for _, state := range []corestatus.TaskState{corestatus.TaskFailed, corestatus.TaskSkipped} {
+		t.Run(string(state), func(t *testing.T) { checkCalendarUnconfirmed(t, state) })
+	}
+}
+
+func checkCalendarUnconfirmed(t *testing.T, state corestatus.TaskState) {
+	e := w2cNewEnv(t)
+	day := userReadDay(t, clock.BusinessDay(clock.System{}.Now(), userReadLoc()), -1)
+	user := e.user("user-read-range-u1@example.com", coreauth.RoleUser)
+	issued := e.login(user)
+	school := e.school("user-read-range")
+	task := e.schoolTask(school.ID, "晨签")
+	acct := e.account(school.ID, user.ID, "13800000001")
+	at := userReadAt(t, day, 6, 35, 0)
+	e.seedTask(acct, task, day, state, 1, at, at)
+	if _, err := e.db.Exec(e.ctx, "UPDATE sign_tasks SET result = 'submit_unconfirmed' WHERE account_id = $1::uuid", acct); err != nil {
+		t.Fatal(err)
+	}
+	var report oapi.SignCalendar
+	e.decode(e.do(http.MethodGet, "/api/me/sign-calendar?from="+day+"&to="+day, nil, issued), &report)
+	if len(report.Days) != 1 || report.Days[0].Unknown != 1 || report.Days[0].Failed != 0 {
+		t.Fatalf("unconfirmed day: %+v", report.Days)
+	}
+	var detail oapi.SignCalendarDayDetail
+	e.decode(e.do(http.MethodGet, "/api/me/sign-calendar/"+day, nil, issued), &detail)
+	if len(detail.Accounts) != 1 || detail.Accounts[0].State != oapi.SignCalendarAccountStateUnknown {
+		t.Fatalf("unconfirmed detail: %+v", detail.Accounts)
+	}
+}
+
 // TestSignCalendarRangeAndDetail 覆盖跨日、账号去重、软删与所有权。
 func TestSignCalendarRangeAndDetail(t *testing.T) {
 	e := w2cNewEnv(t)
@@ -330,6 +361,20 @@ func TestTimePrefWindowAndSlots(t *testing.T) {
 	if reread.OffsetMin == nil || *reread.OffsetMin != offset {
 		t.Fatalf("GET after PUT = %+v", reread)
 	}
+	// 写入必须留一条 user.time_pref 审计：操作者、目标用户与 offset_min 同链。
+	if got := e.scalarInt(`
+		SELECT count(*) FROM audit_logs
+		 WHERE action = 'user.time_pref' AND actor_user_id = $1::uuid
+		   AND target_type = 'user' AND target_id = $1::text`, user.ID); got != 1 {
+		t.Fatalf("user.time_pref audit rows = %d, want 1", got)
+	}
+	detail := e.scalarString(`
+		SELECT detail FROM audit_logs
+		 WHERE action = 'user.time_pref' AND actor_user_id = $1::uuid
+		 ORDER BY id DESC LIMIT 1`, user.ID)
+	if !strings.Contains(detail, `"offset_min":10`) {
+		t.Fatalf("time pref audit detail = %q, want offset_min 10", detail)
+	}
 }
 
 // TestPhotoRetentionGet 覆盖缺省 90、写后回显与角色矩阵。
@@ -358,6 +403,20 @@ func TestPhotoRetentionGet(t *testing.T) {
 	e.decode(rec, &retention)
 	if retention.Days != oapi.PhotoRetentionDaysN30 {
 		t.Fatalf("写后 days = %d, want 30", retention.Days)
+	}
+	// 保留期写入必须留一条 photo.retention 审计。
+	if got := e.scalarInt(`
+		SELECT count(*) FROM audit_logs
+		 WHERE action = 'photo.retention' AND actor_user_id = $1::uuid
+		   AND target_type = 'user' AND target_id = $1::text`, user.ID); got != 1 {
+		t.Fatalf("photo.retention audit rows = %d, want 1", got)
+	}
+	detail := e.scalarString(`
+		SELECT detail FROM audit_logs
+		 WHERE action = 'photo.retention' AND actor_user_id = $1::uuid
+		 ORDER BY id DESC LIMIT 1`, user.ID)
+	if !strings.Contains(detail, `"retention_days":30`) {
+		t.Fatalf("photo retention audit detail = %q, want retention_days 30", detail)
 	}
 
 	if got := e.do(http.MethodGet, "/api/me/photo-retention", nil, masterIssued).Code; got != http.StatusOK {

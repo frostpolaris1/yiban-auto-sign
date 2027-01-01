@@ -358,11 +358,14 @@ func (h *Handler) Delete(c *gin.Context, id oapi.AccountID, _ oapi.AccountDelete
 }
 
 // Restore 实现 POST /api/accounts/{id}/restore。
-// 角色门槛（master/admin）与容量判定都在用例与适配器，本层不重判。
+// 角色门先于请求体与二次口令：普通用户 403 且零 KDF；容量判定在用例与适配器。
 // 恢复会把账号重新计入容量并让它再次参与签到，故要求二次口令。
 func (h *Handler) Restore(c *gin.Context, id oapi.AccountID, _ oapi.AccountRestoreParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireAdminScope(c, scope) {
 		return
 	}
 	var body oapi.AccountRestoreRequest
@@ -381,11 +384,14 @@ func (h *Handler) Restore(c *gin.Context, id oapi.AccountID, _ oapi.AccountResto
 }
 
 // Purge 实现 POST /api/accounts/{id}/purge。
-// 物理清除不可撤销，故与恢复同门槛：先验二次口令再进用例。
-// 角色门槛（master/admin）与软删状态判定都在用例与适配器，本层不重判。
+// 物理清除不可撤销，故与恢复同门槛：先判角色（master/admin）、再验二次口令；
+// 软删状态判定在用例与适配器。
 func (h *Handler) Purge(c *gin.Context, id oapi.AccountID, _ oapi.AccountPurgeParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireAdminScope(c, scope) {
 		return
 	}
 	var body oapi.AccountPurgeRequest
@@ -477,7 +483,7 @@ func (h *Handler) DeviceRefresh(c *gin.Context, id oapi.AccountID, _ oapi.Accoun
 }
 
 // Batch 实现 POST /api/accounts/batch。
-// 角色门槛（master/admin）与逐条作用域判定都在用例层，本层不重判。
+// 角色门先于限流桶、请求体与二次口令：普通用户 403 且不扣 account-actions 桶。
 // 每属主桶与建号/改号共用：按请求计 1 次、不按行计——按行会让一次
 // 10 条的批量吃掉 10 格配额，桶容量对调用方反而不可预测。
 // 二次口令与单条危险操作同形：缺失 400、错误 403、连续失败 429；
@@ -486,6 +492,9 @@ func (h *Handler) DeviceRefresh(c *gin.Context, id oapi.AccountID, _ oapi.Accoun
 func (h *Handler) Batch(c *gin.Context, _ oapi.AccountBatchParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireAdminScope(c, scope) {
 		return
 	}
 	if h.accountRateLimited(c, actor.UserID) {
@@ -572,6 +581,16 @@ func (h *Handler) Pause(c *gin.Context, id oapi.AccountID, _ oapi.AccountPausePa
 		return
 	}
 	respond.JSON(c.Writer, http.StatusOK, accountResponse(record))
+}
+
+// requireAdminScope 是 master/admin 端点的角色门：先于请求体、限流桶与二次口令，
+// 普通用户一律 403（不扣 account-actions 桶、不付 KDF、不写 reauth 审计）。
+func requireAdminScope(c *gin.Context, scope corescope.Scope) bool {
+	if kind := scope.Kind(); kind != corescope.KindMaster && kind != corescope.KindAdmin {
+		fail(c, errs.New(errs.CodeForbidden, "master or admin role is required"))
+		return false
+	}
+	return true
 }
 
 func (h *Handler) principal(c *gin.Context) (corescope.Scope, appaudit.Actor, bool) {

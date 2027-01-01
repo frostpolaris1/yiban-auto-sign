@@ -35,6 +35,8 @@ func TestSuggestionVocabulary(t *testing.T) {
 		win    *WindowInfo
 		want   string
 	}{
+		{string(corestatus.TaskFailed), "submit_unconfirmed", openWin(), SuggestWait},
+		{string(corestatus.TaskFailed), "submit_unconfirmed", nil, SuggestWait},
 		{string(corestatus.TaskFailed), "credential_invalid", openWin(), SuggestContactAdmin},
 		{string(corestatus.TaskFailed), "credential_invalid", nil, SuggestContactAdmin},
 		{string(corestatus.TaskFailed), "rejected", openWin(), SuggestRetryNow},

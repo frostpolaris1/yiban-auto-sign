@@ -73,7 +73,7 @@ export function LoginPage({ redirect, mode = 'login' }: LoginPageProps) {
   }
 
   function switchMode(next: AuthMode, focusTab = false): void {
-    if (next === mode) return
+    if (signingIn || next === mode) return
     void navigate({
       to: next === 'register' ? '/register' : '/login',
       search: redirect ? { redirect } : {},
@@ -109,6 +109,7 @@ export function LoginPage({ redirect, mode = 'login' }: LoginPageProps) {
           id="auth-tab-login"
           type="button"
           role="tab"
+          disabled={signingIn}
           tabIndex={mode === 'login' ? 0 : -1}
           aria-selected={mode === 'login'}
           aria-controls="auth-panel-login"
@@ -123,6 +124,7 @@ export function LoginPage({ redirect, mode = 'login' }: LoginPageProps) {
           id="auth-tab-register"
           type="button"
           role="tab"
+          disabled={signingIn}
           tabIndex={mode === 'register' ? 0 : -1}
           aria-selected={mode === 'register'}
           aria-controls="auth-panel-register"

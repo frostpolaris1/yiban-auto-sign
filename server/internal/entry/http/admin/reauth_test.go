@@ -162,3 +162,42 @@ func TestSchoolAdminAddWithoutWiredReauthFailsClosed(t *testing.T) {
 		t.Fatal("unwired reauth must not reach the use case")
 	}
 }
+
+// nonMasterAuthorizer 解析出普通用户作用域：无 master 权限。
+type nonMasterAuthorizer struct{}
+
+func (nonMasterAuthorizer) Authorize(context.Context, coreauth.User) (corescope.Scope, appaudit.Actor, error) {
+	return corescope.User("u1"), appaudit.Actor{UserID: "u1", Role: coreauth.RoleUser}, nil
+}
+
+// 无权用户调用绑定/解绑必须在二次口令之前回 403，用例与 reauth 零调用。
+func TestSchoolAdminEndpointsForbidNonMasterBeforeReauth(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		invoke func(*adminhttp.Handler, *gin.Context)
+	}{
+		{"add", http.MethodPost, "/api/schools/s1/admins",
+			`{"user_id":"u2","current_password":"pw"}`,
+			func(h *adminhttp.Handler, c *gin.Context) { h.Add(c, "s1", oapi.SchoolAdminAddParams{}) }},
+		{"remove", http.MethodDelete, "/api/schools/s1/admins/u2",
+			`{"current_password":"pw"}`,
+			func(h *adminhttp.Handler, c *gin.Context) { h.Remove(c, "s1", "u2", oapi.SchoolAdminRemoveParams{}) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeAdminService{}
+			r := &recordingAdminReauth{}
+			h := adminhttp.NewHandler(svc, nonMasterAuthorizer{}).WithReauth(r)
+			code := callAdminHandler(t, h, tc.method, tc.path, tc.body, tc.invoke)
+			if code != http.StatusForbidden {
+				t.Fatalf("%s status = %d, want 403", tc.name, code)
+			}
+			if r.calls != 0 || svc.grants+svc.revokes != 0 {
+				t.Fatalf("%s 无权用户触发 reauth=%d 或到达用例 grants/revokes=%d/%d", tc.name, r.calls, svc.grants, svc.revokes)
+			}
+		})
+	}
+}

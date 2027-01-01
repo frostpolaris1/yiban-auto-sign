@@ -18,7 +18,7 @@ import { ApiError } from '@/lib/api/client'
 import type { DiagnosticsSuggestion, SignCalendarDay } from '@/lib/api/me'
 import type { TimePref } from '@/lib/api/schedule'
 import type { School } from '@/lib/api/school'
-import { formatClock } from '@/lib/format'
+import { businessNowMinutes, formatClock } from '@/lib/format'
 
 /** 日结果主态；none 表示未来、无记录或没有任何结果。 */
 export type CalendarDayTone = 'success' | 'danger' | 'warning' | 'pending' | 'none'
@@ -92,7 +92,7 @@ export type WindowGeometry = {
   actualText: string | null
 }
 
-function clockMinutes(value: string): number | null {
+export function clockMinutes(value: string): number | null {
   const match = /^(\d{2}):(\d{2})$/.exec(value)
   if (!match) return null
   const hour = Number(match[1])
@@ -185,18 +185,6 @@ export function nextRunText(
   const minute = String(minutes % 60).padStart(2, '0')
   const clock = `${hour}:${minute}`
   return !signedToday && businessNowMinutes(now) <= minutes ? `今天 ${clock}` : `明天 ${clock}`
-}
-
-/** 业务钟（Asia/Shanghai）当天的分钟数；不读机器时区。 */
-function businessNowMinutes(now: Date): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: SHANGHAI,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(now)
-  const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? '0')
-  return pick('hour') * 60 + pick('minute')
 }
 
 /**
@@ -398,16 +386,7 @@ export function weekdayLabel(day: string): string {
   return weekdayFormatter.format(date)
 }
 
-export function todayKey(date: Date): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: SHANGHAI,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date)
-  const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? ''
-  return `${pick('year')}-${pick('month')}-${pick('day')}`
-}
+export { dayOf as todayKey } from '@/lib/format'
 
 /** detect（平台探测）失败文案；404 表示平台院校尚未登记，需管理员先建校。 */
 export function detectErrorText(error: unknown): string {

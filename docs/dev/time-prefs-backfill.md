@@ -53,7 +53,7 @@ yiban-cli backfill-time-prefs --dir /var/lib/yiban/export
 stdout 是一份 JSON 报告。stderr 只放错误。
 退出码：0 报告已出；1 读库失败；2 用法或输入错误。
 
-读库连接串取 `YIBAN_DATABASE_URL`。可用 `--dsn` 覆盖。
+读库连接串推荐使用环境变量 `YIBAN_DATABASE_URL`；`--dsn` 仅为兼容保留，使用时会向 stderr 告警（连接串含口令，可能进入进程列表与 shell 历史）；两者同时给出时 `--dsn` 仍胜出。
 空输入也是一份正常报告：0 行，退出码 0。文件缺失才是退出码 2。
 
 ## 5. 核对报告

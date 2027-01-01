@@ -12,7 +12,6 @@
  * 背景为 `SkyGradient` 装饰层（aria-hidden），文字对比由浅天空保证深字可读。
  */
 
-import { BrandMark } from '@/components/ui/BrandMark'
 import { Icon } from '@/components/ui/Icon'
 import { useTheme } from '@/lib/theme'
 import { SkyGradient } from './SkyGradient'
@@ -51,7 +50,7 @@ export function AuthAside({ mode = 'login' }: AuthAsideProps) {
       <div className="auth-scrim" aria-hidden="true" />
       <div className="auth-brand">
         <div className="logo">
-          <BrandMark />
+          <Icon name="check" size={18} />
         </div>
         <div className="name">易班自动签到</div>
       </div>

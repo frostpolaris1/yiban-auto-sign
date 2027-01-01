@@ -373,7 +373,7 @@ func TestStaleClaimCannotSettleNewLease(t *testing.T) {
 	taskID := e.scalarString("SELECT school_task_id::text FROM sign_tasks WHERE id = $1::uuid", rowID)
 	day := e.scalarString("SELECT day::text FROM sign_tasks WHERE id = $1::uuid", rowID)
 	// 旧持有者用旧序号结算：必须冲突。
-	err = e.sched.Finish(e.ctx, accountID, taskID, day, corestatus.TaskSuccess, "stale_owner", first[0].ClaimSeq, now)
+	err = e.sched.Finish(e.ctx, accountID, taskID, day, corestatus.TaskSuccess, "stale_owner", first[0].ClaimSeq, now, false)
 	if !errors.Is(err, pg.ErrScheduleConflict) {
 		t.Fatalf("stale finish = %v, want ErrScheduleConflict", err)
 	}
@@ -385,7 +385,7 @@ func TestStaleClaimCannotSettleNewLease(t *testing.T) {
 		t.Fatal("stale finish cleared the new holder's lease")
 	}
 	// 新持有者用当前序号结算：成功。
-	if err := e.sched.Finish(e.ctx, accountID, taskID, day, corestatus.TaskSuccess, "new_owner", second[0].ClaimSeq, now); err != nil {
+	if err := e.sched.Finish(e.ctx, accountID, taskID, day, corestatus.TaskSuccess, "new_owner", second[0].ClaimSeq, now, false); err != nil {
 		t.Fatalf("new finish: %v", err)
 	}
 	if got := e.taskState(rowID); got != string(corestatus.TaskSuccess) {

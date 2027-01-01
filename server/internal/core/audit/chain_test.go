@@ -567,3 +567,30 @@ func TestDetailStringOKMatchesEncode(t *testing.T) {
 		t.Fatal("unknown key must not pass the pre-screen")
 	}
 }
+
+// 自选时间片偏移与照片保留期天数的 detail 键：只收限幅内的数值，清除时 offset_min 可为 null。
+func TestEncodeDetailAcceptsTimePrefAndRetentionKeys(t *testing.T) {
+	for _, detail := range []map[string]any{
+		{"field": "offset_min", "offset_min": 0},
+		{"field": "offset_min", "offset_min": 1435},
+		{"field": "offset_min", "offset_min": nil},
+		{"field": "retention_days", "retention_days": 30},
+		{"field": "retention_days", "retention_days": 365},
+	} {
+		if _, err := coreaudit.EncodeDetail(detail); err != nil {
+			t.Fatalf("detail %v must be accepted: %v", detail, err)
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"offset_min": -5},
+		{"offset_min": 1440},
+		{"retention_days": 0},
+		{"retention_days": 3651},
+		{"retention_days": "30"},
+		{"offset_min": "30"},
+	} {
+		if _, err := coreaudit.EncodeDetail(bad); err == nil {
+			t.Fatalf("detail %v must be rejected", bad)
+		}
+	}
+}

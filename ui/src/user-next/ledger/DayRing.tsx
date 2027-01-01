@@ -1,12 +1,9 @@
 /* 由 ui/lab/product/ 同源复制：设计语言以演示稿为准，改样式请改演示稿再同步。
  * 只允许改数据接线与本文件顶部注释，不改标记与类名。 */
 
-import { HERO, FAILURES } from './copy'
-import type { DemoState, FailureKind } from './types'
+import type { LedgerState, FailureKind } from './types'
 import { Icon } from '@/components/ui/Icon'
 
-const FALLBACK_START = '06:30'
-const FALLBACK_END = '07:50'
 const WINDOW_START_ANGLE = 240 // 8 o'clock (symmetrical bottom-left)
 const WINDOW_ARC = 240 // sweeps clockwise over 12 o'clock to 4 o'clock (480 / 120 deg)
 const CX = 120
@@ -51,7 +48,7 @@ function sectorPath(cx: number, cy: number, outer: number, inner: number, from: 
 
 function parseWindow(range: string) {
   const match = range.match(/(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})/)
-  if (!match) return { start: FALLBACK_START, end: FALLBACK_END }
+  if (!match) return null
   return { start: match[1], end: match[2] }
 }
 
@@ -65,27 +62,22 @@ export function DayRing({
   state,
   fail,
   preferred,
-  windowRange = `${FALLBACK_START}–${FALLBACK_END}`,
-  recoveredAt,
-  tone: toneProp,
-  nowTime: nowTimeProp,
-  expected: expectedProp,
+  windowRange,
+  tone,
+  nowTime,
+  expected = preferred,
 }: {
-  state: DemoState
+  state: LedgerState
   fail: FailureKind
   preferred: string
-  windowRange?: string
-  recoveredAt?: string | null
-  tone?: 'success' | 'pending' | 'danger' | 'muted'
-  nowTime?: string
+  windowRange: string
+  tone: 'success' | 'pending' | 'danger' | 'muted'
+  nowTime: string
   expected?: string
 }) {
-  const c = HERO[state]
-  const f = FAILURES[fail]
-  const recovered = state === 'waiting' && !!recoveredAt
-  const nowTime = nowTimeProp ?? (state === 'failed' ? f.updated : recovered ? (recoveredAt ?? '07:32') : c.updated)
-  const expectedTime = expectedProp ?? '07:02'
-  const { start, end } = parseWindow(windowRange)
+  const range = parseWindow(windowRange)
+  if (!range) return null
+  const { start, end } = range
   const startMin = minutes(start)
   const endMin = minutes(end)
   const span = Math.max(1, endMin - startMin)
@@ -99,13 +91,12 @@ export function DayRing({
   const endAngle = WINDOW_START_ANGLE + WINDOW_ARC
   const nowAngle = clampAngle(nowTime)
   const prefAngle = clampAngle(preferred)
-  const expectedAngle = clampAngle(expectedTime)
+  const expectedAngle = clampAngle(expected)
 
   const leftMin = Math.max(0, endMin - minutes(nowTime))
-  const waitMin = Math.max(0, minutes(expectedTime) - minutes(nowTime))
+  const waitMin = Math.max(0, minutes(expected) - minutes(nowTime))
 
-  const tone = toneProp ?? c.tone
-  const isLive = state === 'waiting' || recovered
+  const isLive = state === 'waiting'
   /* 「非签到时段」是空档的注脚，不是今天的状态。已签完的盘心写着「窗口内已完成」，
      下面再挂一句「非签到时段」会被读成两句互相否定的话；窗口到点仍未签（漏签）时
      它才有意义，用来解释盘为什么停了。 */
@@ -132,11 +123,6 @@ export function DayRing({
       <span className="d-chrono__check">
         <Icon name="check" size={20} className="d-icon" />
       </span>
-    ) : recovered ? (
-      <strong className="d-chrono__metric tnum">
-        {leftMin}
-        <em>分</em>
-      </strong>
     ) : state === 'waiting' ? (
       <strong className="d-chrono__metric tnum">
         {waitMin}
@@ -154,18 +140,16 @@ export function DayRing({
   const centerSub =
     state === 'signed'
       ? '窗口内已完成'
-      : recovered
-        ? '内自动重试'
-        : state === 'waiting'
-          ? '后预计签到'
-          : fail === 'missed'
-            ? '今日签到窗口'
-            : '可签到窗口剩余'
+      : state === 'waiting'
+        ? '后预计签到'
+        : fail === 'missed'
+          ? '今日签到窗口'
+          : '可签到窗口剩余'
 
   const centerMeta =
     state === 'signed'
       ? `设定时间 ${preferred}，完成时间 ${nowTime}`
-      : state === 'waiting' && !recovered
+      : state === 'waiting'
         ? `当前 ${nowTime}，设定时间 ${preferred}`
         : `当前 ${nowTime}，可签到窗口截止 ${end}`
 
@@ -194,10 +178,10 @@ export function DayRing({
           ) : null}
 
           {/* Remaining window indicator when waiting, recovering, or recoverable failed */}
-          {state === 'waiting' && !recovered && expectedAngle > nowAngle + 1 ? (
+          {state === 'waiting' && expectedAngle > nowAngle + 1 ? (
             <path className="d-chrono__forecast" d={arcPath(CX, CY, R, nowAngle, expectedAngle)} />
           ) : null}
-          {(recovered || (state === 'failed' && fail !== 'missed')) && endAngle > nowAngle + 1 ? (
+          {state === 'failed' && fail !== 'missed' && endAngle > nowAngle + 1 ? (
             <path className="d-chrono__runway" d={arcPath(CX, CY, R, nowAngle, endAngle)} />
           ) : null}
 
@@ -227,7 +211,7 @@ export function DayRing({
           />
 
           {/* Expected target ring when waiting */}
-          {state === 'waiting' && !recovered ? (
+          {state === 'waiting' ? (
             <circle className="d-chrono__target" cx={expectedPt.x} cy={expectedPt.y} r="4.2" />
           ) : null}
 

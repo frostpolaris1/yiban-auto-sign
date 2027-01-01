@@ -106,7 +106,8 @@ func TestWorkerDepsPassesEveryFieldThrough(t *testing.T) {
 		settle:       &fakeSettleSentinel{},
 		observeBatch: observeBatchSentinel,
 		// 哨兵取非零：0 在端口语义里是"不设限"，用它测不出搬运。
-		attemptBudget: 7 * time.Second,
+		attemptBudget:           7 * time.Second,
+		submitReconcileCooldown: 11 * time.Second,
 	}
 	got := buildWorkerDeps(&config.Config{}, want)
 

@@ -66,6 +66,8 @@ type workerDeps struct {
 	// 由 workerAttemptBudget 从配置派生后注入，不在这里再算一遍：
 	// 派生规则只有一处，镜像判据只校验搬运（OCR C2 P3 口径）。
 	attemptBudget time.Duration
+	// submitReconcileCooldown 是未确认提交的对账冷却（原样搬运配置值）。
+	submitReconcileCooldown time.Duration
 }
 
 // buildWorkerDeps 装配执行循环的依赖，限速器默认由 buildEgressGate 派生。
@@ -78,23 +80,24 @@ func buildWorkerDeps(cfg *config.Config, d workerDeps) appworker.Deps {
 		limiter = buildEgressGate(cfg)
 	}
 	return appworker.Deps{
-		Store:         d.store,
-		Creds:         d.creds,
-		Signer:        d.signer,
-		Egress:        d.egress,
-		Limiter:       limiter,
-		Settle:        d.settle,
-		ObserveBatch:  d.observeBatch,
-		Clock:         d.clock,
-		Location:      d.location,
-		Locations:     d.locations,
-		Photos:        d.photos,
-		Notifier:      d.notifier,
-		Alerts:        d.alerts,
-		Picker:        d.picker,
-		Logger:        d.logger,
-		Paused:        d.paused,
-		AttemptBudget: d.attemptBudget,
+		Store:                   d.store,
+		Creds:                   d.creds,
+		Signer:                  d.signer,
+		Egress:                  d.egress,
+		Limiter:                 limiter,
+		Settle:                  d.settle,
+		ObserveBatch:            d.observeBatch,
+		Clock:                   d.clock,
+		Location:                d.location,
+		Locations:               d.locations,
+		Photos:                  d.photos,
+		Notifier:                d.notifier,
+		Alerts:                  d.alerts,
+		Picker:                  d.picker,
+		Logger:                  d.logger,
+		Paused:                  d.paused,
+		AttemptBudget:           d.attemptBudget,
+		SubmitReconcileCooldown: d.submitReconcileCooldown,
 	}
 }
 
@@ -224,6 +227,8 @@ func (s *buildState) buildWorker() error {
 		// 一次尝试的总截止：配置显式值优先，否则派生 0.8×租约。
 		// 必须早于租约到期，否则回收器会在持有者还在提交时把它放回去。
 		attemptBudget: workerAttemptBudget(cfg),
+		// 未确认提交的对账冷却：发现未签后至少等待这么久才允许重发。
+		submitReconcileCooldown: cfg.SubmitReconcileCooldown,
 	}))
 	if err != nil {
 		return fmt.Errorf("assembly: worker service: %w", err)

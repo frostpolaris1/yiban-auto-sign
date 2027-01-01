@@ -131,6 +131,13 @@ type Repo interface {
 	Lookup(ctx context.Context, query string, limit int, exact bool) ([]Record, error)
 }
 
+// PasswordResetRevoker 作废用户未用的重置令牌。
+// 管理员重置口令时在同一事务内调用：旧令牌在剩余 TTL 内不得再改一次口令。
+// 实现是 adapters/pg.PasswordResetRepo；幂等，零行即无令牌可作废。
+type PasswordResetRevoker interface {
+	RevokeUnused(ctx context.Context, userID string, now time.Time) error
+}
+
 // OwnerAccountCounter 是名下活跃账号计数端口。
 //
 // 软删用户的判据需要数 accounts 表；账号用例的类型留在 account 包，

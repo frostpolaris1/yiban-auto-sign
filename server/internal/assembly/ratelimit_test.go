@@ -41,21 +41,25 @@ func TestBuildRateLimitDisabled(t *testing.T) {
 
 func TestBuildRateLimitEnabled(t *testing.T) {
 	guard, err := buildRateLimit(&config.Config{
-		Env:               "production",
-		RateLimitEnabled:  true,
-		RateIPPerMin:      60,
-		RateIPBurst:       20,
-		RateAccountPerMin: 10,
-		RateAccountBurst:  5,
-		RateCreatePerMin:  10,
-		RateCreateBurst:   5,
-		TrustedProxies:    "127.0.0.1, 10.0.0.0/8",
+		Env:                 "production",
+		RateLimitEnabled:    true,
+		RateIPPerMin:        60,
+		RateIPBurst:         20,
+		RateAccountPerMin:   10,
+		RateAccountBurst:    5,
+		RateCreatePerMin:    10,
+		RateCreateBurst:     5,
+		RateExportPerMin:    6,
+		RateExportBurst:     2,
+		RegisterIPLimit:     5,
+		RegisterIPWindowSec: 600,
+		TrustedProxies:      "127.0.0.1, 10.0.0.0/8",
 	})
 	if err != nil {
 		t.Fatalf("buildRateLimit: %v", err)
 	}
-	if guard == nil || guard.IP == nil || guard.Account == nil || guard.Create == nil {
-		t.Fatal("开启时必须给出三道路径")
+	if guard == nil || guard.IP == nil || guard.Account == nil || guard.Create == nil || guard.Export == nil || guard.Register == nil {
+		t.Fatal("开启时必须给出五道路径")
 	}
 	if len(guard.Trusted) != 2 {
 		t.Fatalf("可信代理 = %d, want 2", len(guard.Trusted))
@@ -151,5 +155,20 @@ func TestPublicOrigin(t *testing.T) {
 		if got := publicOrigin(raw); got != want {
 			t.Fatalf("publicOrigin(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+// /metrics 来源白名单里出现非法 CIDR 必须让启动失败，不静默忽略。
+func TestBuildRejectsBadMetricsAllowlist(t *testing.T) {
+	cfg := &config.Config{Env: "development", MetricsAllowedCIDRs: "not-a-cidr"}
+	stack, err := Build(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil {
+		if stack != nil {
+			stack.Close()
+		}
+		t.Fatal("非法 /metrics 白名单必须让启动失败")
+	}
+	if !strings.Contains(err.Error(), "metrics allowed cidrs") {
+		t.Fatalf("启动错误未点名 /metrics 白名单: %v", err)
 	}
 }

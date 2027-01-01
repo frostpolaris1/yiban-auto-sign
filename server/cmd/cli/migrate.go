@@ -23,6 +23,7 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	warnDSNFlag(stderr, "migrate", *dsn)
 	url := strings.TrimSpace(*dsn)
 	if url == "" {
 		v, _ := config.Env{}.Lookup("YIBAN_DATABASE_URL")

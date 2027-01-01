@@ -58,7 +58,7 @@
     "type": "string",
     "default": null,
     "group": ["部署"],
-    "doc": "凭据加密钥（标准 base64 的 32 字节）：AES-256-GCM。必填，缺失即启动错误；轮换走 kid 重加密",
+    "doc": "凭据加密钥（标准 base64 的 32 字节）：AES-256-GCM。必填，缺失即启动错误；当前为单密钥，不支持轮换：更换密钥会使已存凭据全部不可解密（多 kid 重加密未实现）",
     "sensitive": true,
     "scope": "server"
   },
@@ -115,9 +115,9 @@
   "YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT": {
     "type": "int",
     "domain": [0, 1000],
-    "default": 5,
+    "default": 20,
     "group": ["节流"],
-    "doc": "同一邮箱域名滑动窗口内注册成功的账号上限，超限该域名注册回 429 并带 Retry-After；0=不限。单进程内存态，多副本各自计",
+    "doc": "同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败释放占坑），超限该域名注册回 429 并带 Retry-After；0=不限。是跨 IP 兜底，与公开注册每 IP 桶（YIBAN_REGISTER_IP_LIMIT）配合：公共邮箱域不再被少数假注册占满，域桶只防跨 IP 灌号。单进程内存态，多副本各自计",
     "sensitive": false,
     "scope": "server"
   },
@@ -230,6 +230,14 @@
     "sensitive": true,
     "scope": "server"
   },
+  "YIBAN_METRICS_ALLOWED_CIDRS": {
+    "type": "string",
+    "default": "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10",
+    "group": ["安全"],
+    "doc": "/metrics 允许来源网段（逗号分隔 CIDR 或裸 IP）：未设置回退缺省（回环 + RFC1918 + 链路本地 + ULA）；显式设置为空串或纯空白=空白名单，全部拒绝（fail-closed）；非法 CIDR 即启动错误。来源判定走可信代理解析（YIBAN_TRUSTED_PROXIES），网段外一律回 404。反代/Tunnel 片段拒绝 /metrics 是主控，本键是应用层纵深",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_OFFICIAL_DOMAINS": {
     "type": "string",
     "default": "",
@@ -298,6 +306,24 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_RATE_EXPORT_PER_MIN": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 6,
+    "group": ["节流"],
+    "doc": "导出端点（GET /api/admin/audit/export 与 GET /api/admin/tasks/export）每客户端 IP 每分钟允许的请求数；独立桶、比通用 60/分钟紧，防高权限角色反复触发大结果集查询与内存序列化",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_RATE_EXPORT_BURST": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 2,
+    "group": ["节流"],
+    "doc": "导出端点每 IP 桶的突发容量",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_RATE_IP_BURST": {
     "type": "int",
     "domain": [1, 6000],
@@ -333,6 +359,24 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_REGISTER_IP_LIMIT": {
+    "type": "int",
+    "domain": [0, 1000],
+    "default": 5,
+    "group": ["节流"],
+    "doc": "公开注册（POST /api/auth/register）每客户端 IP 在滑动窗口内的请求上限，超限回 429 并带 Retry-After；0=关闭本桶。默认 5 次/10 分钟沿用旧栈生产实测值；来源 IP 走可信代理解析（YIBAN_TRUSTED_PROXIES）。与域名桶（YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT）分工：本桶挡单一来源刷注册，域名桶是跨 IP 兜底。单进程内存态，多副本各自计",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_REGISTER_IP_WINDOW_SEC": {
+    "type": "int",
+    "domain": [60, 86400],
+    "default": 600,
+    "group": ["节流"],
+    "doc": "公开注册每 IP 桶的滑动窗口秒数，仅在 YIBAN_REGISTER_IP_LIMIT>0 时有意义；默认 600（10 分钟）",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_RESET_MAIL_ENABLE": {
     "type": "bool",
     "default": false,
@@ -363,6 +407,15 @@
     "default": 120,
     "group": ["调度"],
     "doc": "执行任务的租约秒数。过期的 running 行由回收器放回队列",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC": {
+    "type": "seconds",
+    "domain": [0, 3600],
+    "default": 60,
+    "group": ["调度"],
+    "doc": "未确认提交的对账冷却秒数：认领到带未确认标记的行先发现核对，平台显示未签且未到冷却只等待不重发；冷却后可重发一次。0=不等待立即重发",
     "sensitive": false,
     "scope": "server"
   },
@@ -446,7 +499,7 @@
     "domain": [0, 1000],
     "default": 5,
     "group": ["通知"],
-    "doc": "webhook 推送日额度（0=不限额）。只有真发成功才占用，失败不计数",
+    "doc": "webhook 推送日额度（0=不限额）：整条通道每业务日的总发送量上限，用来镜像第三方通道（如 Server酱免费版 5 条/天）的日配额，不是按用户计；部署者应按自己通道的实际额度设置。只有真发成功才占用，失败不计数",
     "sensitive": false,
     "scope": "server"
   },

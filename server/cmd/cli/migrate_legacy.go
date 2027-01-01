@@ -67,6 +67,7 @@ func runMigrateLegacy(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	warnDSNFlag(stderr, "migrate-legacy", *dsnFlag)
 	if *dir == "" || *out == "" || *schoolID == "" || *fallbackOwnerID == "" {
 		_, _ = fmt.Fprintln(stderr, "migrate-legacy: --dir --out --school-id --fallback-owner-user-id 全部必填")
 		return 2

@@ -161,6 +161,30 @@ func TestEdgeModeRefusesPublicPlaintext(t *testing.T) {
 	}
 }
 
+func TestLoadFromSubmitReconcileCooldown(t *testing.T) {
+	src := baseSource()
+	cfg, err := LoadFrom(src)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	wantDefault := time.Duration(DefaultSubmitReconcileCooldownSec) * time.Second
+	if cfg.SubmitReconcileCooldown != wantDefault {
+		t.Fatalf("SubmitReconcileCooldown default = %v, want %v", cfg.SubmitReconcileCooldown, wantDefault)
+	}
+	src["YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC"] = "0"
+	cfg, err = LoadFrom(src)
+	if err != nil {
+		t.Fatalf("LoadFrom zero: %v", err)
+	}
+	if cfg.SubmitReconcileCooldown != 0 {
+		t.Fatalf("SubmitReconcileCooldown zero = %v, want 0", cfg.SubmitReconcileCooldown)
+	}
+	src["YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC"] = "3601"
+	if _, err := LoadFrom(src); err == nil {
+		t.Fatal("cooldown above domain must be rejected")
+	}
+}
+
 func TestLoadFromAttemptBudgetMustBeLessThanLease(t *testing.T) {
 	src := baseSource()
 	src["YIBAN_TASK_LEASE_SEC"] = "120"

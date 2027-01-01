@@ -222,6 +222,14 @@ func (fakeIssuer) Revoke(context.Context, string) error { return nil }
 
 func (fakeIssuer) RevokeAllForUser(context.Context, string) error { return nil }
 
+// fakeResetRevoker 记录被作废未用重置令牌的用户 id。
+type fakeResetRevoker struct{ revoked []string }
+
+func (f *fakeResetRevoker) RevokeUnused(_ context.Context, userID string, _ time.Time) error {
+	f.revoked = append(f.revoked, userID)
+	return nil
+}
+
 func newTestService(repo *fakeUserRepo, audits *fakeAudit) (*Service, error) {
 	return NewService(Deps{
 		Users:         repo,
@@ -232,6 +240,7 @@ func newTestService(repo *fakeUserRepo, audits *fakeAudit) (*Service, error) {
 		Quota:         fixedQuota(10000),
 		Sessions:      fakeIssuer{},
 		OwnerAccounts: fakeCounter{},
+		Resets:        &fakeResetRevoker{},
 	})
 }
 

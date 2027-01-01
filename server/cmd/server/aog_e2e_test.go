@@ -317,3 +317,37 @@ func TestAOGRebindConflictKeepsState(t *testing.T) {
 		t.Fatalf("conflicted rebind wrote %d update rows; want 0", n)
 	}
 }
+
+// 仅改机型不恢复 credential_error：状态保持 credential_error、不写
+// account.credential_recovered 审计；仍写一条 account.update 审计。
+func TestAOGModelEditDoesNotRecoverCredentialError(t *testing.T) {
+	e := w2cNewEnv(t)
+	owner := e.user("aog-model-owner@example.com", coreauth.RoleUser)
+	admin := e.user("aog-model-admin@example.com", coreauth.RoleAdmin)
+	school := e.school("aog-model")
+	e.bind(admin.ID, school.ID)
+	id := e.account(school.ID, owner.ID, "13800000005")
+	aogSetAccount(t, e, id, string(coreaccount.StatusCredentialError), "", admin.ID)
+
+	got := aogPatch(t, e, id, map[string]any{"phone_model": "Pixel 9"}, e.login(owner))
+	if got.Status != string(coreaccount.StatusCredentialError) {
+		t.Fatalf("只改机型后状态 = %q, want credential_error", got.Status)
+	}
+	if n := aogCount(t, e, "account.credential_recovered", id); n != 0 {
+		t.Fatalf("只改机型写了 %d 条 credential_recovered 审计，want 0", n)
+	}
+	if n := aogCount(t, e, "account.update", id); n != 1 {
+		t.Fatalf("只改机型写 account.update 审计 = %d, want 1", n)
+	}
+
+	// 保留 rejected 重提语义：被拒账号只改机型仍回 pending 重提。
+	rejectedID := e.account(school.ID, owner.ID, "13800000006")
+	aogSetAccount(t, e, rejectedID, string(coreaccount.StatusRejected), "资料不全", admin.ID)
+	reopened := aogPatch(t, e, rejectedID, map[string]any{"phone_model": "Pixel 10"}, e.login(owner))
+	if reopened.Status != string(coreaccount.StatusPending) {
+		t.Fatalf("被拒账号只改机型后状态 = %q, want pending（保留重提语义）", reopened.Status)
+	}
+	if n := aogCount(t, e, "account.resubmit", rejectedID); n != 1 {
+		t.Fatalf("被拒账号只改机型写 resubmit = %d, want 1", n)
+	}
+}

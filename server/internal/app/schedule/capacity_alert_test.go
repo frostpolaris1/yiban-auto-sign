@@ -39,8 +39,10 @@ func (a *recordingCapacityAlerts) Dispatch(_ context.Context, event corenotify.E
 func newCapacityAlertSchedule(t *testing.T, w *fakeWindowStore, p *fakePlanStore,
 	a fakeAccounts, d *fakeDiscover, alerts appschedule.CapacityAlerts) *appschedule.Service {
 	t.Helper()
+	tx := &fakeTx{}
 	svc, err := appschedule.NewService(appschedule.Deps{
-		Windows: w, Plans: p, Accounts: a, Discover: d, Tx: &fakeTx{},
+		Windows: w, Plans: p, Accounts: a, Discover: d, Tx: tx,
+		Audit:          &fakeAuditRepo{tx: tx},
 		CapacityAlerts: alerts,
 	})
 	if err != nil {
@@ -192,12 +194,14 @@ func TestCapacityAlertFailureDoesNotChangeBuild(t *testing.T) {
 // 投递端口 panic 要留一条不含 panic 值的显性告警。
 func TestCapacityAlertPanicIsLogged(t *testing.T) {
 	var logs bytes.Buffer
+	tx := &fakeTx{}
 	svc, err := appschedule.NewService(appschedule.Deps{
 		Windows:        &fakeWindowStore{task: enabledTask()},
 		Plans:          &fakePlanStore{},
 		Accounts:       notifyAccounts(500),
 		Discover:       &fakeDiscover{window: platformWindow(6, 30, 7, 50)},
-		Tx:             &fakeTx{},
+		Tx:             tx,
+		Audit:          &fakeAuditRepo{tx: tx},
 		CapacityAlerts: &recordingCapacityAlerts{panicNow: true},
 		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
 	})

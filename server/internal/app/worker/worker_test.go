@@ -64,6 +64,9 @@ type fakeStore struct {
 	// fixedLease 非零时让每次认领都用这个租约终点（模拟"认领时已过期"）；
 	// 零值时按 now+2min 刷新，避免多轮 Step 复用上一次的旧租约。
 	fixedLease time.Time
+	// markErr 注入提交前落标记失败；markCalls 记录写入次数。
+	markErr   error
+	markCalls int
 	// dayTasks / enabledTasks 是手动签到的两个解析输入。
 	dayTasks     []string
 	enabledTasks []string
@@ -161,7 +164,7 @@ func (f *fakeStore) ClaimDue(_ context.Context, now time.Time, day string, limit
 	return out, nil
 }
 
-func (f *fakeStore) Finish(ctx context.Context, accountID, schoolTaskID, day string, state corestatus.TaskState, result string, claimSeq int, _ time.Time) error {
+func (f *fakeStore) Finish(ctx context.Context, accountID, schoolTaskID, day string, state corestatus.TaskState, result string, claimSeq int, _ time.Time, clearSubmitUnconfirmed bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -179,6 +182,9 @@ func (f *fakeStore) Finish(ctx context.Context, accountID, schoolTaskID, day str
 			t.State = string(state)
 			t.Result = result
 			t.Attempts++
+			if clearSubmitUnconfirmed {
+				t.SubmitUnconfirmedAt = nil
+			}
 			f.finished[t.ID] = state
 			f.results[t.ID] = result
 			return nil
@@ -189,7 +195,7 @@ func (f *fakeStore) Finish(ctx context.Context, accountID, schoolTaskID, day str
 
 // FinishCredentialInvalid 按库语义落 failed(credential_invalid)。
 // 账号状态是存储层副作用，由 pg e2e 钉住，本 fake 不复制。
-func (f *fakeStore) FinishCredentialInvalid(ctx context.Context, _ /*schoolID*/, accountID, schoolTaskID, day string, claimSeq int, _ time.Time) error {
+func (f *fakeStore) FinishCredentialInvalid(ctx context.Context, _ /*schoolID*/, accountID, schoolTaskID, day, taskResult string, claimSeq int, _ time.Time, clearSubmitUnconfirmed bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -205,10 +211,13 @@ func (f *fakeStore) FinishCredentialInvalid(ctx context.Context, _ /*schoolID*/,
 				return coreerrs.ErrNotFound
 			}
 			t.State = string(corestatus.TaskFailed)
-			t.Result = "credential_invalid"
+			t.Result = taskResult
 			t.Attempts++
+			if clearSubmitUnconfirmed {
+				t.SubmitUnconfirmedAt = nil
+			}
 			f.finished[t.ID] = corestatus.TaskFailed
-			f.results[t.ID] = "credential_invalid"
+			f.results[t.ID] = taskResult
 			return nil
 		}
 	}
@@ -216,7 +225,7 @@ func (f *fakeStore) FinishCredentialInvalid(ctx context.Context, _ /*schoolID*/,
 }
 
 // requeue 是两种重排的公共实现；bumpAttempts 区分"等待"与"业务重试"。
-func (f *fakeStore) requeue(ctx context.Context, taskID string, runAt time.Time, result string, bumpAttempts bool, claimSeq int) error {
+func (f *fakeStore) requeue(ctx context.Context, taskID string, runAt time.Time, result string, bumpAttempts bool, claimSeq int, clearSubmitUnconfirmed bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -231,6 +240,9 @@ func (f *fakeStore) requeue(ctx context.Context, taskID string, runAt time.Time,
 			if bumpAttempts {
 				t.Attempts++
 			}
+			if clearSubmitUnconfirmed {
+				t.SubmitUnconfirmedAt = nil
+			}
 			f.requeued[taskID] = runAt
 			f.results[taskID] = result
 			return nil
@@ -239,18 +251,53 @@ func (f *fakeStore) requeue(ctx context.Context, taskID string, runAt time.Time,
 	return coreerrs.ErrNotFound
 }
 
-func (f *fakeStore) RequeueWait(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int) error {
+func (f *fakeStore) RequeueWait(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int, clearSubmitUnconfirmed bool) error {
 	f.mu.Lock()
 	err := f.requeueWaitErr
 	f.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	return f.requeue(ctx, taskID, runAt, result, false, claimSeq)
+	return f.requeue(ctx, taskID, runAt, result, false, claimSeq, clearSubmitUnconfirmed)
 }
 
-func (f *fakeStore) RequeueRetry(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int) error {
-	return f.requeue(ctx, taskID, runAt, result, true, claimSeq)
+func (f *fakeStore) RequeueRetry(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int, clearSubmitUnconfirmed bool) error {
+	return f.requeue(ctx, taskID, runAt, result, true, claimSeq, clearSubmitUnconfirmed)
+}
+
+// MarkSubmitUnconfirmed 按库语义：只写仍归本次认领持有的行，更新时刻。
+func (f *fakeStore) MarkSubmitUnconfirmed(_ context.Context, taskID string, claimSeq int, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.markCalls++
+	if f.markErr != nil {
+		return f.markErr
+	}
+	for i := range f.tasks {
+		t := &f.tasks[i]
+		if t.ID == taskID && t.State == string(corestatus.TaskRunning) && t.ClaimSeq == claimSeq {
+			markAt := at
+			t.SubmitUnconfirmedAt = &markAt
+			return nil
+		}
+	}
+	return coreerrs.ErrNotFound
+}
+
+// submitMarker 返回测试对某行未确认标记的副本（并发安全读）。
+func (f *fakeStore) submitMarker(taskID string) *time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.tasks {
+		if f.tasks[i].ID == taskID {
+			if f.tasks[i].SubmitUnconfirmedAt == nil {
+				return nil
+			}
+			out := *f.tasks[i].SubmitUnconfirmedAt
+			return &out
+		}
+	}
+	return nil
 }
 
 // Rearm 按库语义：failed 与 skipped 都可重开，尝试数**保留**（重开不退预算）；
@@ -451,6 +498,8 @@ type fakeSigner struct {
 	requests []contract.SignRequest
 	// onSign 在 Sign 返回前调用一次：测试用它模拟停机取消。
 	onSign func()
+	// onDiscover 在 DiscoverTargets 返回前调用一次：测试用它推进时钟模拟发现耗时。
+	onDiscover func()
 	// entered / release 是并发判据的闸门：Sign 到达即通知并等待放行。
 	// **在取得 mu 之前等待**：持锁等待会让第二个协程进不来，测的是自己。
 	entered chan<- struct{}
@@ -459,6 +508,12 @@ type fakeSigner struct {
 
 func (f *fakeSigner) DiscoverTargets(context.Context, contract.DiscoverRequest) ([]contract.Target, error) {
 	f.mu.Lock()
+	hook := f.onDiscover
+	if hook != nil {
+		f.mu.Unlock()
+		hook()
+		f.mu.Lock()
+	}
 	defer f.mu.Unlock()
 	if err := firstErr(f.discoverErr, f.err); err != nil {
 		return nil, err
@@ -1392,5 +1447,37 @@ func TestRetryWordsRequeue(t *testing.T) {
 		if st.tasks[0].Attempts != 1 {
 			t.Fatalf("%s: 业务重试应计一次尝试, got %d", outcome, st.tasks[0].Attempts)
 		}
+	}
+}
+
+// 发现/本地准备耗时到窗口关闭后不得再提交签到：
+// Sign 前必须用当前时刻再判一次窗口，落 skipped(window_closed)。
+func TestWindowClosesDuringDiscoverySkipsSubmit(t *testing.T) {
+	task := baseTask()
+	st := newStore(task)
+	win := openWindow()
+	win.Start = testNow().Add(-time.Minute)
+	win.End = testNow().Add(30 * time.Second)
+	st.windows["st-1|2026-10-29"] = win
+	clk := &stepClock{t: testNow()}
+	signer := defaultSigner()
+	signer.onDiscover = func() { clk.t = win.End.Add(time.Second) }
+	svc, err := appworker.NewService(appworker.Deps{
+		Store: st, Creds: fakeCreds{}, Signer: signer, Egress: fakeEgress{},
+		Limiter: fakeLimiter{allow: true}, Clock: clk, Location: loc,
+		Paused: neverPaused,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	n, err := svc.Step(context.Background(), 10)
+	if err != nil || n != 1 {
+		t.Fatalf("Step = (%d,%v)", n, err)
+	}
+	if st.finished["t1"] != corestatus.TaskSkipped || st.results["t1"] != "window_closed" {
+		t.Fatalf("终态 = %v/%q, want skipped/window_closed", st.finished["t1"], st.results["t1"])
+	}
+	if signer.signs != 0 {
+		t.Fatalf("关窗后仍提交签到 %d 次", signer.signs)
 	}
 }

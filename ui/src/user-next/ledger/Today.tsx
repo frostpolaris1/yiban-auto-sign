@@ -1,25 +1,26 @@
 /* 由 ui/lab/product/ 同源复制：设计语言以演示稿为准，改样式请改演示稿再同步。
  * 只允许改数据接线与本文件顶部注释，不改标记与类名。 */
 
-import { useEffect, useRef } from 'react'
-import { FAILURES, HERO, STATUS_LABEL, maskPhone } from './copy'
-import type { Account, Day, DemoState, FailureKind } from './types'
-import { AccountStatusChip, EmptyState } from './UI'
+import { useState, type ReactNode } from 'react'
+import { STATUS_LABEL, maskPhone } from './copy'
+import type { Account, Day, LedgerState, FailureKind } from './types'
+import { AccountStatusChip } from './UI'
 import { Icon } from '@/components/ui/Icon'
 import { DayRing } from './DayRing'
 import { WeekRhythm } from './Cadence'
 
 export type TodayCopy = {
-  label?: string
+  label: string
   time?: string | null
   timeSub?: string | null
   evidence?: string
-  nextSummary?: string
+  badge?: string
+  badgeTone?: 'muted' | 'pending' | 'danger'
+  nextSummary: string
   failTitle?: string
   failBody?: string
   failNote?: string
   failAction?: string
-  window?: string
 }
 
 export type FlowRow = {
@@ -40,69 +41,46 @@ function TodayStage({
   fail,
   today,
   account,
-  recoveredAt,
   onReceipt,
   onAction,
+  actionBusy,
   onAttempts,
+  recovery,
   onEditTime,
   copy,
   dial,
   stageTone,
-  action,
-  actionError,
   dialNow,
   dialExpected,
 }: {
-  state: DemoState
+  state: LedgerState
   fail: FailureKind
   today: Day
   account: Account
-  recoveredAt?: string | null
   onReceipt: () => void
   onAction: () => void
+  actionBusy?: boolean
   onAttempts: () => void
+  recovery?: ReactNode
   onEditTime: () => void
-  copy?: TodayCopy
-  dial?: boolean
+  copy: TodayCopy
+  dial: boolean
   stageTone?: 'success' | 'pending' | 'danger' | 'muted'
-  action?: { label: string; onClick: () => void }
-  actionError?: string | null
-  dialNow?: string
+  dialNow: string
   dialExpected?: string
 }) {
-  const c = HERO[state]
-  const f = FAILURES[fail]
-  /* 条款 4：漏签是既成事实，不该整屏报警。红色只留给还能救的失败。 */
   const mutedMiss = state === 'failed' && fail === 'missed'
-  const tone = stageTone ?? (mutedMiss ? 'muted' : c.tone)
-  const preferred = account.preferred
-  const applied = account.todayPreferred ?? preferred
-  const recovered = state === 'waiting' && !!recoveredAt
-  const late = minutes('07:02') - minutes(applied)
-  const label = copy?.label ?? (recovered ? '自动重试中' : c.label)
-  const time = copy?.time !== undefined ? copy.time : recovered ? recoveredAt : c.time
-  const timeSub = copy?.timeSub !== undefined ? copy.timeSub : recovered ? '恢复时间 · 北京时间' : c.timeSub
-  /* 设定时刻在底栏与表盘图例各有一份，这句话只说结果与偏差，
-     否则同一个钟点在一屏里要说四遍。 */
-  const baseEvidence = recovered
-    ? '账号状态已恢复，可签到窗口内将自动重试。'
-    : state === 'signed'
-      ? late > 0
-        ? `1 次自动签到完成，比设定时间晚 ${late} 分钟。`
-        : '1 次自动签到完成，与设定时间一致。'
-      : c.evidence
-
-  const evidence = copy?.evidence ?? baseEvidence
-
-  const nextSummary = copy?.nextSummary ?? account.nextRun
+  const tone = stageTone ?? (state === 'signed' ? 'success' : state === 'waiting' ? 'pending' : mutedMiss ? 'muted' : 'danger')
+  const { preferred } = account
+  const { label, time, timeSub, evidence, failNote, nextSummary } = copy
 
   return (
     <section
-      key={`stage-${state}-${fail}-${recoveredAt ?? ''}`}
+      key={`stage-${state}-${fail}`}
       className={`d-stage d-tone--${tone}`}
       aria-labelledby="d-hero-state"
     >
-      {state !== 'failed' ? <h1 className="d-sr-only">{label}</h1> : null}
+      {!recovery && state !== 'failed' ? <h1 className="d-sr-only">{label}</h1> : null}
       <div className="d-stage__wash" aria-hidden="true" />
       <div className="d-stage__grid">
         <div className="d-hero">
@@ -114,7 +92,7 @@ function TodayStage({
               {tone === 'danger' ? (
                 <Icon name="alertCircle" size={14} className="d-icon" />
               ) : (
-                <span className={`d-dot${tone === 'pending' || recovered ? ' is-live' : ''}`} aria-hidden="true" />
+                <span className={`d-dot${tone === 'pending' ? ' is-live' : ''}`} aria-hidden="true" />
               )}
               {label}
             </span>
@@ -127,18 +105,22 @@ function TodayStage({
             </div>
           ) : null}
 
-          {state === 'failed' ? (
+          {recovery ?? (state === 'failed' ? (
             <>
-              <h1 className="d-hero__headline">{copy?.failTitle ?? f.title}</h1>
-              <p className="d-hero__body">{copy?.failBody ?? f.body}</p>
-              <p className={`d-hero__note${mutedMiss ? ' d-hero__note--muted' : ''}`}>{copy?.failNote ?? f.note}</p>
+              <h1 className="d-hero__headline">{copy.failTitle}</h1>
+              <p className="d-hero__body">{copy.failBody}</p>
+              {failNote !== nextSummary ? (
+                <p className={`d-hero__note${mutedMiss ? ' d-hero__note--muted' : ''}`}>{failNote}</p>
+              ) : null}
               <div className="d-hero__acts">
                 <button
                   type="button"
                   className={fail === 'missed' ? 'd-btn d-btn--subtle' : 'd-btn d-btn--danger-solid'}
                   onClick={onAction}
+                  disabled={actionBusy}
+                  aria-busy={actionBusy}
                 >
-                  {copy?.failAction ?? f.action}
+                  {actionBusy ? '提交中…' : copy.failAction}
                   <Icon name="arrowRight" size={16} className="d-icon" />
                 </button>
                 <button type="button" className="d-btn d-btn--subtle" onClick={onAttempts}>
@@ -150,40 +132,30 @@ function TodayStage({
             <>
               <p className="d-hero__ev">{evidence}</p>
               <div className="d-hero__acts">
-                {action ? (
-                  <button type="button" className="d-btn d-btn--primary" onClick={action.onClick}>
-                    {action.label}
-                    <Icon name="arrowRight" size={16} className="d-icon" />
-                  </button>
-                ) : state === 'signed' ? (
+                {state === 'signed' ? (
                   <button type="button" className="d-btn d-btn--subtle" onClick={onReceipt}>
                     查看回执
                     <Icon name="chevronRight" size={16} className="d-icon" />
                   </button>
-                ) : copy ? null : (
-                  <p className="d-hero__quiet">
-                    {recovered ? '已重新排入队列。可离开页面，完成后结果写入回执。' : '可离开页面，到点自动签到并生成回执。'}
-                  </p>
-                )}
+                ) : null}
               </div>
             </>
-          )}
+          ))}
         </div>
 
-        {dial === false ? null : (
-        <div className="d-stage__dial">
-          <DayRing
-            key={`ring-${state}-${fail}-${recoveredAt ?? ''}`}
-            state={state}
-            fail={fail}
-            preferred={applied}
-            windowRange={account.window}
-            recoveredAt={recoveredAt}
-            tone={tone}
-            nowTime={dialNow}
-            expected={dialExpected}
-          />
-        </div>
+        {!dial ? null : (
+          <div className="d-stage__dial">
+            <DayRing
+              key={`ring-${state}-${fail}`}
+              state={state}
+              fail={fail}
+              preferred={preferred}
+              windowRange={account.window}
+              tone={tone}
+              nowTime={dialNow}
+              expected={dialExpected}
+            />
+          </div>
         )}
       </div>
 
@@ -197,39 +169,24 @@ function TodayStage({
         </button>
         <div className="d-spec">
           <span className="d-spec__label">可签到窗口</span>
-          <span className="d-spec__val tnum">{copy?.window ?? account.window}</span>
+          <span className="d-spec__val tnum">{account.window}</span>
         </div>
         <div className="d-spec">
           <span className="d-spec__label">{state === 'failed' ? '下一步' : '下次执行'}</span>
           <span className="d-spec__val">{nextSummary}</span>
         </div>
       </div>
-      {actionError ? (
-        <p className="d-stage__err" role="alert">
-          {actionError}
-        </p>
-      ) : null}
     </section>
   )
 }
 
 function Week({ days, onDay, onAll }: { days: Day[]; onDay: (day: Day) => void; onAll: () => void }) {
-  const rowRef = useRef<HTMLOListElement | null>(null)
-  useEffect(() => {
-    const el = rowRef.current
-    if (!el) return
-    const align = () => { el.scrollLeft = el.scrollWidth - el.clientWidth }
-    align()
-    const ro = new ResizeObserver(align)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [days])
+  const [preview, setPreview] = useState<string | null>(null)
+  const highlighted = days.find(day => day.key === preview)
   const ok = days.filter((d) => d.status === 'signed').length
-  const marks: Array<{ s: Day['status']; label: string }> = (
-    ['signed', 'missed', 'skipped', 'pending', 'future', 'none'] as Day['status'][]
-  )
-    .filter((s) => days.some((d) => d.status === s))
-    .map((s) => ({ s, label: STATUS_LABEL[s] }))
+  const mark = {
+    signed: 'check', missed: 'close', pending: 'clock', skipped: 'pause', none: 'inbox', future: 'clock',
+  } as const
 
   return (
     <section className="d-panel d-week" aria-labelledby="d-week-title">
@@ -239,42 +196,52 @@ function Week({ days, onDay, onAll }: { days: Day[]; onDay: (day: Day) => void; 
             <Icon name="calendar" size={16} className="d-icon" />
             最近 7 天
           </h2>
-          <p className="d-panel__sub">点击日期查看当日回执</p>
         </div>
-        <span className="d-week__ratio tnum">
-          <b>{ok}</b> / 7 天已签到
-        </span>
+        <button type="button" className="d-week__all" onClick={onAll}>
+          全部记录
+          <Icon name="arrowRight" size={14} className="d-icon" />
+        </button>
       </div>
-      <ol className="d-week__row" ref={rowRef}>
+      <ol className="d-week__row">
         {days.map((d) => (
           <li key={d.key}>
             <button
               type="button"
               className={`d-day d-day--${d.status}${d.isToday ? ' is-today' : ''}`}
+              aria-label={`${d.fullDate} ${d.isToday ? '今天' : d.weekday}，${STATUS_LABEL[d.status]}，查看当日回执`}
+              onPointerEnter={event => { if (event.pointerType === 'mouse') setPreview(d.key) }}
+              onPointerLeave={() => setPreview(null)}
+              onFocus={() => setPreview(d.key)}
+              onBlur={() => setPreview(null)}
+              aria-current={d.isToday ? 'date' : undefined}
               onClick={() => onDay(d)}
             >
               <span className="d-day__wd">{d.isToday ? '今天' : d.weekday}</span>
               <span className="d-day__date tnum">{String(d.date).padStart(2, '0')}</span>
-              <span className="d-mark" aria-hidden="true" />
-              <span className="d-day__foot tnum">
-                {d.time ?? (d.status === 'missed' ? '漏签' : d.status === 'pending' ? '未完成' : '—')}
+              <span className="d-day__seal" aria-hidden="true">
+                <Icon name={mark[d.status]} size={14} />
               </span>
-              <span className="d-sr-only">，{STATUS_LABEL[d.status]}，查看当日回执</span>
             </button>
           </li>
         ))}
       </ol>
       <div className="d-week__legend">
-        {marks.map((m) => (
-          <span key={m.s} className="d-legend">
-            <span className={`d-mark d-mark--${m.s}`} aria-hidden="true" />
-            {m.label}
+        <span className="d-week__ratio tnum"><b>{ok}</b> / 7 天已签到</span>
+        {highlighted ? (
+          <span className="d-week__peek">
+            {highlighted.month}月{highlighted.date}日 · {STATUS_LABEL[highlighted.status]}
+            {highlighted.status === 'signed' && highlighted.time ? ' ' + highlighted.time : ''}
           </span>
-        ))}
-        <button type="button" className="d-week__all" onClick={onAll}>
-          查看 30 天记录
-          <Icon name="arrowRight" size={14} className="d-icon" />
-        </button>
+        ) : null}
+        {days.some(day => day.status !== 'signed') ? (
+          <span className="d-week__other">
+            {Array.from(new Set(days.map(day => day.status))).filter(status => status !== 'signed').map(status => (
+              <span className={'d-day--' + status} key={status}>
+                <Icon name={mark[status]} size={14} /> {STATUS_LABEL[status]}
+              </span>
+            ))}
+          </span>
+        ) : <span className="d-week__perfect"><Icon name="checkCircle" size={16} /> 七天全勤</span>}
       </div>
     </section>
   )
@@ -283,82 +250,48 @@ function Week({ days, onDay, onAll }: { days: Day[]; onDay: (day: Day) => void; 
 function DayFlow({
   state,
   fail,
-  preferred,
-  windowRange,
-  recoveredAt,
-  rows: providedRows,
+  rows,
   statusLabel,
+  statusTone,
   nowTime,
 }: {
-  state: DemoState
+  state: LedgerState
   fail: FailureKind
-  preferred: string
-  windowRange: string
-  recoveredAt?: string | null
   statusLabel?: string
-  rows?: FlowRow[]
+  statusTone?: TodayCopy['badgeTone']
+  rows: FlowRow[]
   nowTime?: string
 }) {
-  const f = FAILURES[fail]
-  const recovered = state === 'waiting' && !!recoveredAt
-  const end = windowRange.split(/[–-]/)[1]?.trim() ?? '07:50'
-  const builtRows: FlowRow[] = []
-
-  builtRows.push({ time: '06:30', title: '可签到窗口开启', detail: '进入每日可签到窗口', tone: 'muted' })
-  if (state === 'failed') {
-    f.attempts.forEach((a, i) => {
-      builtRows.push({ time: a.time, title: a.text, detail: a.result, tone: a.tone, current: i === f.attempts.length - 1 })
-    })
-  } else if (recovered) {
-    builtRows.push({
-      time: '07:02',
-      title: fail === 'captcha' ? '人工验证通过' : '重新登录完成',
-      detail: f.short,
-      tone: 'danger',
-    })
-    builtRows.push({
-      time: recoveredAt ?? '07:32',
-      title: '已触发自动重试',
-      detail: '可签到窗口内继续尝试',
-      tone: 'pending',
-      current: true,
-    })
-  } else if (state === 'waiting') {
-    builtRows.push({ time: preferred, title: '到达设定时间', detail: '已按设定时间排入队列', tone: 'muted' })
-    builtRows.push({ time: '07:02', title: '预计自动签到', detail: '等待队列触发执行', tone: 'pending', current: true })
-  } else {
-    builtRows.push({ time: preferred, title: '到达设定时间', detail: '已按设定时间排入队列', tone: 'muted' })
-    builtRows.push({ time: '07:02', title: '自动签到完成', detail: '1 次尝试成功，已生成回执', tone: 'success', current: true })
-  }
-  if (state !== 'failed' || fail !== 'missed') {
-    builtRows.push({
-      time: end,
-      title: '可签到窗口截止',
-      detail: state === 'signed' ? '今日回执已归档' : '截止后停止自动重试',
-      tone: 'muted',
-    })
-  }
-
-  const rows = providedRows ?? builtRows
   const isMissed = state === 'failed' && fail === 'missed'
   /* 时线要读得出方向：已过的点位实心，未到的点位空心。拿不到当前时刻就不标，
      宁可不区分，也不按猜测去排先后。 */
   const nowMin = nowTime && /^\d{1,2}:\d{2}$/.test(nowTime) ? minutes(nowTime) : null
   const isFuture = (time: string) =>
     nowMin !== null && /^\d{1,2}:\d{2}$/.test(time) && minutes(time) > nowMin
+  const [manual, setManual] = useState<boolean | null>(null)
+  const expanded = manual ?? (state !== 'signed' || !window.matchMedia('(max-width: 720px)').matches)
   const badgeTone = state === 'signed' ? 'success' : isMissed ? 'muted' : state === 'failed' ? 'danger' : 'pending'
-  const badgeText = state === 'signed' ? '已签到' : recovered ? '自动重试' : state === 'waiting' ? '待签到' : isMissed ? '已截止' : '需处理'
+  const badgeText = state === 'signed' ? '已签到' : state === 'waiting' ? '待签到' : isMissed ? '已截止' : '需处理'
 
   return (
     <section className="d-panel d-flow-card" aria-labelledby="d-flow-title">
-      <div className="d-panel__head">
-        <h2 id="d-flow-title" className="d-panel__title-row">
-          <Icon name="list" size={16} className="d-icon" />
+      <h2 id="d-flow-title">
+        <button
+          type="button"
+          className="d-flow__toggle"
+          aria-expanded={expanded}
+          aria-controls="d-flow-steps"
+          onClick={() => setManual(!expanded)}
+        >
+          <Icon name="activity" size={18} className="d-icon" />
           今日签到进度
-        </h2>
-        <span className={`d-chip d-chip--${badgeTone}`}>{statusLabel ?? badgeText}</span>
-      </div>
-      <ol className="d-flow__list">
+          {state === 'signed' ? (
+            <span className="d-flow__hint">{expanded ? '收起' : '展开'}</span>
+          ) : <span className={`d-chip d-chip--${statusTone ?? badgeTone}`}>{statusLabel ?? badgeText}</span>}
+          <Icon name="chevronDown" size={16} className="d-flow__arrow" />
+        </button>
+      </h2>
+      <ol id="d-flow-steps" className="d-flow__list" hidden={!expanded}>
         {rows.map((row) => (
           <li
             key={row.time + row.title}
@@ -370,7 +303,7 @@ function DayFlow({
             <span className="d-flow__time tnum">{row.time}</span>
             <span className="d-flow__text">
               <b>{row.title}</b>
-              <span>{row.detail}</span>
+              {row.detail ? <span>{row.detail}</span> : null}
             </span>
           </li>
         ))}
@@ -384,74 +317,51 @@ export function LedgerToday({
   fail,
   days,
   account,
-  recoveredAt,
   onReceipt,
   onAction,
+  actionBusy,
   onAttempts,
-  onBind,
+  recovery,
   onOpenAccount,
   onEditTime,
   onOpenSettings,
   onDay,
   onRecords,
+  weekFallback,
   copy,
   flowRows,
   dial,
   stageTone,
-  action,
-  actionError,
   dialNow,
   dialExpected,
   flowNow,
 }: {
-  state: DemoState
+  state: LedgerState
   fail: FailureKind
   days: Day[]
-  account?: Account
-  recoveredAt?: string | null
+  account: Account
   onReceipt: () => void
   onAction: () => void
+  actionBusy?: boolean
   onAttempts: () => void
-  onBind: () => void
+  recovery?: ReactNode
   onOpenAccount: () => void
   onEditTime: () => void
   onOpenSettings: () => void
   onDay: (day: Day) => void
   onRecords: () => void
-  copy?: TodayCopy
-  flowRows?: FlowRow[]
-  dial?: boolean
+  weekFallback?: ReactNode
+  copy: TodayCopy
+  flowRows: FlowRow[]
+  dial: boolean
   stageTone?: 'success' | 'pending' | 'danger' | 'muted'
-  action?: { label: string; onClick: () => void }
-  actionError?: string | null
-  dialNow?: string
+  dialNow: string
   dialExpected?: string
   flowNow?: string
 }) {
   const today = days[6]
 
   if (!today) return null
-
-  if (!account) {
-    return (
-      <div className="d-container d-today-page">
-        <div className="d-empty-wrap">
-          <p className="d-date">
-            <time dateTime={today.key}>
-              {today.month}月{today.date}日 · {today.weekday}
-            </time>
-          </p>
-          <EmptyState
-            icon="checkCircle"
-            title="尚未绑定校园账号"
-            body="当前未绑定账号，自动签到未启用。绑定后每日将在可签到窗口内按设定时间自动签到。"
-            actionLabel="绑定校园账号"
-            onAction={onBind}
-          />
-        </div>
-      </div>
-    )
-  }
 
   return (
     <div className="d-container d-today-page">
@@ -462,31 +372,28 @@ export function LedgerToday({
             fail={fail}
             today={today}
             account={account}
-            recoveredAt={recoveredAt}
             onReceipt={onReceipt}
             onAction={onAction}
+            actionBusy={actionBusy}
             onAttempts={onAttempts}
+            recovery={recovery}
             onEditTime={onEditTime}
             copy={copy}
             dial={dial}
             stageTone={stageTone}
-            action={action}
-            actionError={actionError}
             dialNow={dialNow}
             dialExpected={dialExpected}
           />
-          <Week days={days} onDay={onDay} onAll={onRecords} />
+          {weekFallback ?? <Week days={days} onDay={onDay} onAll={onRecords} />}
         </div>
 
         <aside className="d-today-rail" aria-label="执行动态与账号">
           <DayFlow
             state={state}
             fail={fail}
-            preferred={account.todayPreferred ?? account.preferred}
-            windowRange={account.window}
-            recoveredAt={recoveredAt}
             rows={flowRows}
-            statusLabel={state === 'waiting' ? copy?.label : undefined}
+            statusLabel={copy.badge ?? (state === 'waiting' ? copy.label : undefined)}
+            statusTone={copy.badgeTone}
             nowTime={flowNow}
           />
 
@@ -511,9 +418,6 @@ export function LedgerToday({
               <Icon name="chevronRight" size={16} className="d-icon" />
               <span className="d-sr-only">，查看账号详情</span>
             </button>
-            {!copy && account.status === 'paused_user' && state === 'waiting' ? (
-              <p className="d-account-panel__note">今日已排入队列。暂停自动签到将于明天生效。</p>
-            ) : null}
             <div className="d-account-panel__foot">
               <button type="button" className="d-inline-act" onClick={onEditTime}>
                 <Icon name="clock" size={16} className="d-icon" />
@@ -525,7 +429,7 @@ export function LedgerToday({
               </button>
             </div>
           </section>
-          <WeekRhythm days={days} />
+          {weekFallback ? null : <WeekRhythm days={days} />}
         </aside>
       </div>
     </div>

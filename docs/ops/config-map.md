@@ -90,8 +90,10 @@
 webhook，custom 仅 https 且经 SSRF 白名单与解析复核），
 `YIBAN_WEBHOOK_SECRET` 是出口凭据（SendKey 或完整 URL，不进日志、
 审计与错误文本），`YIBAN_WEBHOOK_COOLDOWN_SEC`（0=不节流）与
-`YIBAN_WEBHOOK_DAILY_MAX`（0=不限额）控制同题节流与日额度；额度单源
-在通知账本（只有真发成功才占用）。关闭或密钥为空时通知的 webhook
+`YIBAN_WEBHOOK_DAILY_MAX`（0=不限额）控制同题节流与日额度。webhook 是部署者级的
+单一出口，该上限按业务日统计**整条通道**的已发送量，用来镜像第三方通道
+（如 Server酱免费版 5 条/天）的日配额，不是按用户计；部署者应按自己通道的
+实际额度设置。额度单源在通知账本（只有真发成功才占用，失败不计数）。关闭或密钥为空时通知的 webhook
 账本行记 `skipped(webhook_not_configured)`，测试推送回 409。
 旧线的 `YIBAN_NOTIFY_*` 键 Go 侧不读，不迁移。
 
