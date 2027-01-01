@@ -34,12 +34,13 @@ go run ./tools/logfield -root .
 # PostgreSQL e2e visibility. Without a DSN the suite skips, and a
 # skipped suite is not a pass: say so on stdout. With a DSN the suite must
 # actually run, and the top-level pass count must reach the P1 minimum.
-# 阈值口径（两平台各自按实测设定，2027-01-01）：
+# 阈值口径（2027-01-01 真库实测；阈值 = 不低于实测 × 0.97 的最小整数）：
 # - Windows：本地真库实测 pg 239、auth 317、cmd/cli 105 个顶层 PASS（cmd/cli 有
 #   78 个上层用例显性 SKIP：依赖 POSIX 权限位与 bash 语义、缺 pg_dump/psql、
-#   容器 e2e），阈值取 232 / 308 / 102。
+#   容器 e2e）→ 232 / 308 / 102。
 # - Linux（WSL，与 CI 同平台）：真库实测 pg 239、auth 317、cmd/cli 182 个顶层
-#   PASS（仅容器 e2e SKIP），阈值按实测 × 0.97 向下取整为 231 / 307 / 176。
+#   PASS（仅容器 e2e SKIP）→ 232 / 308 / 177。
+# pg 与 auth 两平台实测数相同（239/317），阈值统一 232/308；cmd/cli 按平台区分。
 # 少于阈值说明整段没跑或大面跳过，不是绿。
 run_pg_e2e() {
   local label="$1"
@@ -65,16 +66,18 @@ run_pg_e2e() {
   echo "$label e2e: $pass top-level tests passed."
 }
 
-# 阈值按平台区分：Windows 与 Linux 的实测数与取整结果不同（见上方口径）。
+# 阈值按包与平台区分：pg/auth 两平台统一 232/308；cmd/cli 按平台 102/177。
 min_pass_for() {
   local label="$1"
-  case "$(go env GOOS):$label" in
-    windows:pg) echo 232 ;;
-    windows:auth) echo 308 ;;
-    windows:cli) echo 102 ;;
-    *:pg) echo 231 ;;
-    *:auth) echo 307 ;;
-    *:cli) echo 176 ;;
+  case "$label" in
+    pg) echo 232 ;;
+    auth) echo 308 ;;
+    cli)
+      case "$(go env GOOS)" in
+        windows) echo 102 ;;
+        *) echo 177 ;;
+      esac
+      ;;
     *)
       echo "verify.sh: unknown e2e label: $label" >&2
       exit 2
