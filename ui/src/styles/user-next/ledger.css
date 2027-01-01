@@ -74,7 +74,52 @@
    只命中外层（同一节点带 .sl-page）：内层 .d-container 自带 40px。
    页脚本身已带 --nav-clear 让位，这里只补到 92px＝胶囊 76px + 16px 净空。 */
 .sl-scope .sl-page.d-today-page {
+  padding-top: 0;
   padding-bottom: calc(var(--sl-nav-clear) - 12px);
+}
+
+.sl-scope .sl-page > .d-today-page {
+  padding-block: 0;
+}
+
+/* 用当天状态色区分主卡，时间、窗口与回执仍由同一套组件展示。 */
+.sl-scope .d-stage__wash {
+  background: linear-gradient(112deg, var(--c-surface) 24%, var(--tone-soft));
+}
+
+.sl-scope .d-hero__time {
+  font-family: var(--un-font-sans);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+
+.sl-scope .d-tone--success .d-hero__acts .d-btn--subtle {
+  color: var(--un-c-surface);
+  background: var(--tone);
+}
+
+.sl-scope .d-tone--success .d-hero__acts .d-btn--subtle:hover {
+  background: color-mix(in srgb, var(--tone) 82%, var(--c-ink));
+}
+
+.sl-scope .d-week .d-day.is-today {
+  background: var(--un-blue-soft);
+  color: var(--un-blue);
+}
+
+@media (min-width: 375px) and (max-width: 640px) and (min-height: 721px) {
+  .sl-scope .d-stage.d-tone--success .d-specs {
+    grid-template-columns: 1fr 1.1fr 1fr;
+  }
+
+  .sl-scope .d-stage.d-tone--success .d-spec:nth-child(3) {
+    grid-column: auto;
+    border-top: 0;
+  }
+
+  .sl-scope .d-stage.d-tone--success .d-spec {
+    padding-inline: 8px;
+  }
 }
 
 /* 底部让位只保留一处：壳的 .un-main 再垫一次会在移动端叠出 200px 死白，
@@ -98,14 +143,6 @@
 /* 中文没有空格，13px 下行宽会把「平台」拆开：两句各自成块，只在句间断行 */
 .sl-scope .sl-page .d-today-page__sent {
   white-space: nowrap;
-}
-
-/* 短屏首屏要同时给顶栏和胶囊留白：顶部收到 4px，主卡底到胶囊才有 20px 以上。
-   常规移动（高 >720）不动，那里 16px 顶距是页面呼吸。 */
-@media (max-width: 959px) and (max-height: 720px) {
-  .sl-scope .sl-page.d-today-page {
-    padding-top: 4px;
-  }
 }
 
 /* 移动端页脚是两行，滚底净空按 24px 给；1440×1000 要零滚动，只能留 16px。
@@ -641,8 +678,50 @@
   padding-right: 10px;
 }
 
+/* 窄屏在一行展示整周，保持纵向点击空间。 */
+@media (max-width: 380px) {
+  .sl-scope .d-week__row {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    contain: none;
+  }
+
+  .sl-scope .d-day__foot {
+    font-size: 11px;
+  }
+}
+
 /* 已签到时，时间和窗口已在回执中列明。手机首屏优先留给七日选日。 */
 @media (max-width: 640px) {
+  /* 手机用轻量回执印记，给七日记录保留首屏空间。 */
+  .sl-scope .d-tone--success .d-stage__wash::before,
+  .sl-scope .d-tone--success .d-stage__wash::after {
+    content: "";
+    position: absolute;
+    top: 68px;
+    right: 14%;
+    transform: translate(50%, -50%);
+  }
+
+  .sl-scope .d-tone--success .d-stage__wash::before {
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--tone) 14%, transparent);
+    box-shadow: 0 0 0 12px color-mix(in srgb, var(--tone) 6%, transparent),
+                0 0 0 28px color-mix(in srgb, var(--tone) 4%, transparent);
+  }
+
+  .sl-scope .d-tone--success .d-stage__wash::after {
+    width: 22px;
+    height: 12px;
+    border: solid var(--tone);
+    border-width: 0 0 3px 3px;
+    transform: translate(50%, -70%) rotate(-45deg);
+  }
+
   .sl-scope .d-today-page .d-stage.d-tone--success .d-stage__dial {
     display: none;
   }
