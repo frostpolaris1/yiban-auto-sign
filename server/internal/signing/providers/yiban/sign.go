@@ -2,10 +2,13 @@ package yiban
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/signing/contract"
@@ -125,8 +128,16 @@ func (c *Client) SubmitSignIn(ctx context.Context, accountID string, cred contra
 		setAppHeaders(req)
 		addCSRF(req, csrf)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		var wroteHeaders atomic.Bool
+		trace := &httptrace.ClientTrace{
+			WroteHeaders: func() { wroteHeaders.Store(true) },
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 		resp, data, err := c.do(client, req)
 		if err != nil {
+			if wroteHeaders.Load() {
+				return errors.Join(contract.ErrSubmitUnconfirmed, err)
+			}
 			return err
 		}
 		if wafBlocked(string(data)) {
