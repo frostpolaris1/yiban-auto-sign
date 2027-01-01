@@ -225,14 +225,15 @@ func latestByAccountDay(rows []coreschedule.CalendarTaskRow) (map[dayKey]coresch
 // bucket 把任务状态归一到日历四桶。
 // 终态常量只从 core/status 取；其余一律 unknown。
 func bucket(row coreschedule.CalendarTaskRow) string {
-	switch corestatus.TaskState(row.State) {
+	// 关窗等原因也会让未确认的提交以 skipped 结束。
+	state := corestatus.TaskState(row.State)
+	if (state == corestatus.TaskFailed || state == corestatus.TaskSkipped) && row.Result == "submit_unconfirmed" {
+		return coreschedule.CalendarUnknown
+	}
+	switch state {
 	case corestatus.TaskSuccess:
 		return string(corestatus.TaskSuccess)
 	case corestatus.TaskFailed:
-		// 任务已结束，但平台可能已受理，不能据此判为漏签。
-		if row.Result == "submit_unconfirmed" {
-			return coreschedule.CalendarUnknown
-		}
 		return string(corestatus.TaskFailed)
 	case corestatus.TaskSkipped:
 		return string(corestatus.TaskSkipped)

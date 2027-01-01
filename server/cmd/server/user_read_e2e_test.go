@@ -64,6 +64,12 @@ func (e *w2cEnv) seedTask(accountID, schoolTaskID, day string, state corestatus.
 }
 
 func TestCalendarUnconfirmedIsNotAMissedSign(t *testing.T) {
+	for _, state := range []corestatus.TaskState{corestatus.TaskFailed, corestatus.TaskSkipped} {
+		t.Run(string(state), func(t *testing.T) { checkCalendarUnconfirmed(t, state) })
+	}
+}
+
+func checkCalendarUnconfirmed(t *testing.T, state corestatus.TaskState) {
 	e := w2cNewEnv(t)
 	day := userReadDay(t, clock.BusinessDay(clock.System{}.Now(), userReadLoc()), -1)
 	user := e.user("user-read-range-u1@example.com", coreauth.RoleUser)
@@ -72,7 +78,7 @@ func TestCalendarUnconfirmedIsNotAMissedSign(t *testing.T) {
 	task := e.schoolTask(school.ID, "晨签")
 	acct := e.account(school.ID, user.ID, "13800000001")
 	at := userReadAt(t, day, 6, 35, 0)
-	e.seedTask(acct, task, day, corestatus.TaskFailed, 1, at, at)
+	e.seedTask(acct, task, day, state, 1, at, at)
 	if _, err := e.db.Exec(e.ctx, "UPDATE sign_tasks SET result = 'submit_unconfirmed' WHERE account_id = $1::uuid", acct); err != nil {
 		t.Fatal(err)
 	}

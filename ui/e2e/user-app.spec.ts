@@ -1314,7 +1314,7 @@ test('today facts never offer retry without matching diagnostics', async ({ page
     diagnostics: [],
   })
   await page.goto('/app')
-  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  await expect(page.locator('.d-status-pill')).toHaveText('签到结果待核对')
   await expect(page.locator('.d-stage')).not.toContainText(/再试一次|自动重试|超时/)
   await expect(page.getByRole('button', { name: '查看今日记录' })).toBeVisible()
 })
@@ -1345,6 +1345,7 @@ for (const [state, expected] of [
     await mockUserAppApi(page, {
       role: 'user',
       signStatus: [{ ...USER_SIGN_STATUS[0], state, run_at: null }],
+      diagnostics: state === 'skipped' ? [{ ...USER_DIAGNOSTICS[0], state, run_at: null, result: 'window_closed' }] : [],
     })
     await page.goto('/app')
     await expect(page.locator('.d-status-pill')).toHaveText(expected)
@@ -1447,7 +1448,7 @@ test('today facts reject retry advice from an earlier attempt', async ({ page })
     diagnostics: [{ ...USER_DIAGNOSTICS[0], state: 'failed', result: '', suggestion: 'retry_now' }],
   })
   await page.goto('/app')
-  await expect(page.locator('.d-status-pill')).toHaveText('今日未签到')
+  await expect(page.locator('.d-status-pill')).toHaveText('签到结果待核对')
   await expect(page.locator('.d-hero__acts')).toContainText('查看今日记录')
   await expect(page.locator('.d-stage')).not.toContainText('再试一次')
 })
@@ -2624,14 +2625,20 @@ test.describe('mobile journey continuity', () => {
 })
 
 
-for (const hour of ['07', '20']) {
-  test('unconfirmed submission stays uncertain at ' + hour, async ({ page }) => {
+for (const [hour, state, stale] of [
+  ['07', 'failed', false],
+  ['20', 'failed', false],
+  ['07', 'failed', true],
+  ['20', 'skipped', true],
+  ['07', 'skipped', false],
+] as const) {
+  test('unconfirmed submission stays uncertain at ' + hour + ' ' + state + ' stale=' + stale, async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-11-11T' + hour + ':30:00+08:00'))
     await mockUserAppApi(page, {
       role: 'user',
-      signStatus: [{ ...USER_SIGN_STATUS[0], state: 'failed' }],
-      diagnostics: [{ ...USER_DIAGNOSTICS[0], state: 'failed', result: 'submit_unconfirmed',
-        next_retry_at: null, suggestion: hour === '07' ? 'retry_now' : 're_arm' }],
+      signStatus: [{ ...USER_SIGN_STATUS[0], state, stale }],
+      diagnostics: [{ ...USER_DIAGNOSTICS[0], state, result: 'submit_unconfirmed',
+        next_retry_at: null, suggestion: state === 'skipped' ? 'wait' : hour === '07' ? 'retry_now' : 're_arm' }],
     })
     await page.goto('/app')
     await expect(page.locator('.d-status-pill')).toHaveText('签到结果待核对')

@@ -40,15 +40,19 @@ export function todayFacts(
     : parseTodayState(item.state) ?? 'unknown'
   const stale = !!item && (status.isError || item.stale)
   const detail = diagnostics.data
-  const diagnostic = !stale && !diagnostics.isError && detail && sameDay(detail.updated_at)
+  const matched = !diagnostics.isError && detail && sameDay(detail.updated_at)
     ? detail.items.find((row) => row.account_id === accountId && row.state === state &&
         row.run_at === item?.run_at && row.account_status === account?.status && item?.account_status === account?.status)
     : undefined
-  const unconfirmed = state === 'failed' && diagnostic?.result === 'submit_unconfirmed'
+  // 终态也会过期。匹配的未确认结果仍可提示核对，但过期建议不能恢复写操作。
+  const diagnostic = stale ? undefined : matched
+  const terminal = state === 'failed' || state === 'skipped'
+  const unconfirmed = terminal && matched?.result === 'submit_unconfirmed'
+  const needsCheck = terminal && (!matched || unconfirmed)
   const label = {
     loading: '加载中', error: '状态暂不可用', unknown: '暂无法确认', empty: '今日暂无任务',
-    pending: '待执行', running: '签到中', skipped: '今日未执行',
-    failed: unconfirmed ? '签到结果待核对' : '今日未签到', success: '今日已签到',
+    pending: '待执行', running: '签到中', skipped: needsCheck ? '签到结果待核对' : '今日未执行',
+    failed: needsCheck ? '签到结果待核对' : '今日未签到', success: '今日已签到',
   }[state]
   const active = account?.status === 'active' && account.deleted_at === null
   // 服务端也为首次排队提供未来的 run_at。已有尝试且重新入队才称为重试。
@@ -58,7 +62,7 @@ export function todayFacts(
   const plan = state === 'failed' ? diagnostic?.next_retry_at
     : requeued && runAt && (diagnostic?.next_retry_at === runAt ||
         (!diagnostic?.next_retry_at && Date.parse(runAt) <= now.getTime())) ? runAt : null
-  const retryAt = active && !unconfirmed && !closed && plan &&
+  const retryAt = active && !needsCheck && !closed && plan &&
     diagnostic?.suggestion !== 're_arm' && diagnostic?.suggestion !== 'contact_admin' &&
     sameDay(plan) && !windowEnded(pref, new Date(plan)) ? plan : null
   const futureRetry = retryAt && Date.parse(retryAt) > now.getTime() ? formatClock(retryAt) : null
@@ -68,7 +72,7 @@ export function todayFacts(
     : futureRetry ? futureRetry + ' 计划重试'
     : state === 'pending' && !retryAt ? '已排队' : '排期待确认'
   return {
-    state, label, stale, diagnostic, unconfirmed, next, retryAt, futureRetry, closed,
+    state, label, stale, diagnostic, needsCheck, unconfirmed, next, retryAt, futureRetry, closed,
     reportedStatus: status.isError ? undefined : item?.account_status,
     runAt: state === 'unknown' || state === 'empty' ? null : item?.run_at ?? null,
   }

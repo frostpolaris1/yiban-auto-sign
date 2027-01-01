@@ -216,7 +216,7 @@ export function TodayPage() {
     : resumeMutation.isError && resumeMutation.variables.key === attemptKey && recovery?.action === 'resume'
       ? pauseErrorText(resumeMutation.error) : null
   const dialVisible = lifecycle === 'live' && ledgerState !== 'waiting' && actualText !== '—' &&
-    !!windowText && !!chosenText && !facts.stale && !facts.unconfirmed &&
+    !!windowText && !!chosenText && !facts.stale && !facts.needsCheck &&
     (!recovery || fail === 'missed' || (recovery.action === 'retry' && !hasRetryAt))
   const stageTone = recovery?.tone ?? (lifecycle === 'deleted' ? 'muted' : undefined)
   const advice = recovery?.body ?? ''
@@ -286,7 +286,7 @@ export function TodayPage() {
     if (todayState === 'failed') {
       // 多账号异常由上方处理方式说明，不能代选一个账号执行写操作。
       return {
-        label: facts.label, failTitle: '本次签到未成功', failBody: '请先联系管理员核对签到账号。',
+        label: facts.label, failTitle: facts.needsCheck ? facts.label : '本次签到未成功', failBody: '请先联系管理员核对签到账号。',
         failNote: '暂时无法重试', failAction: '查看今日记录', nextSummary: '待确认',
       }
     }
@@ -325,8 +325,9 @@ export function TodayPage() {
   const statusFor = (key: string): DayStatus => {
     if (key === today) {
       if (todayState === 'success') return 'signed'
+      if (facts.needsCheck) return 'pending'
       if (todayState === 'skipped') return 'skipped'
-      if (todayState === 'failed') return closed && !facts.unconfirmed ? 'missed' : 'pending'
+      if (todayState === 'failed') return closed ? 'missed' : 'pending'
       return todayState === 'empty' ? 'none' : 'pending'
     }
     const row = calendarByDay.get(key)
@@ -368,8 +369,8 @@ export function TodayPage() {
     if (todayState === 'pending' && facts.retryAt) {
       rows.push({ time: nextRetryText, title: hasRetryAt ? '计划自动重试' : '原计划重试',
         detail: hasRetryAt ? '等待执行' : '等待新回执', tone: 'pending', current: true })
-    } else if (facts.unconfirmed) {
-      rows.push({ time: actualText, title: '提交结果未确认', detail: '请到易班核对', tone: 'muted', current: true })
+    } else if (facts.needsCheck) {
+      rows.push({ time: actualText, title: '签到结果待核对', detail: '请到易班核对', tone: 'muted', current: true })
     } else if (todayState === 'failed') {
       rows.push({
         time: actualText,
