@@ -348,6 +348,9 @@ test('invariant 9: each group carries its own column head, and a failed row pair
   const failedRow = page.locator('[data-queue-group="failed"] [data-task-id="q-task-fail-1"]')
   await expect(failedRow).toContainText('凭据无效')
   await expect(failedRow).toContainText('credential_invalid')
+  const advice = failedRow.locator('.q-reason-hint')
+  await expect(advice).toBeVisible()
+  expect(await advice.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
 
   // 负向：空组不渲染列头，避免空表头孤悬
   await page.unrouteAll({ behavior: 'ignoreErrors' })

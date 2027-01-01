@@ -430,11 +430,8 @@ export function QueueView() {
   return (
     <div className="q-page">
       <header className="q-header">
-        <span className="eyebrow q-header-eyebrow">今日 · 待办</span>
         <div className="q-header-row">
-          <h1 className="hero-title q-header-title">
-            今日 <span className="accent">待办</span>
-          </h1>
+          <h1 className="hero-title q-header-title">今日待办</h1>
           <div className="q-header-actions">
             {!SHOWCASE ? (
               <span className="q-live-pill" role="status">
@@ -459,14 +456,13 @@ export function QueueView() {
             >
               <Icon
                 name="refreshCw"
-                size={13}
+                size={16}
                 className={refreshingAny ? 'q-spin' : undefined}
               />
               {refreshingAny ? '刷新中…' : '刷新'}
             </Button>
           </div>
         </div>
-        <p className="hero-sub q-header-sub">账号审核、失败重试与未签处理。</p>
       </header>
 
       {!SHOWCASE && live.status !== 'live' ? (
@@ -687,7 +683,7 @@ export function QueueView() {
         id="queue-group-failed"
         groupKey="failed"
         title="今日失败"
-        description="终态失败，可重试"
+        description="先查看原因，再决定是否重试"
         tone="danger"
         pulse={failedRows.length > 0}
         badgeCount={

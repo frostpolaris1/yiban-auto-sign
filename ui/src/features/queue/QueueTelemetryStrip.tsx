@@ -106,7 +106,7 @@ export function QueueTelemetryStrip({
               ? '暂无失败'
               : failedPartial
                 ? '还有更多'
-                : '可一键重试'}
+                : '查看失败原因'}
         </div>
       </button>
 

@@ -32,11 +32,6 @@
   }
 }
 
-.q-header-eyebrow {
-  display: block;
-  margin-bottom: 2px;
-}
-
 .q-header-row {
   display: flex;
   align-items: center;
@@ -50,12 +45,6 @@
   font-family: inherit;
   font-size: var(--text-2xl);
   line-height: var(--leading-2xl);
-}
-
-.q-header-sub {
-  margin: 0;
-  font-size: var(--text-base);
-  line-height: var(--leading-base);
 }
 
 .q-header-actions {
@@ -661,6 +650,7 @@
   transition: background-color var(--motion-fast) var(--ease-out);
 }
 
+.q-row:focus-within,
 .q-row:hover {
   background: var(--bg-hover);
 }
@@ -731,9 +721,8 @@
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
   color: var(--t-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .q-phone {
@@ -964,7 +953,7 @@
   pointer-events: none;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 640px) {
   .q-modal-anim {
     transform: none;
   }
@@ -1202,19 +1191,9 @@
     gap: var(--section-gap);
   }
 
-  /* 移动顶栏已展示当前页名，隐藏重复眉标以对齐 .hero 骨架 */
-  .q-header-eyebrow {
-    display: none;
-  }
-
   .q-header-title {
     font-size: var(--text-2xl);
     line-height: 32px;
-  }
-
-  .q-header-sub {
-    font-size: var(--text-xs);
-    line-height: var(--leading-xs);
   }
 
   .q-live-pill,
@@ -1346,13 +1325,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .q-row,
   .q-drawer-anim,
   .q-modal-anim,
   .q-row-error,
   .app-drawer-backdrop,
   .app-modal-backdrop {
-    transform: none;
-    translate: none;
-    transition-duration: 80ms;
+    /* Keep the positioning transform that centers desktop dialogs. */
+    transition-duration: 0s;
   }
 }
