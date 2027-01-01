@@ -83,7 +83,7 @@ func TestRateLimitDeviceRefreshUsesGenericBucketE2E(t *testing.T) {
 		cfg.RegisterIPLimit = 0
 	}, nil)
 	owner := w2dSeedUser(t, e, "rl-device@example.com", "owner-pass-42", coreauth.RoleUser)
-	account := ux8SeedAccount(t, e, owner.ID, "13800000017")
+	account := ux8SeedAccount(t, e, owner.ID, "13800000007")
 	client := u1FreshClient(t)
 	session := u1LoginOn(e, client, "rl-device@example.com", "owner-pass-42")
 	path := "/api/accounts/" + account.ID + "/device-refresh"

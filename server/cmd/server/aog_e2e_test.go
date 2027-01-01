@@ -326,7 +326,7 @@ func TestAOGModelEditDoesNotRecoverCredentialError(t *testing.T) {
 	admin := e.user("aog-model-admin@example.com", coreauth.RoleAdmin)
 	school := e.school("aog-model")
 	e.bind(admin.ID, school.ID)
-	id := e.account(school.ID, owner.ID, "13800000042")
+	id := e.account(school.ID, owner.ID, "13800000005")
 	aogSetAccount(t, e, id, string(coreaccount.StatusCredentialError), "", admin.ID)
 
 	got := aogPatch(t, e, id, map[string]any{"phone_model": "Pixel 9"}, e.login(owner))
@@ -341,7 +341,7 @@ func TestAOGModelEditDoesNotRecoverCredentialError(t *testing.T) {
 	}
 
 	// 保留 rejected 重提语义：被拒账号只改机型仍回 pending 重提。
-	rejectedID := e.account(school.ID, owner.ID, "13800000043")
+	rejectedID := e.account(school.ID, owner.ID, "13800000006")
 	aogSetAccount(t, e, rejectedID, string(coreaccount.StatusRejected), "资料不全", admin.ID)
 	reopened := aogPatch(t, e, rejectedID, map[string]any{"phone_model": "Pixel 10"}, e.login(owner))
 	if reopened.Status != string(coreaccount.StatusPending) {
