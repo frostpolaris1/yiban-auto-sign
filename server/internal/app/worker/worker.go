@@ -458,6 +458,11 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 		s.logOutcome(ctx, task, stageDiscovery, contract.OutcomeTransient, attemptBudgetReason)
 		return false, s.settleOutcome(ctx, task, win, contract.OutcomeTransient, attemptBudgetReason, s.deps.Clock.Now().Sub(attemptStart), contract.RetryAdvice{})
 	}
+	// 发现/定位/选图可能耗时到窗口关闭：Sign 前用当前时刻再判一次，
+	// 关窗后不再发任何平台请求（与入口关窗同口径）。
+	if win.Closed(s.deps.Clock.Now()) {
+		return false, s.finish(ctx, task, corestatus.TaskSkipped, "window_closed")
+	}
 
 	result, err := s.deps.Signer.Sign(attemptCtx, contract.SignRequest{
 		AttemptID:  attemptID(task),

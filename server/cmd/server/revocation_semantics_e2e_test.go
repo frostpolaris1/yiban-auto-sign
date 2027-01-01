@@ -18,11 +18,12 @@ import (
 	"time"
 
 	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
+	coreclock "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
 )
 
 func seedResetToken(t *testing.T, e *authEnv, userID, token string) time.Time {
 	t.Helper()
-	now := time.Now().UTC()
+	now := coreclock.System{}.Now().UTC()
 	if _, err := e.resets.Create(e.ctx, coreauth.NewPasswordReset{
 		UserID:    userID,
 		TokenHash: coreauth.HashToken(token),
