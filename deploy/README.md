@@ -587,6 +587,10 @@ cloudflared tunnel route dns yiban <你的域名>     # 给域名加隧道记录
 tunnel: <TUNNEL_UUID>
 credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
 ingress:
+  # 运维指标不对外：在隧道入口直接拒绝（部署面是主控，应用层白名单是纵深）。
+  - hostname: <你的域名>
+    path: ^/metrics$
+    service: http_status:403
   - hostname: <你的域名>
     service: http://127.0.0.1:47183   # 应用监听地址：回环回源
   - service: http_status:404          # 兜底项必带，否则配置校验失败
@@ -647,6 +651,8 @@ server {
     # 缺 CF-Connecting-IP＝绕过 CDN 的直连。注意：该头可伪造，此条只防误连与
     # 裸扫描；真正的防线是上面的防火墙白名单或下面的 Authenticated Origin Pulls。
     if ($http_cf_connecting_ip = "") { return 444; }
+    # 运维指标不对外：反代层显式拒绝（主控），不依赖应用层网段白名单。
+    location = /metrics { return 403; }
     location / {
         proxy_pass http://127.0.0.1:47183;
         # Host 必须透传公网域名：缺 Sec-Fetch-Site 的客户端走服务端兜底同源判据
@@ -665,6 +671,11 @@ Caddyfile 等价（`handle` 顺序：先拒直连，再回源）：
 
 ```caddyfile
 <你的域名> {
+	# 运维指标不对外：反代层显式拒绝（主控）。
+	@metrics path /metrics
+	handle @metrics {
+		respond "forbidden" 403
+	}
 	@no-cf {
 		not header CF-Connecting-IP *
 	}
@@ -762,6 +773,7 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 | `YIBAN_UI_DIR` | 前端产物目录（含 `index.html`） | 空：只提供 API |
 | `YIBAN_DOCS_DIR` | 合规文档目录（`CHANGELOG.md`、`USER_AGREEMENT.md`、`PRIVACY_POLICY.md`） | 空或文件缺失：`/api/changelog` 回「暂无更新日志」，`/terms` 与 `/privacy` 回占位页 |
 | `YIBAN_TRUSTED_PROXIES` | 可信代理 IP/CIDR，逗号分隔 | 空：不信任转发头（compose 默认 `172.16.0.0/12,127.0.0.1`） |
+| `YIBAN_METRICS_ALLOWED_CIDRS` | `/metrics` 应用层允许来源网段（逗号分隔 CIDR）；网段外一律 404，空=全部拒绝，非法值启动失败 | 回环 + RFC1918 + 链路本地 + ULA |
 | `YIBAN_PHOTO_DIR` | 照片目录 | `data/photos` |
 | `YIBAN_AUDIT_ANCHOR_FILE` | 库外审计锚点文件（append-only，0600） | 空：巡检端点不做锚点比对 |
 | `YIBAN_TURNSTILE_MODE` / `_SITE_KEY` / `_SECRET` | 公开注册的人机验证（auto/off/log/on）；两把密钥成对设置，开启时 CSP 放开 Cloudflare 源 | `auto`：缺密钥即关闭 |
@@ -937,11 +949,18 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 
 ### 6.3 指标端点（/metrics：同机 cron 抓取与阈值告警）
 
-**端点。** `GET /metrics` 输出 Prometheus 文本格式，属运维面、**不进契约**：
-免会话（路由登记为公开路径），不出现在 OpenAPI 里。进程缺省只监听回环
-（裸机 `127.0.0.1:47183`，容器发布 `127.0.0.1:8080`），指标面天然仅本机可达；
-**反向代理不要透传 `/metrics`**（§5 的转发面即不含它）。未配置数据库时
-端点仍服务：只缺队列积压四表（没有库就没有水位可读），计数与直方图照常。
+**端点与边界。** `GET /metrics` 输出 Prometheus 文本格式，属运维面、**不进契约**：
+免会话（路由登记为公开路径），不出现在 OpenAPI 里。
+**主控是部署面**：§5 的三个片段（Tunnel ingress、nginx、Caddy）都显式拒绝
+`/metrics`（403），按模板部署时公网读不到指标；
+**应用层网段白名单是纵深**：`GET /metrics` 只放行 `YIBAN_METRICS_ALLOWED_CIDRS`
+内的来源（默认回环 + RFC1918 + 链路本地 + ULA），其余一律 404；来源判定走
+可信代理解析（配了 `YIBAN_TRUSTED_PROXIES` 时取真实客户端 IP，否则只看直连
+对端、忽略转发头）。经反代/隧道进来的请求对端是回环，应用层分不出来，
+所以反代片段才是主控。**应用端口不得直接对外**：裸机只绑回环
+（`127.0.0.1:47183`），容器只把宿主端口发布到回环，防火墙不放行应用端口。
+未配置数据库时端点仍服务：只缺队列积压四表（没有库就没有水位可读），
+计数与直方图照常。
 
 **指标族（前缀 `yiban_`）。**
 

@@ -209,7 +209,8 @@ func (s *buildState) buildEngine() (http.Handler, error) {
 		ServiceFree:     cfg.ServiceFree,
 		// /metrics 是运维端点，不进契约：entry 只接 http.Handler，
 		// 不 import prometheus（守卫测试钉住导入面）。
-		Metrics: mx.Handler(),
+		Metrics:      mx.Handler(),
+		MetricsAllow: s.metricsAllow,
 	})
 	if err != nil {
 		return nil, err

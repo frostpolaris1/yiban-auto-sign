@@ -155,3 +155,18 @@ func TestPublicOrigin(t *testing.T) {
 		}
 	}
 }
+
+// /metrics 来源白名单里出现非法 CIDR 必须让启动失败，不静默忽略。
+func TestBuildRejectsBadMetricsAllowlist(t *testing.T) {
+	cfg := &config.Config{Env: "development", MetricsAllowedCIDRs: "not-a-cidr"}
+	stack, err := Build(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil {
+		if stack != nil {
+			stack.Close()
+		}
+		t.Fatal("非法 /metrics 白名单必须让启动失败")
+	}
+	if !strings.Contains(err.Error(), "metrics allowed cidrs") {
+		t.Fatalf("启动错误未点名 /metrics 白名单: %v", err)
+	}
+}

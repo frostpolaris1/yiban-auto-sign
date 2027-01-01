@@ -219,3 +219,6 @@ func NormalizeAccountKey(key string) string {
 
 // ErrNoTrustedProxy 是可信代理表解析失败的错误前缀。
 var ErrNoTrustedProxy = errors.New("ratelimit: invalid trusted proxy")
+
+// ErrInvalidPrefix 是通用 CIDR 列表解析失败的错误前缀。
+var ErrInvalidPrefix = errors.New("ratelimit: invalid cidr")

@@ -230,6 +230,14 @@
     "sensitive": true,
     "scope": "server"
   },
+  "YIBAN_METRICS_ALLOWED_CIDRS": {
+    "type": "string",
+    "default": "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10",
+    "group": ["安全"],
+    "doc": "/metrics 允许来源网段（逗号分隔 CIDR 或裸 IP）：缺省为回环 + RFC1918 + 链路本地 + ULA；空串=全部拒绝（fail-closed）；非法 CIDR 即启动错误。来源判定走可信代理解析（YIBAN_TRUSTED_PROXIES），网段外一律回 404。反代/Tunnel 片段拒绝 /metrics 是主控，本键是应用层纵深",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_OFFICIAL_DOMAINS": {
     "type": "string",
     "default": "",

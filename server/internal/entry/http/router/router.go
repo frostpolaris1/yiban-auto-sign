@@ -122,6 +122,9 @@ type Options struct {
 	// 运维面不是业务契约：文本格式没有 JSON 形状，与文档页同批挂在
 	// 契约之外。为 nil 时不挂该路由（进程不提供指标面）。
 	Metrics http.Handler
+	// MetricsAllow 是允许抓取 /metrics 的来源网段。
+	// 空表即全部拒绝（fail-closed）；来源判定走可信代理解析。
+	MetricsAllow []ratelimit.Prefix
 	// OfficialDomains 是官方站点域名表（已归一化）。
 	// 空是合法形态：/site-meta 回空列表，New 在启动日志留一条 WARN。
 	OfficialDomains []string
@@ -163,6 +166,8 @@ type server struct {
 	rateLimit      *ratelimit.Guard
 	loginOrigin    string
 	trustedProxies []ratelimit.Prefix
+	// metricsAllow 是 /metrics 的来源白名单；空表即全部拒绝。
+	metricsAllow []ratelimit.Prefix
 	// docs 服务更新日志与协议页。DocsDir 为空时它只回回落文案。
 	docs *docsHandler
 	// siteMeta 是 GET /site-meta 的定型载荷：启动期一次装配，运行期只读。
@@ -212,6 +217,7 @@ func New(opts Options) (*gin.Engine, error) {
 	srv.rateLimit = opts.RateLimit
 	srv.loginOrigin = opts.LoginOrigin
 	srv.trustedProxies = opts.TrustedProxies
+	srv.metricsAllow = opts.MetricsAllow
 	srv.docs = newDocsHandler(opts.DocsDir)
 	// 公开声明面：空域名表是合法部署形态，不是错误——但必须显性可见，
 	// 否则「官方域名」声明在没人注意的配置里静默消失。
@@ -247,9 +253,10 @@ func New(opts Options) (*gin.Engine, error) {
 	engine.GET("/privacy", srv.docs.privacy)
 	engine.GET("/robots.txt", srv.docs.robots)
 	// /metrics 与文档页同批挂契约之外：Prometheus 文本不是 JSON API。
-	// 免会话见 publicPaths 登记；对外可达性由部署面收敛（仅本机回环抓取）。
+	// 免会话见 publicPaths 登记；来源网段白名单是应用层纵深
+	// （反代/Tunnel 片段拒绝是主控，见 deploy/README）。
 	if opts.Metrics != nil {
-		engine.GET("/metrics", gin.WrapH(opts.Metrics))
+		engine.GET("/metrics", srv.metricsGuard(opts.Metrics))
 	}
 	engine.GET("/site-meta", srv.serveSiteMeta)
 	if opts.UIDir != "" {

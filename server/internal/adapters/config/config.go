@@ -167,6 +167,9 @@ type Config struct {
 	// TrustedProxies 是可信代理 CIDR 表（逗号分隔）。
 	// 空表示不信任任何 X-Forwarded-For。
 	TrustedProxies string
+	// MetricsAllowedCIDRs 是 /metrics 允许来源网段（逗号分隔 CIDR）。
+	// 缺省为回环 + RFC1918 + 链路本地 + ULA；空串=全部拒绝（fail-closed）。
+	MetricsAllowedCIDRs string
 	// KDFConcurrency 是口令哈希的进程级并发上限。
 	KDFConcurrency int
 
@@ -260,6 +263,11 @@ var knownEnvs = map[string]bool{
 	"staging":     true,
 	"production":  true,
 }
+
+// DefaultMetricsAllowedCIDRs 是 YIBAN_METRICS_ALLOWED_CIDRS 未设置时的缺省白名单：
+// 回环（v4/v6）、RFC1918、IPv4 链路本地、IPv6 ULA 与链路本地。
+// 反代/Tunnel 片段拒绝 /metrics 是主控；应用层网段白名单是纵深。
+const DefaultMetricsAllowedCIDRs = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10"
 
 // DefaultTimezone 是 YIBAN_TZ 未设置时的缺省时区。
 // doctor 的时区体检与 LoadFrom 共用本常量，口径只有一份。
@@ -447,7 +455,9 @@ var (
 	keyRateCreatePerMin  = intKey{"YIBAN_RATE_CREATE_PER_MIN", 10, 1, 600}
 	keyRateCreateBurst   = intKey{"YIBAN_RATE_CREATE_BURST", 5, 1, 600}
 	keyTrustedProxies    = stringKey{"YIBAN_TRUSTED_PROXIES", ""}
-	keyKDFConcurrency    = intKey{"YIBAN_KDF_CONCURRENCY", 4, 1, 64}
+	// /metrics 来源网段白名单：空串=全部拒绝，解析失败即启动错误。
+	keyMetricsAllowedCIDRs = stringKey{"YIBAN_METRICS_ALLOWED_CIDRS", DefaultMetricsAllowedCIDRs}
+	keyKDFConcurrency      = intKey{"YIBAN_KDF_CONCURRENCY", 4, 1, 64}
 
 	// 人机验证键。站点密钥是公开值；私钥只在服务端使用；
 	// 两个 EXPECTED_* 是可选的令牌绑定期望，空表示不校验该维度。
@@ -520,6 +530,7 @@ func configSpecs() []keySpec {
 		keyRateCreatePerMin.spec(),
 		keyRateCreateBurst.spec(),
 		keyTrustedProxies.spec(),
+		keyMetricsAllowedCIDRs.spec(),
 		keyKDFConcurrency.spec(),
 		keyTurnstileSiteKey.spec(),
 		keyTurnstileSecret.spec(),
@@ -699,6 +710,7 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, err
 	}
 	cfg.TrustedProxies = strings.TrimSpace(keyTrustedProxies.read(src))
+	cfg.MetricsAllowedCIDRs = strings.TrimSpace(keyMetricsAllowedCIDRs.read(src))
 	if cfg.KDFConcurrency, err = keyKDFConcurrency.read(src); err != nil {
 		return nil, err
 	}

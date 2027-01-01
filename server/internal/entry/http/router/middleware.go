@@ -60,7 +60,8 @@ var publicPaths = map[string]struct{}{
 	"/privacy":                  {},
 	"/robots.txt":               {},
 	// /metrics 是运维抓取端点（同机 cron），不要求会话：
-	// 对外可达性由部署面收敛，见 deploy/README 运维节。
+	// 来源网段白名单在处理器前判定（网段外回 404）；
+	// 反代/Tunnel 片段拒绝是主控，见 deploy/README 运维节。
 	"/metrics":   {},
 	"/site-meta": {},
 }

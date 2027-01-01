@@ -95,6 +95,7 @@ type buildState struct {
 
 	// 只依赖配置的共享面。
 	trustedProxies   []ratelimit.Prefix
+	metricsAllow     []ratelimit.Prefix
 	guard            *ratelimit.Guard
 	mailTestThrottle *ratelimit.Throttle
 	mx               *appmetrics.Metrics
@@ -185,6 +186,12 @@ func (s *buildState) prepare() error {
 		return fmt.Errorf("assembly: trusted proxies: %w", err)
 	}
 	s.trustedProxies = trustedProxies
+	// /metrics 来源白名单：非法 CIDR 即启动失败，不静默忽略。
+	metricsAllow, err := ratelimit.ParsePrefixes(cfg.MetricsAllowedCIDRs)
+	if err != nil {
+		return fmt.Errorf("assembly: metrics allowed cidrs: %w", err)
+	}
+	s.metricsAllow = metricsAllow
 	// 限流面只依赖配置：提前构造，账号处理器与路由共用同一实例。
 	guard, err := buildRateLimit(cfg)
 	if err != nil {

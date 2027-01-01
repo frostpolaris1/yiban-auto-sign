@@ -3,7 +3,11 @@ package config
 // 入站限流与 KDF 闸的配置判据：域内接受、越界拒绝、缺省值稳定。
 // 名册与代码域的逐键相等由 registry_parity_test 覆盖；这里钉住读取行为。
 
-import "testing"
+import (
+	"net/netip"
+	"strings"
+	"testing"
+)
 
 func TestRateLimitDefaults(t *testing.T) {
 	cfg, err := LoadFrom(baseSource())
@@ -85,5 +89,44 @@ func TestRateLimitValuesAccepted(t *testing.T) {
 	}
 	if cfg.RegisterIPLimit != 0 || cfg.RegisterIPWindowSec != 3600 {
 		t.Fatalf("公开注册每 IP 桶 = %d/%d, want 0/3600", cfg.RegisterIPLimit, cfg.RegisterIPWindowSec)
+	}
+}
+
+// /metrics 来源白名单缺省覆盖回环、RFC1918、链路本地与 ULA，不含公网段。
+func TestMetricsAllowedCIDRsDefaults(t *testing.T) {
+	cfg, err := LoadFrom(baseSource())
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if cfg.MetricsAllowedCIDRs != DefaultMetricsAllowedCIDRs {
+		t.Fatalf("字节级缺省 = %q, want %q", cfg.MetricsAllowedCIDRs, DefaultMetricsAllowedCIDRs)
+	}
+	var prefixes []netip.Prefix
+	for _, part := range strings.Split(cfg.MetricsAllowedCIDRs, ",") {
+		p, err := netip.ParsePrefix(strings.TrimSpace(part))
+		if err != nil {
+			t.Fatalf("解析缺省网段 %q: %v", part, err)
+		}
+		prefixes = append(prefixes, p)
+	}
+	allowed := func(addr string) bool {
+		a := netip.MustParseAddr(addr)
+		for _, p := range prefixes {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, addr := range []string{"127.0.0.1", "::1", "10.1.2.3", "172.16.0.1",
+		"192.168.1.1", "169.254.1.1", "fc00::1", "fe80::1"} {
+		if !allowed(addr) {
+			t.Errorf("缺省白名单漏掉 %s", addr)
+		}
+	}
+	for _, addr := range []string{"203.0.113.5", "8.8.8.8", "2001:db8::1"} {
+		if allowed(addr) {
+			t.Errorf("缺省白名单错误放行公网地址 %s", addr)
+		}
 	}
 }

@@ -25,6 +25,25 @@ type Prefix = netip.Prefix
 // 裸 IP 按单机网段处理（IPv4 /32、IPv6 /128）。
 // 空串返回空表：缺省不信任任何代理。
 func ParseTrustedProxies(raw string) ([]Prefix, error) {
+	out, err := parsePrefixList(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w %v", ErrNoTrustedProxy, err)
+	}
+	return out, nil
+}
+
+// ParsePrefixes 解析逗号分隔的 CIDR 或裸 IP（与可信代理表同形状）。
+// 空串返回空表；调用方自行决定空表的语义（/metrics 白名单按全部拒绝处理）。
+func ParsePrefixes(raw string) ([]Prefix, error) {
+	out, err := parsePrefixList(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w %v", ErrInvalidPrefix, err)
+	}
+	return out, nil
+}
+
+// parsePrefixList 是两张 CIDR 表的共同解析器；错误只带原始片段。
+func parsePrefixList(raw string) ([]Prefix, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
@@ -38,14 +57,14 @@ func ParseTrustedProxies(raw string) ([]Prefix, error) {
 		if strings.Contains(part, "/") {
 			prefix, err := netip.ParsePrefix(part)
 			if err != nil {
-				return nil, fmt.Errorf("%w %q: %v", ErrNoTrustedProxy, part, err)
+				return nil, fmt.Errorf("%q: %v", part, err)
 			}
 			out = append(out, prefix.Masked())
 			continue
 		}
 		addr, err := netip.ParseAddr(part)
 		if err != nil {
-			return nil, fmt.Errorf("%w %q: %v", ErrNoTrustedProxy, part, err)
+			return nil, fmt.Errorf("%q: %v", part, err)
 		}
 		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
 	}
