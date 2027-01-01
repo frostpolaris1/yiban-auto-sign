@@ -39,60 +39,37 @@ go run ./tools/logfield -root .
 # cmd/cli 45 个顶层 PASS 来自 2026-10-27 的 yiban_test_r4c 实测。
 # 阈值取实测下方留余量（pg ≥50、auth ≥45、cmd/cli ≥20）：
 # 少于它说明整段没跑或大面跳过，不是绿。
-if [ -z "${YIBAN_TEST_DATABASE_URL:-}" ]; then
-  echo "SKIP: pg e2e did not run: YIBAN_TEST_DATABASE_URL is not set."
-else
-  pg_log="$(mktemp)"
-  if ! go test -count=1 -v ./internal/adapters/pg/ | tee "$pg_log"; then
-    rm -f "$pg_log"
+run_pg_e2e() {
+  local label="$1"
+  local pkg="$2"
+  local min_pass="$3"
+  if [ -z "${YIBAN_TEST_DATABASE_URL:-}" ]; then
+    echo "SKIP: $label e2e did not run: YIBAN_TEST_DATABASE_URL is not set."
+    return 0
+  fi
+  local log
+  log="$(mktemp)"
+  if ! go test -count=1 -v "$pkg" | tee "$log"; then
+    rm -f "$log"
     exit 1
   fi
-  pg_pass="$(grep -c '^--- PASS' "$pg_log" || true)"
-  rm -f "$pg_log"
-  if [ "$pg_pass" -lt 50 ]; then
-    echo "FAIL: pg e2e ran $pg_pass top-level tests; want at least 50." >&2
+  local pass
+  pass="$(grep -c '^--- PASS' "$log" || true)"
+  rm -f "$log"
+  if [ "$pass" -lt "$min_pass" ]; then
+    echo "FAIL: $label e2e ran $pass top-level tests; want at least $min_pass." >&2
     exit 1
   fi
-  echo "pg e2e: $pg_pass top-level tests passed."
-fi
+  echo "$label e2e: $pass top-level tests passed."
+}
 
 # Auth e2e follows the same rule: a skipped suite is not a pass.
 # The package holds the DB-backed login, logout and reset flows.
-if [ -z "${YIBAN_TEST_DATABASE_URL:-}" ]; then
-  echo "SKIP: auth e2e did not run: YIBAN_TEST_DATABASE_URL is not set."
-else
-  auth_log="$(mktemp)"
-  if ! go test -count=1 -v ./cmd/server/ | tee "$auth_log"; then
-    rm -f "$auth_log"
-    exit 1
-  fi
-  auth_pass="$(grep -c '^--- PASS' "$auth_log" || true)"
-  rm -f "$auth_log"
-  if [ "$auth_pass" -lt 45 ]; then
-    echo "FAIL: auth e2e ran $auth_pass top-level tests; want at least 45." >&2
-    exit 1
-  fi
-  echo "auth e2e: $auth_pass top-level tests passed."
-fi
-
+run_pg_e2e pg ./internal/adapters/pg/ 50
+run_pg_e2e auth ./cmd/server/ 45
 # 运维 CLI 的真库 e2e：backup/restore、create-master、对账表完整性。
 # 与 pg/auth 同形：无 DSN 打显性 SKIP 行，有 DSN 必须真的跑够数。
-if [ -z "${YIBAN_TEST_DATABASE_URL:-}" ]; then
-  echo "SKIP: cli e2e did not run: YIBAN_TEST_DATABASE_URL is not set."
-else
-  cli_log="$(mktemp)"
-  if ! go test -count=1 -v ./cmd/cli/ | tee "$cli_log"; then
-    rm -f "$cli_log"
-    exit 1
-  fi
-  cli_pass="$(grep -c '^--- PASS' "$cli_log" || true)"
-  rm -f "$cli_log"
-  if [ "$cli_pass" -lt 20 ]; then
-    echo "FAIL: cli e2e ran $cli_pass top-level tests; want at least 20." >&2
-    exit 1
-  fi
-  echo "cli e2e: $cli_pass top-level tests passed."
-fi
+run_pg_e2e cli ./cmd/cli/ 20
 
 # 符合性套件以 -v 跑一遍：未声明能力的判据会打印跳过行。
 go test -v -count=1 ./internal/signing/conformance/
