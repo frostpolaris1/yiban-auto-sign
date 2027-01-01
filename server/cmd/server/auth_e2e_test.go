@@ -767,6 +767,8 @@ func TestLoginFailureFloodDoesNotLockForgotOrRestore(t *testing.T) {
 		cfg.RateAccountBurst = 1
 		cfg.RateCreatePerMin = 1000
 		cfg.RateCreateBurst = 1000
+		cfg.RateExportPerMin = 1000
+		cfg.RateExportBurst = 1000
 	}, nil)
 	e.createUser("flood@example.com", "correct-horse")
 
