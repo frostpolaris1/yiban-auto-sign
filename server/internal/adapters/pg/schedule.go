@@ -29,11 +29,6 @@ var ErrWindowStale = coreschedule.ErrWindowStale
 // **缺依赖即报错**：引擎写状态必须带审计，不得静默跳过。
 var ErrScheduleAuditMissing = errors.New("pg: schedule repo has no audit repo")
 
-// credentialInvalidResult 是凭据错的结算结果词。
-// 与 signing/contract.OutcomeCredentialBad 同词：本层不导入 signing 包，
-// 故按字面复写，并由结算 e2e 逐字钉住。
-const credentialInvalidResult = "credential_invalid"
-
 // ScheduleRepo 是排期四表的仓储。
 // 唯一约束 (account_id, school_task_id, day) 是 CAS 判据的库级兜底：
 // 应用层条件 UPDATE 之外，重复插行必然失败。
