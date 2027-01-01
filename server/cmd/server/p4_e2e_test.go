@@ -505,6 +505,19 @@ func TestP4TimePref(t *testing.T) {
 	user := e.user("p4-pref@example.com", coreauth.RoleUser)
 	issued := e.login(user)
 
+	assertSavedOffset := func(stage string) {
+		t.Helper()
+		rec := e.do("GET", "/api/me/time-pref", nil, issued)
+		if rec.Code != 200 {
+			t.Fatalf("%s get status = %d: %s", stage, rec.Code, rec.Body.String())
+		}
+		var got oapi.TimePref
+		e.decode(rec, &got)
+		if got.OffsetMin == nil || *got.OffsetMin != 30 {
+			t.Fatalf("%s get body = %+v, want offset_min 30", stage, got)
+		}
+	}
+
 	rec := e.do("PUT", "/api/me/time-pref", map[string]any{"offset_min": 30}, issued)
 	if rec.Code != 200 {
 		t.Fatalf("set status = %d: %s", rec.Code, rec.Body.String())
@@ -515,23 +528,21 @@ func TestP4TimePref(t *testing.T) {
 		t.Fatalf("set body = %+v", pref)
 	}
 
-	rec = e.do("GET", "/api/me/time-pref", nil, issued)
-	e.decode(rec, &pref)
-	if pref.OffsetMin == nil || *pref.OffsetMin != 30 {
-		t.Fatalf("get body = %+v", pref)
-	}
+	assertSavedOffset("写入后")
 
 	// 冷却期内切换：429。
 	rec = e.do("PUT", "/api/me/time-pref", map[string]any{"offset_min": 45}, issued)
 	if rec.Code != 429 {
 		t.Fatalf("冷却期 status = %d: %s", rec.Code, rec.Body.String())
 	}
+	assertSavedOffset("冷却拒绝后")
 
 	// 粒度非法：400（校验先于冷却）。
 	rec = e.do("PUT", "/api/me/time-pref", map[string]any{"offset_min": 7}, issued)
 	if rec.Code != 400 {
 		t.Fatalf("非法粒度 status = %d: %s", rec.Code, rec.Body.String())
 	}
+	assertSavedOffset("非法粒度拒绝后")
 
 	// master 同权：/api/me/* 的偏好行按会话 userID 归属，角色不参与判定。
 	// 新 master 没有存过偏好，读回 null。
