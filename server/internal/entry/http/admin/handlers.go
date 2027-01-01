@@ -105,11 +105,23 @@ func (h *Handler) List(c *gin.Context, id oapi.SchoolID, params oapi.SchoolAdmin
 	respond.JSON(c.Writer, http.StatusOK, oapi.SchoolAdminPage{Items: items, NextCursor: page.NextCursor})
 }
 
+// requireMasterScope 角色门先于请求体与二次口令：无权用户 403、零 KDF。
+func requireMasterScope(c *gin.Context, scope corescope.Scope) bool {
+	if scope.Kind() != corescope.KindMaster {
+		fail(c, errs.New(errs.CodeForbidden, "master role is required"))
+		return false
+	}
+	return true
+}
+
 // Add 实现 POST /api/schools/{id}/admins。
 // 绑定给目标用户开通一所学校的读面，故要求二次口令。
 func (h *Handler) Add(c *gin.Context, id oapi.SchoolID, _ oapi.SchoolAdminAddParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireMasterScope(c, scope) {
 		return
 	}
 	var body oapi.SchoolAdminCreate
@@ -132,6 +144,9 @@ func (h *Handler) Add(c *gin.Context, id oapi.SchoolID, _ oapi.SchoolAdminAddPar
 func (h *Handler) Remove(c *gin.Context, id oapi.SchoolID, uid oapi.UserID, _ oapi.SchoolAdminRemoveParams) {
 	scope, actor, ok := h.principal(c)
 	if !ok {
+		return
+	}
+	if !requireMasterScope(c, scope) {
 		return
 	}
 	var body oapi.SchoolAdminRemoveRequest

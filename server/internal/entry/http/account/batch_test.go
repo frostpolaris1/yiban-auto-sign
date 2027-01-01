@@ -62,7 +62,7 @@ func invokeBatch(t *testing.T, h *accounthttp.Handler, body string) (int, []byte
 // 缺 current_password：400，用例不被调用。
 func TestBatchRequiresCurrentPassword(t *testing.T) {
 	svc := &batchFake{}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}).WithReauth(&recordingReauth{})
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}).WithReauth(&recordingReauth{})
 	code, _ := invokeBatch(t, h, `{"action":"pause","ids":["a1"]}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", code)
@@ -76,7 +76,7 @@ func TestBatchRequiresCurrentPassword(t *testing.T) {
 func TestBatchRejectsWrongPassword(t *testing.T) {
 	svc := &batchFake{}
 	r := &recordingReauth{err: errs.New(errs.CodeForbidden, "reauthentication failed")}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}).WithReauth(r)
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}).WithReauth(r)
 	code, _ := invokeBatch(t, h, `{"action":"pause","ids":["a1"],"current_password":"wrong"}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", code)
@@ -89,7 +89,7 @@ func TestBatchRejectsWrongPassword(t *testing.T) {
 // 未注入 reauth：500 失败关闭，用例不被调用。
 func TestBatchWithoutWiredReauthFailsClosed(t *testing.T) {
 	svc := &batchFake{}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{})
+	h := accounthttp.NewHandler(svc, adminAuthorizer{})
 	code, _ := invokeBatch(t, h, `{"action":"pause","ids":["a1"],"current_password":"pw"}`)
 	if code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", code)
@@ -102,7 +102,7 @@ func TestBatchWithoutWiredReauthFailsClosed(t *testing.T) {
 // 正确口令：200，用例收到动作、ids、理由与会话主体。
 func TestBatchPassesWithRightPassword(t *testing.T) {
 	svc := &batchFake{results: []appaccount.BatchItemResult{{ID: "a1"}}}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}).WithReauth(&recordingReauth{})
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}).WithReauth(&recordingReauth{})
 	code, _ := invokeBatch(t, h,
 		`{"action":"review_reject","ids":["a1","a2"],"reason":"未绑定设备","current_password":"pw"}`)
 	if code != http.StatusOK {
@@ -125,7 +125,7 @@ func TestBatchPassesWithRightPassword(t *testing.T) {
 // 请求级校验错误按码映射：validation_failed 回 400。
 func TestBatchTopLevelValidationError(t *testing.T) {
 	svc := &batchFake{err: errs.New(errs.CodeValidation, "ids must not repeat an entry")}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}).WithReauth(&recordingReauth{})
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}).WithReauth(&recordingReauth{})
 	code, _ := invokeBatch(t, h, `{"action":"pause","ids":["a1","a1"],"current_password":"pw"}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", code)
@@ -139,7 +139,7 @@ func TestBatchResponseShape(t *testing.T) {
 		{ID: "a2", Code: errs.CodeConflict, Message: "account status does not allow this"},
 		{ID: "a3"},
 	}}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}).WithReauth(&recordingReauth{})
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}).WithReauth(&recordingReauth{})
 	code, payload := invokeBatch(t, h, `{"action":"pause","ids":["a1","a2","a3"],"current_password":"pw"}`)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
@@ -181,7 +181,7 @@ func TestBatchRateLimitedPerOwner(t *testing.T) {
 	svc := &batchFake{}
 	lim := &fakeLimiter{allow: false, wait: 2 * time.Second}
 	re := &recordingReauth{}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}, lim).WithReauth(re)
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}, lim).WithReauth(re)
 	code, _ := invokeBatch(t, h,
 		`{"action":"pause","ids":["a1","a2","a3"],"current_password":"pw"}`)
 	if code != http.StatusTooManyRequests {
@@ -201,7 +201,7 @@ func TestBatchAllowedWhenQuotaOpen(t *testing.T) {
 	svc := &batchFake{results: []appaccount.BatchItemResult{{ID: "a1"}, {ID: "a2"}, {ID: "a3"}}}
 	lim := &fakeLimiter{allow: true}
 	re := &recordingReauth{}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}, lim).WithReauth(re)
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}, lim).WithReauth(re)
 	code, _ := invokeBatch(t, h,
 		`{"action":"pause","ids":["a1","a2","a3"],"current_password":"pw"}`)
 	if code != http.StatusOK {
