@@ -152,3 +152,32 @@ func TestMetricsEmptyAllowlistDeniesAll(t *testing.T) {
 		t.Fatalf("空白名单仍执行了指标处理器: %d", hits.Load())
 	}
 }
+
+func TestMetricsIPv4MappedAddresses(t *testing.T) {
+	allow := mustPrefixes(t, "127.0.0.0/8", "10.0.0.0/8")
+	trusted := mustPrefixes(t, "10.0.0.0/8")
+	var hits atomic.Int64
+	engine := metricsTestEngine(t, allow, trusted, &hits)
+	// 映射形式的私网可信代理 + 公网 XFF：1 必须认出代理并取 XFF，回 404。
+	if rec := serve(engine, metricsRequest("[::ffff:10.0.0.5]:5555", "203.0.113.9")); rec.Code != http.StatusNotFound {
+		t.Fatalf("映射代理 + 公网 XFF status = %d, want 404; body=%q", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("映射代理 + 公网 XFF 仍执行了指标处理器: %d", hits.Load())
+	}
+	// 映射形式的私网可信代理 + 私网 XFF：放行。
+	if rec := serve(engine, metricsRequest("[::ffff:10.0.0.5]:5555", "10.0.0.7")); rec.Code != http.StatusOK {
+		t.Fatalf("映射代理 + 私网 XFF status = %d, want 200; body=%q", rec.Code, rec.Body.String())
+	}
+	// 映射回环直连：放行。
+	if rec := serve(engine, metricsRequest("[::ffff:127.0.0.1]:47183", "")); rec.Code != http.StatusOK {
+		t.Fatalf("映射回环直连 status = %d, want 200; body=%q", rec.Code, rec.Body.String())
+	}
+	// 映射公网直连：拒绝。
+	if rec := serve(engine, metricsRequest("[::ffff:203.0.113.5]:5555", "")); rec.Code != http.StatusNotFound {
+		t.Fatalf("映射公网直连 status = %d, want 404; body=%q", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("指标处理器执行 %d 次, want 2（只有放行路径进入）", hits.Load())
+	}
+}

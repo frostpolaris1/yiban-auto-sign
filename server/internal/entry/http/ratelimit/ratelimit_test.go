@@ -293,3 +293,39 @@ func TestNewWindowThrottleRejectsBadArguments(t *testing.T) {
 		t.Fatal("nil WindowThrottle 必须放行")
 	}
 }
+
+// IPv4 映射地址归一：peer 与 XFF 每一跳都先 Unmap 再判可信与返回，
+// 且 127.0.0.1 与 ::ffff:127.0.0.1 落入同一个按 IP 的限流桶。
+func TestClientIPUnmapsIPv4MappedAddresses(t *testing.T) {
+	if got := ClientIP("[::ffff:127.0.0.1]:1234", nil, nil); got != "127.0.0.1" {
+		t.Fatalf("映射回环 peer = %q, want 127.0.0.1", got)
+	}
+	trusted, err := ParseTrustedProxies("10.0.0.0/8")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies: %v", err)
+	}
+	// 映射形式的私网可信代理必须被认作可信，并采信公网 XFF。
+	if got := ClientIP("[::ffff:10.0.0.5]:1234", []string{"203.0.113.9"}, trusted); got != "203.0.113.9" {
+		t.Fatalf("映射代理 + 公网 XFF = %q, want 203.0.113.9", got)
+	}
+	// XFF 跳本身是映射形式也要归一到 v4。
+	loopbackTrusted, err := ParseTrustedProxies("127.0.0.1/32")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies: %v", err)
+	}
+	if got := ClientIP("127.0.0.1:1234", []string{"::ffff:10.0.0.7"}, loopbackTrusted); got != "10.0.0.7" {
+		t.Fatalf("映射 XFF 跳 = %q, want 10.0.0.7", got)
+	}
+	// 同一客户端两种写法共用同一个限流桶。
+	throttle, err := NewThrottle(Quota{PerMinute: 1, Burst: 1})
+	if err != nil {
+		t.Fatalf("NewThrottle: %v", err)
+	}
+	g := &Guard{IP: throttle}
+	if ok, _ := g.AllowIP("127.0.0.1:1111", nil); !ok {
+		t.Fatal("127.0.0.1 首次必须放行")
+	}
+	if ok, _ := g.AllowIP("[::ffff:127.0.0.1]:2222", nil); ok {
+		t.Fatal("::ffff:127.0.0.1 应复用 127.0.0.1 的桶并命中限流")
+	}
+}

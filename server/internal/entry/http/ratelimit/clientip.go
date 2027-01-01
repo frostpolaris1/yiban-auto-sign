@@ -84,6 +84,10 @@ func ClientIP(remoteAddr string, forwarded []string, trusted []Prefix) string {
 	if err != nil {
 		return host
 	}
+	// IPv4 映射地址（::ffff:a.b.c.d）先归约为 IPv4：
+	// 否则映射形式的可信代理匹配不到 v4 网段、XFF 不被采信，
+	// 返回映射私网地址还会被后续 Unmap 命中白名单，形成绕过。
+	peer = unmap(peer)
 	if !isTrusted(peer, trusted) {
 		return peer.String()
 	}
@@ -102,6 +106,7 @@ func ClientIP(remoteAddr string, forwarded []string, trusted []Prefix) string {
 		if err != nil {
 			continue
 		}
+		addr = unmap(addr)
 		if isTrusted(addr, trusted) {
 			continue
 		}
@@ -110,8 +115,19 @@ func ClientIP(remoteAddr string, forwarded []string, trusted []Prefix) string {
 	return peer.String()
 }
 
-// isTrusted 报告地址是否落在可信表内。
+// unmap 把 IPv4-mapped IPv6 地址归约为 IPv4；其余地址原样返回。
+// 全链路（peer、XFF 每一跳、可信判定与返回值）都使用同一种形态。
+func unmap(addr netip.Addr) netip.Addr {
+	if addr.Is4In6() {
+		return addr.Unmap()
+	}
+	return addr
+}
+
+// isTrusted 报告地址是否落在可信表内。调用前地址已归约；这里再兜一次，
+// 防止其它调用方直接传入映射地址时判错。
 func isTrusted(addr netip.Addr, trusted []Prefix) bool {
+	addr = unmap(addr)
 	for _, prefix := range trusted {
 		if prefix.Contains(addr) {
 			return true
@@ -131,5 +147,5 @@ func IsTrustedPeer(remoteAddr string, trusted []Prefix) bool {
 	if err != nil {
 		return false
 	}
-	return isTrusted(addr, trusted)
+	return isTrusted(unmap(addr), trusted)
 }
