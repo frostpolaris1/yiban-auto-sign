@@ -1,6 +1,6 @@
 /**
  * **功能**
- * 用户端「时间偏好」页：查看有效窗口，选择 5 分钟档，保存或恢复自动。
+ * 用户端「时间偏好」页：查看签到时段，选择 5 分钟档，保存或恢复自动。
  *
  * **归属**
  * user-next/pages；取数与保存走 features/me 查询与 schedule API。
@@ -25,7 +25,7 @@ type Slot = NonNullable<TimePref['slots']>[number]
 
 function prefErrorText(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 400) return '时间片不在有效窗口内。'
+    if (error.status === 400) return '时间片不在签到时段内。'
     if (error.status === 403) return '此部署未开放时间偏好。'
     if (error.status === 429) return '操作太频繁，请稍后再试。'
     if (error.status === 503) return '系统维护中，请稍后再试。'
@@ -92,8 +92,9 @@ export function TimePrefPage() {
   })
 
   const dirty = draft !== null && draft !== stored
-  const canSave = allowed && dirty && !saveMutation.isPending
-  const canClear = allowed && stored !== null && !saveMutation.isPending
+  const saving = saveMutation.isPending || resetMutation.isPending
+  const canSave = allowed && dirty && !!selectedSlot && !selectedSlot.disabled && !saving
+  const canClear = allowed && stored !== null && !saving
   const blocker = useBlocker({
     shouldBlockFn: () => dirty,
     withResolver: true,
@@ -121,9 +122,7 @@ export function TimePrefPage() {
         </Link>
         <h1 className="un-time__title">签到时间</h1>
         <p className="un-time__lede">
-          {windowStart && windowEnd
-            ? '系统会在 ' + windowStart + '–' + windowEnd + ' 之间自动签到。所选时间决定开始尝试的先后，保存后从明天起生效。'
-            : '系统会在有效窗口内自动签到。所选时间决定开始尝试的先后，保存后从明天起生效。'}
+          保存后从明天起生效。实际签到时间会根据当日安排调整。
         </p>
       </header>
 
@@ -149,16 +148,16 @@ export function TimePrefPage() {
             <div className="un-time__readout">
               <div>
                 <p className="un-time__readout-label">
-                  当前选择
-                  {dirty ? <span className="un-time__dirty">未保存</span> : null}
+                  <Icon name="clock" size={15} />
+                  {dirty ? <span className="un-time__dirty">未保存</span> : '当前选择'}
                 </p>
-                <p id="un-time-current" className="un-time__value un-serif">
+                <p id="un-time-current" className="un-time__value" aria-live="polite">
                   {selectedSlot?.label ?? '自动分配'}
                 </p>
               </div>
               <dl className="un-time__facts">
                 <div>
-                  <dt>有效窗口</dt>
+                  <dt>签到时段</dt>
                   <dd>{windowStart && windowEnd ? windowStart + '–' + windowEnd : '—'}</dd>
                 </div>
                 <div>
@@ -173,14 +172,11 @@ export function TimePrefPage() {
             ) : null}
 
             <div className="un-time__ruler-head">
-              <h2 className="un-time__section-title">选择时间片</h2>
+              <h2 className="un-time__section-title">选择时间</h2>
               <span className="un-time__hint">
-                <span className="un-time__hint-desktop">点选一个时间片，方向键可切换</span>
-                <span className="un-time__hint-mobile">点选一个时间片</span>
+                <span className="un-time__hint-desktop">方向键移动，回车选择</span>
+                <span className="un-time__hint-mobile">每 5 分钟一档</span>
                 <span className="un-time__hint-unit">5 分钟一档</span>
-                {windowEnd ? (
-                  <span className="un-time__hint-end">最晚 {windowEnd}</span>
-                ) : null}
               </span>
             </div>
 
@@ -191,7 +187,7 @@ export function TimePrefPage() {
             ) : (
               <>
                 {slots.some((slot) => slot.pct > 0) ? (
-                  <p className="un-time__legend">短条表示该时段已经排入的签到量。</p>
+                  <p className="un-time__legend">色条越长，该时段越拥挤。</p>
                 ) : null}
                 <div
                   ref={slotsRef}
@@ -219,7 +215,7 @@ export function TimePrefPage() {
                         aria-selected={isSelected}
                         aria-label={slot.label + (slot.disabled ? '，' + (slot.reason ?? '不可选') : note ? '，' + note : '')}
                         className={'un-time__slot' + (isSelected ? ' is-selected' : '') + tone}
-                        disabled={slot.disabled || !allowed}
+                        disabled={slot.disabled || !allowed || saving}
                         tabIndex={isTabbable ? 0 : -1}
                         style={{ '--slot-pct': String(Math.min(100, slot.pct)) + '%' } as CSSProperties}
                         onClick={() => {
@@ -227,7 +223,13 @@ export function TimePrefPage() {
                           setError(null)
                         }}
                         onKeyDown={(event) => {
-                          if (event.key === 'ArrowRight') {
+                          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                            event.preventDefault()
+                            const grid = event.currentTarget.parentElement
+                            if (!grid) return
+                            const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length
+                            moveFocus(index, event.key === 'ArrowUp' ? -columns : columns)
+                          } else if (event.key === 'ArrowRight') {
                             event.preventDefault()
                             moveFocus(index, 1)
                           } else if (event.key === 'ArrowLeft') {
@@ -265,7 +267,7 @@ export function TimePrefPage() {
               <button
                 type="button"
                 className="un-btn un-btn--ghost"
-                disabled={!dirty || saveMutation.isPending}
+                disabled={!dirty || saving}
                 onClick={() => {
                   setDraft(null)
                   setError(null)
@@ -277,9 +279,6 @@ export function TimePrefPage() {
             {selectedSlot?.edge_note ? (
               <p className="un-time__note">{selectedSlot.edge_note}</p>
             ) : null}
-            <p className="un-time__note">
-              实际执行会在窗口内按容量微调，不保证精确到分钟。
-            </p>
             <p className="un-time__reset-row">
               {stored === null ? (
                 <span className="un-time__auto-note">当前已是自动分配</span>
@@ -303,7 +302,7 @@ export function TimePrefPage() {
           <aside className="un-time__aside">
             <h2 className="un-time__aside-title">时间怎么生效</h2>
             <p>
-              选择的是「开始尝试」的偏好时刻。系统会在有效窗口内按容量调度，
+              选择的是「开始尝试」的偏好时刻。系统会在签到时段内按容量调度，
               所以实际执行可能早于或晚于这个时刻。
             </p>
             <p>

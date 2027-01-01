@@ -423,10 +423,9 @@ export function RecordsPage({
       <div className="vn-records__top">
       <header className="vn-records__head">
         <div className="vn-records__intro">
-          <p className="vn-records__eyebrow">记录</p>
           <h1 className="vn-records__title">签到记录</h1>
           <p className="vn-records__note">
-            按月回看每天的签到结果。
+            选日期，查看签到回执。
           </p>
         </div>
         <div className="vn-records__tools">
@@ -505,7 +504,7 @@ export function RecordsPage({
                 ? '本月统计暂不可用'
                 : monthQuery.isPending
                   ? '读取中…'
-                  : stats.recorded + ' 天有记录 · 已签 ' + stats.rate + '%'}
+                  : stats.recorded + ' 天有记录 · 签到率 ' + stats.rate + '%'}
             </p>
           </div>
 

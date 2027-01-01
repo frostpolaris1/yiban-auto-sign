@@ -154,12 +154,6 @@
   color: var(--un-ink-faint);
 }
 
-.un-time__hint-end {
-  color: var(--un-ink-soft);
-  font-family: var(--un-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
 .un-time__ruler-shell {
   position: relative;
   margin-top: var(--un-space-4);
@@ -456,19 +450,8 @@
     display: inline;
   }
 
-  .un-time__readout {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: var(--un-space-4);
-  }
-
   .un-time__value {
     font-size: 2.75rem;
-  }
-
-  .un-time__facts {
-    width: 100%;
-    gap: var(--un-space-5);
   }
 
   .un-time__ruler-head {

@@ -386,22 +386,47 @@
 }
 
 .sl-scope .vn-cal__cell.is-selected {
+  background: var(--un-blue-soft);
+  box-shadow: inset 0 0 0 1px var(--un-blue);
   color: var(--un-c-accent);
+}
+
+.sl-scope .vn-cal__cell:focus-visible,
+.sl-scope .un-time__slot:focus-visible {
+  outline: 2px solid var(--un-blue);
+  outline-offset: 2px;
 }
 
 .sl-scope .vn-cal__cell.is-today .vn-cal__num {
   color: var(--un-c-accent);
 }
 
-/* 移动端统计条不能被折叠掉：四个数就是这一页的结论 */
-@media (max-width: 959px) {
-  .sl-scope .vn-records__stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
+/* 统计合为一行，六周月份也给选日和回执留空间。 */
+.sl-scope .vn-records__stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  padding-block: 16px;
+  border-radius: var(--un-radius-lg);
+  background: var(--un-surface);
+}
 
-  .sl-scope .vn-records__stat {
-    padding: 12px;
+.sl-scope .vn-records__stat {
+  align-items: center;
+  flex-direction: column;
+  padding: 0 6px;
+  gap: 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.sl-scope .vn-records__stat + .vn-records__stat {
+  border-left: 1px solid var(--un-line);
+}
+
+@media (max-width: 959px) {
+  .sl-scope .vn-cal__cell {
+    height: 44px;
   }
 
   /* 今天页卡距：移动端也按 20px，和桌面一致 */

@@ -447,8 +447,13 @@ test('records day pick brings the detail into view on narrow layouts', async ({ 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/app/history')
   await expect(page.locator('.vn-day')).toContainText('11月11日')
-  const initial = await page.locator('.vn-day').boundingBox()
-  expect(initial?.y ?? 0).toBeGreaterThan(844)
+  const expectDetailBelowCalendar = async () => {
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+    const calendar = await page.locator('.vn-cal').boundingBox()
+    const detail = await page.locator('.vn-day').boundingBox()
+    expect(detail!.y).toBeGreaterThanOrEqual(calendar!.y + calendar!.height)
+  }
+  await expectDetailBelowCalendar()
 
   await page.locator('.un-cal__cell[data-day="2026-11-03"]').click()
   await expect(page).toHaveURL(/day=2026-11-03/)
@@ -489,8 +494,7 @@ test('records day pick brings the detail into view on narrow layouts', async ({ 
     .locator('.vn-records__layout')
     .evaluate((el) => getComputedStyle(el).gridTemplateColumns)
   expect(columns.trim().split(/\s+/)).toHaveLength(1)
-  const before920 = await page.locator('.vn-day').boundingBox()
-  expect(before920?.y ?? 0).toBeGreaterThan(844)
+  await expectDetailBelowCalendar()
   await page.locator('.un-cal__cell[data-day="2026-11-04"]').click()
   await expect
     .poll(async () => {
@@ -811,6 +815,36 @@ test('me deletes the login account with the site password', async ({ page }) => 
   const body = (await request).postDataJSON() as { current_password?: string }
   expect(body.current_password).toBe('not-a-real-password')
   await expect(page).toHaveURL(/\/login$/)
+})
+
+test('mobile records keep all calendar rows above the navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockUserAppApi(page, { role: 'user' })
+  await page.goto('/app/history')
+  await expect(page.locator('.vn-cal__cell').last()).toBeVisible()
+  const grid = await page.locator('.vn-cal__grid').boundingBox()
+  const nav = await page.locator('.sl-capsule').boundingBox()
+  expect(grid!.y + grid!.height).toBeLessThanOrEqual(nav!.y)
+})
+
+test('time grid arrows move between rows without changing the saved slot', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockUserAppApi(page, { role: 'user' })
+  await page.goto('/app/me/time')
+  const current = page.getByRole('option', { name: '06:45' })
+  const below = page.getByRole('option', { name: '07:05' })
+  await current.press('ArrowDown')
+  await expect(below).toBeFocused()
+  await expect(current).toHaveAttribute('aria-selected', 'true')
+  await below.press('ArrowUp')
+  await expect(current).toBeFocused()
+  await current.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  const save = page.getByRole('button', { name: '保存时间偏好' })
+  await expect(save).toBeEnabled()
+  const box = await save.boundingBox()
+  const nav = await page.locator('.sl-capsule').boundingBox()
+  expect(box!.y + box!.height).toBeLessThanOrEqual(nav!.y)
 })
 
 test('time preference saves a slot and shows the absolute time', async ({ page }) => {
@@ -1354,12 +1388,12 @@ test('records month failure keeps day detail without inventing zero counts', asy
   await expect(alert).toBeVisible()
   await expect(page.locator('.un-day-card')).toContainText('东区宿舍')
   await expect(page.locator('.vn-records__stats')).not.toContainText('0')
-  await expect(page.getByText(/天有记录 · 已签/)).toHaveCount(0)
+  await expect(page.getByText(/天有记录 · 签到率/)).toHaveCount(0)
   await expect(page.getByRole('region', { name: '本月记录' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '导出 CSV' })).toBeDisabled()
   offline = false
   await alert.getByRole('button', { name: '重试' }).click()
-  await expect(page.getByText(/天有记录 · 已签/)).toBeVisible()
+  await expect(page.locator('.vn-cal__summary')).toHaveText(/^\d+ 天有记录 · 签到率 \d+%$/)
   await expect(page.getByRole('region', { name: '本月记录' })).toBeVisible()
   await expect(page.getByRole('button', { name: /11月9日/ })).toBeVisible()
 })
