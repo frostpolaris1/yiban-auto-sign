@@ -1166,3 +1166,36 @@ func TestSendDueUnknownErrorIsTerminal(t *testing.T) {
 		t.Fatalf("终态 = %+v, want failed/protocol", got)
 	}
 }
+
+// N5：用户失败邮件里的 submit_unconfirmed 必须是中文说明，不得直接露内部结果词。
+func TestDispatchUserFailureRendersSubmitUnconfirmedInChinese(t *testing.T) {
+	store := newFakeStore()
+	clk := newManualClock()
+	audience := &fakeAudience{
+		phones: map[string]string{"acct-1": "13800000001"},
+		owners: map[string]corenotify.Owner{
+			"acct-1": {UserID: "owner-1", MailNotify: true},
+		},
+	}
+	store.emails["owner-1"] = "owner-1@example.com"
+	dispatcher := newDelivery(t, store, audience, &fakeSender{}, clk, nil)
+
+	if err := dispatcher.DispatchUserFailure(context.Background(), corenotify.UserFailure{
+		SchoolID: "school-1", AccountID: "acct-1", Day: "2026-10-29",
+		Outcome: "submit_unconfirmed", Reason: "提交结果未确认",
+	}); err != nil {
+		t.Fatalf("DispatchUserFailure: %v", err)
+	}
+	notes := store.notificationList()
+	if len(notes) != 1 {
+		t.Fatalf("用户失败通知 = %d, want 1", len(notes))
+	}
+	body := notes[0].Body
+	const want = "提交结果未确认——平台可能已受理，请先到易班核对；确认未签后再决定是否重试"
+	if !strings.Contains(body, want) {
+		t.Fatalf("正文缺中文结果说明 %q: %q", want, body)
+	}
+	if strings.Contains(body, "submit_unconfirmed") {
+		t.Fatalf("正文直接露出内部结果词 submit_unconfirmed: %q", body)
+	}
+}

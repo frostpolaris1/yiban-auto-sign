@@ -299,3 +299,42 @@ func TestRequestRearmMarkedRowReconcilesBeforeSubmitting(t *testing.T) {
 		t.Fatalf("attempts = %d, want 1（冷却等待不计尝试）", row.Attempts)
 	}
 }
+
+// N3：对账重发事件只在标记落库成功后记录；标记写失败未发请求时不得留 resend 日志。
+func TestReconcileResendLogOnlyAfterMarkerWritten(t *testing.T) {
+	markAt := testNow().Add(-2 * time.Minute)
+	st := newStore(markedTask(markAt))
+	st.windows["st-1|2026-10-29"] = openWindow()
+	st.markErr = errors.New("database unavailable")
+	signer := defaultSigner()
+	clk := &stepClock{t: testNow()}
+	sink := &logSink{}
+	svc, err := appworker.NewService(appworker.Deps{
+		Store: st, Creds: fakeCreds{}, Signer: signer, Egress: fakeEgress{},
+		Limiter: fakeLimiter{allow: true}, Clock: clk, Location: loc,
+		Paused: neverPaused, Logger: newSinkLogger(sink),
+		SubmitReconcileCooldown: 60 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.Step(context.Background(), 10); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	if signer.signs != 0 {
+		t.Fatalf("标记写失败仍发起提交: signs=%d", signer.signs)
+	}
+	for _, rec := range sink.records(t) {
+		if rec["event"] == eventReconcileResendName() {
+			t.Fatalf("标记写失败却记录了 resend 事件: %v", rec)
+		}
+	}
+	row := st.tasks[0]
+	if row.State != string(corestatus.TaskPending) || row.Result != "wait_submit_confirm" {
+		t.Fatalf("row = %+v, want pending/wait_submit_confirm（保留对账状态）", row)
+	}
+}
+
+// eventReconcileResendName 取 worker 包的对账重发事件词；测试只认公开行为，
+// 这里按日志契约的字面值核对。
+func eventReconcileResendName() string { return "worker.submit_reconcile.resend" }

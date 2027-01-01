@@ -509,9 +509,6 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 	// I1：提交类外部请求发出前先以 claim_seq 栅栏落未确认标记。
 	// 写失败不发请求，按瞬时失败重试；冲突表示认领已丢（行已被回收），
 	// 不再以旧 claim_seq 写任何东西，交给下一次认领处理。
-	if hadMarker {
-		s.logReconcile(ctx, task, eventReconcileResend)
-	}
 	markAt := s.deps.Clock.Now()
 	if err := s.deps.Store.MarkSubmitUnconfirmed(ctx, task.ID, task.ClaimSeq, markAt); err != nil {
 		if coreerrs.From(err).Code == coreerrs.CodeConflict {
@@ -523,6 +520,10 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 			s.deps.Clock.Now().Sub(attemptStart), contract.RetryAdvice{}, false)
 	}
 	task.SubmitUnconfirmedAt = &markAt
+	// 标记已落库才记录重发事件：日志说了就真的会发请求。
+	if hadMarker {
+		s.logReconcile(ctx, task, eventReconcileResend)
+	}
 
 	result, err := s.deps.Signer.Sign(attemptCtx, contract.SignRequest{
 		AttemptID:  attemptID(task),
@@ -1199,7 +1200,8 @@ func (s *Service) authScene(ctx context.Context, task corescheduleTask, dur time
 //     先于 resolveTask，不为兄弟任务建行）；
 //   - 正在执行 → ErrSignRunning；
 //   - 当日 failed 或 skipped → 放回队列（Rearm）并写审计，这是用户
-//     "再试一次"的正当动作；
+//     "再试一次"的正当动作；带未确认提交标记的失败行被手动重开后，
+//     认领时先做发现对账，不会直接重发提交；
 //   - 等待型重扫行（pending + wait_target:*）→ Rearm 立即生效：
 //     退避清零、立刻重扫，并写同一份审计；
 //   - 其余（新建或已 pending）→ 返回行 ID（幂等）。
