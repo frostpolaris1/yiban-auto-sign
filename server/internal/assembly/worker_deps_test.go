@@ -89,21 +89,22 @@ func TestWorkerDepsPassesEveryFieldThrough(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	want := workerDeps{
-		store:     &fakeStoreSentinel{},
-		creds:     &fakeCredsSentinel{},
-		signer:    &fakeSignerSentinel{},
-		egress:    &fakeEgressSentinel{},
-		clock:     fixedClock{},
-		location:  loc,
-		locations: &fakeLocationsSentinel{},
-		photos:    &fakePhotosSentinel{},
-		notifier:  &fakeNotifierSentinel{},
-		alerts:    &fakeAlertsSentinel{},
-		picker:    &fakePickerSentinel{},
-		logger:    logger,
-		paused:    pauseGateSentinel,
-		limiter:   corerate.NewLimiter(1, 1),
-		settle:    &fakeSettleSentinel{},
+		store:        &fakeStoreSentinel{},
+		creds:        &fakeCredsSentinel{},
+		signer:       &fakeSignerSentinel{},
+		egress:       &fakeEgressSentinel{},
+		clock:        fixedClock{},
+		location:     loc,
+		locations:    &fakeLocationsSentinel{},
+		photos:       &fakePhotosSentinel{},
+		notifier:     &fakeNotifierSentinel{},
+		alerts:       &fakeAlertsSentinel{},
+		picker:       &fakePickerSentinel{},
+		logger:       logger,
+		paused:       pauseGateSentinel,
+		limiter:      corerate.NewLimiter(1, 1),
+		settle:       &fakeSettleSentinel{},
+		observeBatch: observeBatchSentinel,
 		// 哨兵取非零：0 在端口语义里是"不设限"，用它测不出搬运。
 		attemptBudget: 7 * time.Second,
 	}
@@ -158,6 +159,9 @@ func TestWorkerDepsPassesEveryFieldThrough(t *testing.T) {
 	if got.Settle != want.settle {
 		t.Error("Settle 未原样搬运")
 	}
+	if got.ObserveBatch == nil || reflect.ValueOf(got.ObserveBatch).Pointer() != reflect.ValueOf(want.observeBatch).Pointer() {
+		t.Error("ObserveBatch 未原样搬运")
+	}
 	// 覆盖率判据：want 必须为 workerDeps 的每个字段设哨兵，
 	// 且每个哨兵必须原样出现在 Deps 里。新增字段漏进本判据即红——
 	// 上面 10 条是手写枚举，只覆盖写明的那几个字段（OCR C2 四轮 P3）。
@@ -200,6 +204,9 @@ type fakeSettleSentinel struct{ appworker.SettleObserver }
 
 // pauseGateSentinel 是暂停门的哨兵函数：指针同一性比较用。
 func pauseGateSentinel(context.Context) (bool, error) { return false, nil }
+
+// observeBatchSentinel 是批次观测的哨兵函数：指针同一性比较用。
+func observeBatchSentinel(time.Duration, bool) {}
 
 // fixedClock 是零值可比较的时钟哨兵。
 type fixedClock struct{}
