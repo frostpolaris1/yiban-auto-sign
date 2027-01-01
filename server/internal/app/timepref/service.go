@@ -26,6 +26,9 @@ import (
 	"fmt"
 	"time"
 
+	appcore "github.com/frostpolaris1/yiban-auto-sign/server/internal/app"
+	appaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/audit"
+	coreaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/audit"
 	coreclock "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/clock"
 	coreerrs "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/errs"
 	coreschedule "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/schedule"
@@ -51,12 +54,15 @@ type Store interface {
 // **必须同源**（3b 复审 F1——默认窗已可写回，裸常量会漂移成第二事实源）。
 // 返回错误原样上抛，口径同 Allow；nil 仅用于未接写回层的装配，回退 core 常量对。
 // Cooldown 是两次写入之间的最小间隔；非正值表示不限制。
+// Audit 是审计仓储；Tx 让写入与 user.time_pref 审计同事务。
 type Deps struct {
 	Store    Store
 	Clock    coreclock.Clock
 	Allow    func(ctx context.Context) (bool, error)
 	Window   func(ctx context.Context) (startMin, endMin int, err error)
 	Cooldown time.Duration
+	Audit    appaudit.Repo
+	Tx       appcore.TxManager
 }
 
 // Window 是服务端标准签到窗口的展示值，HH:MM。
@@ -99,6 +105,12 @@ func NewService(deps Deps) (*Service, error) {
 	}
 	if deps.Allow == nil {
 		return nil, errors.New("timepref: nil allow resolver")
+	}
+	if deps.Audit == nil {
+		return nil, errors.New("timepref: nil audit repo")
+	}
+	if deps.Tx == nil {
+		return nil, errors.New("timepref: nil transaction manager")
 	}
 	return &Service{deps: deps}, nil
 }
@@ -146,9 +158,14 @@ func (s *Service) Get(ctx context.Context, userID string) (View, error) {
 // Set 写或清除自选。
 // 关闭开关时拒绝写入；冷却期内拒绝切换；粒度与范围在写前校验。
 // 冷却与写入是同一条语句（PutWithin）：并发两次 PUT 只有一个能落。
-func (s *Service) Set(ctx context.Context, userID string, offset *int) (View, error) {
+// 写入与一条 user.time_pref 审计同事务；审计失败整体回滚。
+func (s *Service) Set(ctx context.Context, userID string, offset *int, actor appaudit.Actor) (View, error) {
 	if userID == "" {
 		return View{}, coreerrs.New(coreerrs.CodeInternal, "time preference requires a user")
+	}
+	if actor.UserID != userID {
+		return View{}, coreerrs.New(coreerrs.CodeForbidden,
+			"time preference belongs to the signed-in user")
 	}
 	allow, err := s.allowed(ctx)
 	if err != nil {
@@ -168,13 +185,33 @@ func (s *Service) Set(ctx context.Context, userID string, offset *int) (View, er
 		return View{}, err
 	}
 	now := s.deps.Clock.Now()
-	updated, err := s.deps.Store.PutWithin(ctx, userID, offset, now, s.deps.Cooldown)
+	err = s.deps.Tx.InTx(ctx, func(ctx context.Context) error {
+		updated, err := s.deps.Store.PutWithin(ctx, userID, offset, now, s.deps.Cooldown)
+		if err != nil {
+			return err
+		}
+		if !updated {
+			return coreerrs.New(coreerrs.CodeRateLimited,
+				"time preference changed too recently")
+		}
+		var value any
+		if offset != nil {
+			value = *offset
+		}
+		_, err = s.deps.Audit.Append(ctx, coreaudit.Entry{
+			TS:          now.UTC(),
+			ActorUserID: actor.UserID,
+			ActorRole:   actor.Role,
+			ActorLabel:  actor.Label,
+			Action:      coreaudit.ActionUserTimePref,
+			TargetType:  "user",
+			TargetID:    userID,
+			Detail:      map[string]any{"field": "offset_min", "offset_min": value},
+		})
+		return err
+	})
 	if err != nil {
 		return View{}, err
-	}
-	if !updated {
-		return View{}, coreerrs.New(coreerrs.CodeRateLimited,
-			"time preference changed too recently")
 	}
 	return s.view(offset, allow, startMin, endMin), nil
 }

@@ -71,7 +71,7 @@ type Service interface {
 	Open(ctx context.Context, scope corescope.Scope, id string) (corephoto.Record, io.ReadCloser, error)
 	Delete(ctx context.Context, scope corescope.Scope, id string, actor appaudit.Actor) (corephoto.Record, error)
 	Retention(ctx context.Context, scope corescope.Scope) (int, error)
-	SetRetention(ctx context.Context, scope corescope.Scope, days int) (int, error)
+	SetRetention(ctx context.Context, scope corescope.Scope, days int, actor appaudit.Actor) (int, error)
 	GetSchoolDefault(ctx context.Context, scope corescope.Scope, schoolID string) (appphotos.SchoolDefaultPhoto, error)
 	SetSchoolDefault(ctx context.Context, scope corescope.Scope, schoolID string, photoID *string, actor appaudit.Actor) (appphotos.SchoolDefaultPhoto, error)
 }
@@ -351,11 +351,11 @@ func (h *Handler) PhotoRetentionSet(c *gin.Context, _ oapi.PhotoRetentionSetPara
 		respond.BindError(c.Writer, c.Request, err)
 		return
 	}
-	session, _, _, ok := h.principal(c)
+	session, _, actor, ok := h.principal(c)
 	if !ok {
 		return
 	}
-	days, err := h.svc.SetRetention(c.Request.Context(), ownerScope(session), int(body.Days))
+	days, err := h.svc.SetRetention(c.Request.Context(), ownerScope(session), int(body.Days), actor)
 	if err != nil {
 		fail(c, err)
 		return
