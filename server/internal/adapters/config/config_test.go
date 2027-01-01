@@ -167,8 +167,9 @@ func TestLoadFromSubmitReconcileCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFrom: %v", err)
 	}
-	if cfg.SubmitReconcileCooldown != 60*time.Second {
-		t.Fatalf("SubmitReconcileCooldown default = %v, want 60s", cfg.SubmitReconcileCooldown)
+	wantDefault := time.Duration(DefaultSubmitReconcileCooldownSec) * time.Second
+	if cfg.SubmitReconcileCooldown != wantDefault {
+		t.Fatalf("SubmitReconcileCooldown default = %v, want %v", cfg.SubmitReconcileCooldown, wantDefault)
 	}
 	src["YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC"] = "0"
 	cfg, err = LoadFrom(src)
