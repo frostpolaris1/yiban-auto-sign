@@ -15,6 +15,7 @@ package assembly
 // t.Setenv 与包级接缝替换互斥并行：本文件不调 t.Parallel。
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	turnstileadapter "github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/turnstile"
@@ -622,4 +625,50 @@ type configMapSource map[string]string
 func (m configMapSource) Lookup(key string) (string, bool) {
 	v, ok := m[key]
 	return v, ok
+}
+
+// Gin 运行模式按现有环境模型定型：staging/production 用 release，
+// 生产启动不得把整张路由表打印到 stdout；test 用 test，development 用 debug。
+func TestBuildSetsGinModeByEnvironment(t *testing.T) {
+	cases := []struct {
+		env       string
+		wantMode  string
+		wantDebug bool
+	}{
+		{"production", gin.ReleaseMode, false},
+		{"staging", gin.ReleaseMode, false},
+		{"test", gin.TestMode, false},
+		{"development", gin.DebugMode, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.env, func(t *testing.T) {
+			cfg := capacityConfig(t)
+			cfg.Env = tc.env
+			if tc.env == "production" {
+				cfg.RateLimitEnabled = true
+				cfg.RateIPPerMin, cfg.RateIPBurst = 60, 10
+				cfg.RateAccountPerMin, cfg.RateAccountBurst = 30, 5
+				cfg.RateCreatePerMin, cfg.RateCreateBurst = 10, 3
+			}
+			gin.SetMode(gin.DebugMode)
+			var out bytes.Buffer
+			origWriter := gin.DefaultWriter
+			gin.DefaultWriter = &out
+			t.Cleanup(func() { gin.DefaultWriter = origWriter })
+
+			stack, err := Build(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			defer stack.Close()
+			if gin.Mode() != tc.wantMode {
+				t.Fatalf("gin mode = %q, want %q", gin.Mode(), tc.wantMode)
+			}
+			hasRoutes := strings.Contains(out.String(), "[GIN-debug]")
+			if hasRoutes != tc.wantDebug {
+				t.Fatalf("route debug output present = %v, want %v; output=%q",
+					hasRoutes, tc.wantDebug, out.String())
+			}
+		})
+	}
 }

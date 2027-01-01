@@ -68,7 +68,15 @@ func New(secret, expectedHostname, expectedAction string) (*Verifier, error) {
 		secret:           secret,
 		expectedHostname: strings.TrimSpace(expectedHostname),
 		expectedAction:   strings.TrimSpace(expectedAction),
-		client:           &http.Client{Timeout: VerifyTimeout},
+		// 不跟随重定向：3xx 一律按校验服务不可用处理，已带密钥的表单不会被
+		// 再发往 Location。Transport 保持默认，继续读取 HTTP(S)_PROXY——
+		// 中国大陆部署可能需要经代理访问 siteverify。
+		client: &http.Client{
+			Timeout: VerifyTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}, nil
 }
 

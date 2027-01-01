@@ -301,6 +301,7 @@ func newScheduleSettingsEngine(t *testing.T) (*gin.Engine, *stubIssuer, *e2eOver
 		Allow: func(ctx context.Context) (bool, error) {
 			return resolver.ResolveBool(ctx, appsettings.KeyScheduleAllowTimePref, false)
 		},
+		Audit: audits, Tx: e2eTx{},
 	})
 	if err != nil {
 		t.Fatalf("NewService(timepref): %v", err)

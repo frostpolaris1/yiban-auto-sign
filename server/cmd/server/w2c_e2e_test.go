@@ -344,6 +344,7 @@ func w2cNewEnvWithAnchor(t *testing.T, anchorPath string) *w2cEnv {
 		Store: e.prefs, Clock: clk,
 		// sett2：Allow 改为每请求解析；e2e 不接覆盖层，恒返 env 值（true）。
 		Allow: func(context.Context) (bool, error) { return true, nil }, Cooldown: 30 * time.Second,
+		Audit: e.audits, Tx: e.db,
 	})
 	if err != nil {
 		t.Fatalf("new time preference service: %v", err)

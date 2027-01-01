@@ -17,6 +17,9 @@
 // 坏行（空主机、越域端口、词表外 TLS 档、无法解密的密文）回退 env
 // 并每键 Warn 一次，坏值原文绝不进日志。
 // 写面只有 master；域校验在事务外完成，任何拒绝零写入零审计。
+// 主机/端口/用户名任一有效值变更时，请求必须同批带新口令：
+// 旧口令不得被复用到新的认证目标；未带新口令即校验拒绝（零写入零审计），
+// 幂等重提相同有效值不算变更。
 // 敏感键（from/user/pass）的审计只记 set/cleared 状态词
 // （unchanged 保留给未来幂等判定，本批不产出），
 // 非敏感键（host/port/tls_mode）记字面旧→新值。
@@ -421,6 +424,9 @@ func (s *Service) SetMail(ctx context.Context, scope corescope.Scope, actor appa
 	if s.deps.Cipher == nil {
 		return coreerrs.New(coreerrs.CodeInternal, "mail password cipher is not configured")
 	}
+	if s.deps.MailResolver == nil {
+		return coreerrs.New(coreerrs.CodeInternal, "mail settings resolver is not configured")
+	}
 	if len(changes) == 0 {
 		return coreerrs.New(coreerrs.CodeValidation, "mail settings update is empty")
 	}
@@ -429,6 +435,9 @@ func (s *Service) SetMail(ctx context.Context, scope corescope.Scope, actor appa
 		return err
 	}
 	return s.deps.Tx.InTx(ctx, func(ctx context.Context) error {
+		if err := s.requireFreshPasswordOnEndpointChange(ctx, prepared); err != nil {
+			return err
+		}
 		pairs := make(map[string][2]any, len(prepared))
 		for _, change := range prepared {
 			old, err := s.readMailOld(ctx, change)
@@ -500,6 +509,82 @@ func prepareMailChanges(changes []MailChange, cipher SecretCipher) ([]preparedMa
 		})
 	}
 	return out, nil
+}
+
+// requireFreshPasswordOnEndpointChange 拒绝把既有口令复用到新的 SMTP 认证目标。
+//
+// 主机、端口、用户任一有效值改变时（DB 覆盖 > env 兜底，幂等重提相同值不算），
+// 若变更后仍有生效口令而本次请求没有提交新口令，返回校验错误（零写入零审计）。
+// 「清空 DB 覆盖回 env」是唯一放行例外：口令来自 env 且目标三元组也全部
+// 回落为 env 值，env 口令与 env 目标是同一份配置；其它组合（旧口令或 env
+// 口令落到非 env 目标）一律拒绝。
+func (s *Service) requireFreshPasswordOnEndpointChange(ctx context.Context, prepared []preparedMailChange) error {
+	report, current, err := s.deps.MailResolver.Resolve(ctx)
+	if err != nil {
+		return err
+	}
+	next := current
+	passFromDB := report.Pass.Source == MailSourceDB
+	passTouched := false
+	for _, change := range prepared {
+		switch change.key {
+		case KeyMailSMTPHost:
+			next.Host = effectiveMailValueAfter(change, s.deps.MailResolver.envValue(KeyMailSMTPHost).Value)
+		case KeyMailSMTPPort:
+			raw := effectiveMailValueAfter(change, s.deps.MailResolver.envValue(KeyMailSMTPPort).Value)
+			port, ok := parseMailPort(raw)
+			if !ok {
+				return coreerrs.New(coreerrs.CodeInternal,
+					"mail settings environment port is invalid")
+			}
+			next.Port = port
+		case KeyMailUser:
+			next.User = effectiveMailValueAfter(change, s.deps.MailResolver.envValue(KeyMailUser).Value)
+		case KeyMailPass:
+			passTouched = true
+			if change.op == OpClear {
+				passFromDB = false
+				next.Pass = s.deps.MailResolver.envValue(KeyMailPass).Value
+			} else {
+				passFromDB = true
+				next.Pass = change.storage
+			}
+		}
+	}
+	endpointChanged := !strings.EqualFold(next.Host, current.Host) ||
+		next.Port != current.Port || next.User != current.User
+	if next.Pass == "" {
+		return nil
+	}
+	// 请求显式提交了新口令：口令与本次新目标同批写入，允许。
+	if passTouched && passFromDB {
+		return nil
+	}
+	if !endpointChanged && !passTouched {
+		return nil
+	}
+	// 回落 env 是对 env 配置整体的回归：口令与目标三元组都来自 env 时放行。
+	if !passFromDB {
+		envHost := s.deps.MailResolver.envValue(KeyMailSMTPHost).Value
+		envUser := s.deps.MailResolver.envValue(KeyMailUser).Value
+		envPort, ok := parseMailPort(s.deps.MailResolver.envValue(KeyMailSMTPPort).Value)
+		if ok && strings.EqualFold(next.Host, envHost) && next.Port == envPort && next.User == envUser {
+			return nil
+		}
+	}
+	if endpointChanged || passTouched {
+		return coreerrs.New(coreerrs.CodeValidation,
+			"mail host, port or user changed; re-enter the mail password")
+	}
+	return nil
+}
+
+// effectiveMailValueAfter 返回一次写入后该键的有效值：clear 回落 env，set 用落库值。
+func effectiveMailValueAfter(change preparedMailChange, envValue string) string {
+	if change.op == OpClear {
+		return envValue
+	}
+	return change.storage
 }
 
 // prepareMailSet 校验一个 set 值并返回落库值与审计新态。

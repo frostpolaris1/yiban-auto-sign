@@ -153,7 +153,7 @@ func (f *fakeTimePrefs) Get(_ context.Context, userID string) (apptimepref.View,
 	return f.view, f.err
 }
 
-func (f *fakeTimePrefs) Set(_ context.Context, userID string, offset *int) (apptimepref.View, error) {
+func (f *fakeTimePrefs) Set(_ context.Context, userID string, offset *int, _ appaudit.Actor) (apptimepref.View, error) {
 	f.sets++
 	f.lastSetUser = userID
 	f.lastOffset = offset

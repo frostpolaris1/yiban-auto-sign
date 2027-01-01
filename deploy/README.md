@@ -756,7 +756,7 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 |---|---|---|
 | `YIBAN_DATABASE_URL` | PostgreSQL DSN | production 必填；其他环境留空须显式 `YIBAN_ALLOW_NO_DB=1` |
 | `YIBAN_HASH_PEPPER` | 摘要与审计链密钥 | 必填 |
-| `YIBAN_CREDENTIAL_KEY` | 凭据加密钥（32 字节） | 必填 |
+| `YIBAN_CREDENTIAL_KEY` | 凭据加密钥（32 字节；单密钥，不支持轮换，更换会使既有凭据与 SMTP 口令密文全部不可解密，多 kid 重加密未实现） | 必填 |
 | `YIBAN_HTTP_ADDR` | 监听地址 | `127.0.0.1:47183` |
 | `YIBAN_EDGE_MODE` | 部署形态（`auto`/`loopback`/`proxy-tls`/`tunnel`/`vpn`/`plain-http-dev`）；非回环监听必须声明前置 TLS/VPN，否则拒绝启动 | `auto`：非回环即拒绝 |
 | `YIBAN_UI_DIR` | 前端产物目录（含 `index.html`） | 空：只提供 API |
@@ -959,7 +959,7 @@ sum(increase(yiban_worker_batch_duration_seconds_sum{fill="full"}[15m]))
 收件人分组并发，在途组上限 8、组内串行——同一收件人的多条通知在轮内
 保持先后，不同收件人互不等待。单轮墙钟取决于收件人分布：均衡分布约 70s
 （ceil(50/8)×10s），单收件人偏斜（50 行同一人）或全 webhook 轮最坏 500s
-（50×10s，组内串行或额度串行）。webhook 行的当日额度判定与发送整段串行，
+（50×10s，组内串行或额度串行）。webhook 行的整条通道当日额度判定与发送整段串行，
 额度仍是精确上限；邮件行不受该锁影响。吞吐上界按均衡分布约 100 行/分钟
 （每轮 50 行、每 30 秒一轮），万级积压靠多轮消化。
 

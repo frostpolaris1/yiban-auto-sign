@@ -103,7 +103,7 @@
       "name": "keys.state",
       "status": "FAIL",
       "detail": "hash_pepper 指纹变化（记录 sha256:7b0d6e6c…，当前 sha256:ea9683c1…）",
-      "hint": "更新不改密钥：先确认轮换是否为有意操作；确认后重跑 selfcheck --record-keys"
+      "hint": "更新不改密钥：当前单密钥、不支持轮换；凭据钥变更会使已存凭据全部不可解密（pepper 变更会使审计链不可校验）。先恢复记录对应的原值"
     },
     {
       "name": "service.yiban",

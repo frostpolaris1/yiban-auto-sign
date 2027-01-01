@@ -72,7 +72,7 @@ type Planner interface {
 // TimePrefs 是自选用例端口（实现为 app/timepref.Service）。
 type TimePrefs interface {
 	Get(ctx context.Context, userID string) (apptimepref.View, error)
-	Set(ctx context.Context, userID string, offset *int) (apptimepref.View, error)
+	Set(ctx context.Context, userID string, offset *int, actor appaudit.Actor) (apptimepref.View, error)
 }
 
 // Stats 是看板聚合端口（实现为 app/stats.Service）。
@@ -675,7 +675,7 @@ func (h *Handler) TimePrefSet(c *gin.Context, _ oapi.TimePrefSetParams) {
 	if !ok {
 		return
 	}
-	view, err := h.prefs.Set(c.Request.Context(), user.ID, body.OffsetMin)
+	view, err := h.prefs.Set(c.Request.Context(), user.ID, body.OffsetMin, appaudit.NewActor(user))
 	if err != nil {
 		fail(c, err)
 		return

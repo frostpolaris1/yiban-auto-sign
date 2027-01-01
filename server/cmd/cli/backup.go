@@ -427,6 +427,7 @@ func runBackup(deps *backupDeps, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	warnDSNFlag(deps.stderr, "backup", *dsnFlag)
 	dsn := resolveDSN(*dsnFlag)
 	if dsn == "" || *out == "" {
 		_, _ = fmt.Fprintln(deps.stderr, "backup: --out 与 --dsn（或 YIBAN_DATABASE_URL）均为必填")
@@ -560,6 +561,7 @@ func runRestore(deps *backupDeps, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	warnDSNFlag(deps.stderr, "restore", *dsnFlag)
 	dsn := resolveDSN(*dsnFlag)
 	if *in == "" || dsn == "" {
 		_, _ = fmt.Fprintln(deps.stderr, "restore: --in 与 --dsn 均为必填")

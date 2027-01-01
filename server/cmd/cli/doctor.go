@@ -1213,6 +1213,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	warnDSNFlag(stderr, "doctor", *dsn)
 	p := newProbe(*dsn, *photoDir, *binPath, *serviceUser)
 	rep := runChecks(context.Background(), p)
 	_, _ = fmt.Fprint(stdout, rep.text())

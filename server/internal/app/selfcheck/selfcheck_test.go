@@ -546,6 +546,9 @@ func TestKeyStateComparison(t *testing.T) {
 		if c.Status != StatusFail || !strings.Contains(c.Detail, "credential_key 指纹变化") {
 			t.Fatalf("keys.state = %+v", c)
 		}
+		if !strings.Contains(c.Hint, "不支持轮换") || !strings.Contains(c.Hint, "不可解密") {
+			t.Fatalf("keys.state hint must state single-key rotation consequence: %+v", c)
+		}
 		assertNoSecrets(t, rep.Text())
 	})
 	t.Run("missing-name", func(t *testing.T) {

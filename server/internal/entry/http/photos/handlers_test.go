@@ -46,8 +46,9 @@ type fakeService struct {
 
 	deleteErr error
 
-	retentionDays int
-	retentionErr  error
+	retentionDays  int
+	retentionErr   error
+	retentionActor appaudit.Actor
 
 	// scopes 记录每个调用收到的作用域，钉住 /api/me/* 的归属口径。
 	scopes []corescope.Scope
@@ -90,8 +91,9 @@ func (f *fakeService) Retention(_ context.Context, scope corescope.Scope) (int, 
 	return f.retentionDays, f.retentionErr
 }
 
-func (f *fakeService) SetRetention(_ context.Context, scope corescope.Scope, _ int) (int, error) {
+func (f *fakeService) SetRetention(_ context.Context, scope corescope.Scope, _ int, actor appaudit.Actor) (int, error) {
 	f.scopes = append(f.scopes, scope)
+	f.retentionActor = actor
 	return f.retentionDays, f.retentionErr
 }
 
@@ -112,8 +114,8 @@ func (f *fakeService) SetSchoolDefault(_ context.Context, scope corescope.Scope,
 
 type fakeAuthorizer struct{ scope corescope.Scope }
 
-func (f *fakeAuthorizer) Authorize(context.Context, coreauth.User) (corescope.Scope, appaudit.Actor, error) {
-	return f.scope, appaudit.Actor{}, nil
+func (f *fakeAuthorizer) Authorize(_ context.Context, user coreauth.User) (corescope.Scope, appaudit.Actor, error) {
+	return f.scope, appaudit.NewActor(user), nil
 }
 
 type fakeIssuer struct {
@@ -492,6 +494,9 @@ func TestPhotoDeleteAndRetention(t *testing.T) {
 	}
 	if out.Days != 180 {
 		t.Fatalf("days = %d", out.Days)
+	}
+	if svc.retentionActor.UserID != "u1" || svc.retentionActor.Role != coreauth.RoleUser {
+		t.Fatalf("retention actor = %+v, want the signed-in user", svc.retentionActor)
 	}
 }
 

@@ -311,7 +311,7 @@ Canonical runtime files:
 | `YIBAN_WINDOW_EDGE_BACK_SEC` | no | `60` | the same for the back edge; the `schedule.edge_back_sec` DB row overrides when present |
 | `YIBAN_INSECURE_COOKIES` | no | `true` for development and test | use the unprefixed cookie name; production refuses a true value |
 | `YIBAN_HASH_PEPPER` | **yes** | — | at least 16 characters; keys the HMAC digests of IP addresses and user agents, and derives the audit chain key. Rotating it breaks verification of the existing audit chain. |
-| `YIBAN_CREDENTIAL_KEY` | **yes** | — | base64 of exactly 32 bytes; encrypts stored credentials with AES-256-GCM. Rotating it goes through kid re-encryption, so old rows stay decryptable. |
+| `YIBAN_CREDENTIAL_KEY` | **yes** | — | base64 of exactly 32 bytes; encrypts stored credentials (and the SMTP `mail.pass` override) with AES-256-GCM. Single key only: rotation is not supported — changing it makes every stored credential and `mail.pass` permanently undecryptable. Multi-kid re-encryption is not implemented. |
 | `YIBAN_PHOTO_DIR` | no | `data/photos` | photo blob root; a relative path is resolved against the process working directory |
 | `YIBAN_AUDIT_ANCHOR_FILE` | no | empty | path to the append-only out-of-database audit anchor file (0600). Empty disables anchor comparison. When set, `GET /api/admin/audit-status` compares the chain head against the strongest anchor line: deleting a prefix, truncating the anchored tail, clearing the table or re-signing the chain answers `ok=false` with `anchor_status=mismatch`. Write anchors with `yiban-cli audit anchor` (cron suggestion in `deploy/README.md`). Rows appended after the anchor are outside this local check. |
 | `YIBAN_PHOTO_CROP_ENABLE` | no | `false` | opt-in random safety crop of user photos before upload: each edge independently loses 0–10%. When false the upload keeps the decoded, orientation-normalized image and the audit detail records 0 for all four crop sides |
@@ -329,7 +329,7 @@ Canonical runtime files:
 | `YIBAN_WEBHOOK_TYPE` | no | `serverchan` | `serverchan` (Server酱 Turbo) or `custom` (https only, re-checked against the SSRF allowlist) |
 | `YIBAN_WEBHOOK_SECRET` | no | empty | outlet credential: the ServerChan SendKey or the full webhook URL; never logged, audited or echoed in an error |
 | `YIBAN_WEBHOOK_COOLDOWN_SEC` | no | `60` | per-topic push throttle window in seconds (0 = no throttle); process-local, cleared on restart. The same window also throttles same-title admin mail per recipient |
-| `YIBAN_WEBHOOK_DAILY_MAX` | no | `5` | daily push quota (0 = unlimited); only truly delivered pushes occupy it, tracked in the notification ledger |
+| `YIBAN_WEBHOOK_DAILY_MAX` | no | `5` | daily quota for the whole webhook channel per business day (0 = unlimited): mirrors the third-party channel's own daily limit (e.g. Server Chan free tier: 5/day), not per user; set it to your channel's actual limit. Only truly delivered pushes occupy it, tracked in the notification ledger |
 | `YIBAN_TURNSTILE_MODE` | no | `auto` | public-registration human verification: `auto` turns it on only when both keys are set, `off` never verifies, `log` verifies and records the outcome but lets the request through, `on` rejects a missing or invalid token with `human_verification_failed` (HTTP 400), and an unreachable siteverify answers HTTP 502. Applies to `POST /api/auth/register` only. |
 | `YIBAN_TURNSTILE_SITE_KEY` | no | empty | Cloudflare Turnstile site key, returned by `GET /api/auth/registration` so the register form can render the widget. Must be set together with the secret. |
 | `YIBAN_TURNSTILE_SECRET` | no | empty | Cloudflare Turnstile secret used for `/siteverify`; never logged, audited or echoed in an error. Must be set together with the site key. |
@@ -354,6 +354,12 @@ Canonical runtime files:
 When human verification is active (`log` or `on`), the Content-Security-Policy
 also allows `https://challenges.cloudflare.com` for scripts, frames and
 connections; with `off` the policy is byte-for-byte the previous one.
+
+For the CLI commands, the database connection string is preferably supplied through
+the `YIBAN_DATABASE_URL` environment variable (environment first). `--dsn` is kept
+only for compatibility: using it prints a warning to stderr because the value
+(including the password) can leak into the process list and shell history; when
+both are given the explicit `--dsn` still wins.
 
 Three registry keys are CLI-scoped and never belong in a run file:
 `YIBAN_BACKUP_PASSPHRASE` (GPG passphrase for `yiban-cli backup` and

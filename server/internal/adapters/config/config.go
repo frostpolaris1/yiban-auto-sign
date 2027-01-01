@@ -85,11 +85,12 @@ func PrefixedKeys(src EnumeratedSource, prefix string) []string {
 
 // Config 是定型后的运行时配置。
 //
-// 三把密钥用途不同，轮换后果也不同：
+// 两把密钥用途不同，轮换后果也不同：
 //   - YIBAN_HASH_PEPPER 派生 IP 与 User-Agent 摘要，并派生审计链钥。
 //     轮换即审计链断：旧行无法再校验，需要一次迁移口径。
 //   - YIBAN_CREDENTIAL_KEY 直接用于凭据的 AES-256-GCM。
-//     轮换即走 kid 重加密，旧行仍可解密。
+//     当前为单密钥，不支持轮换：更换密钥会使已存凭据全部不可解密
+//     （多 kid 重加密未实现）。mail.pass 复用同一把钥。
 //     凭据钥**不**从 pepper 派生：否则轮换 pepper 就是数据丢失。
 type Config struct {
 	Env      string

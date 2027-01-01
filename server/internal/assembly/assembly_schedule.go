@@ -109,6 +109,8 @@ func (s *buildState) buildSchedule() error {
 		// 3b F1：展示窗与计划 fallback 窗共用同一解析闭包（同源防漂移）。
 		Window:   defaultWindowPair,
 		Cooldown: cfg.TimePrefCooldown,
+		Audit:    audits,
+		Tx:       db,
 	})
 	if err != nil {
 		return fmt.Errorf("assembly: time preference service: %w", err)

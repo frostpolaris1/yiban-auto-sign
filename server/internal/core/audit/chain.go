@@ -82,6 +82,9 @@ const (
 	// 自助面（5mx）：本人签到失败邮件开关。detail 只记字段与
 	// 目标状态（on/off），**绝无邮箱或口令**。
 	ActionUserMailNotify Action = "user.mail_notify"
+	// 自助面：本人自选时间片写入或清除。detail 只记字段与 offset_min
+	// （0..1439；清除时为 null），**绝无邮箱或口令**。
+	ActionUserTimePref Action = "user.time_pref"
 	// 自助面（lac2）：本人注销登录账号与宽限期内撤销注销。
 	// detail 只记 deleted_at 字段名，**绝无邮箱或口令**；连带软删的
 	// 签到账号不再逐行写 account.* 审计（与管理员删用户同口径）。
@@ -176,6 +179,9 @@ const (
 	// 保留期自动物理清理：系统 actor（system:purge），按删除批次记计数。
 	// detail 只含 count，无照片 id、属主或任何个人数据。
 	ActionPhotoPurge Action = "photo.purge"
+	// 用户自助设置照片保留期。detail 只记字段与 retention_days（1..3650），
+	// 无照片 id、属主或任何个人数据。
+	ActionPhotoRetention Action = "photo.retention"
 	// P5：学校默认图登记。detail 只记新照片 id 与旧照片 id（可空）。
 	ActionSchoolDefaultPhotoSet Action = "school.default_photo_set"
 	// P2-3：人工覆盖任务窗口。与 window_overrides 同事务追加，
@@ -396,6 +402,10 @@ var detailKeys = map[string]bool{
 	// 配置会变：事后判"回收后多久被重领"必须看当时的值，不是现值。
 	// 整数、四位数以内，无自由文本容量，不构成隐私面。
 	"grace_sec": true,
+	// 用户自选时间片偏移（0..1439 分钟）与照片保留期天数（1..3650）。
+	// 均为小整数，无自由文本容量，不构成隐私面。
+	"offset_min":     true,
+	"retention_days": true,
 	// 自助恢复用户时账号是否一并恢复：属主名下已有 live 账号时为 false。
 	// 只有布尔，无自由文本容量，不构成隐私面。
 	"account_restored": true,
@@ -446,6 +456,16 @@ var versionKeys = map[string]bool{
 // 与 YIBAN_RECLAIM_GRACE_SEC 的配置上界一致；防止毫秒值或放大值入链。
 var graceSecKeys = map[string]bool{
 	"grace_sec": true,
+}
+
+// offsetMinKeys 是自选时间片偏移 detail 键集。取值限 0..1439（业务日内分钟）。
+var offsetMinKeys = map[string]bool{
+	"offset_min": true,
+}
+
+// retentionDayKeys 是照片保留期天数 detail 键集。取值限 1..3650。
+var retentionDayKeys = map[string]bool{
+	"retention_days": true,
 }
 
 // ZeroHash 是新链首行的 prev_hash：32 字节全零。
@@ -718,7 +738,8 @@ func isElevenDigitOneShape(s string) bool {
 }
 
 // validateDetailNumberWithLimits 是数值族的公共入口：先按按键限幅（crop_* 限
-// 0..10，version_* 限 1..1000，grace_sec 限 0..3600），再走通用数值规则。
+// 0..10，version_* 限 1..1000，grace_sec 限 0..3600，offset_min 限 0..1439，
+// retention_days 限 1..3650），再走通用数值规则。
 // 限幅挂键名而不是挂类型，同键异型不会绕过。
 func validateDetailNumberWithLimits(key string, value float64) error {
 	if cropPercentKeys[key] && (value < 0 || value > 10) {
@@ -726,6 +747,12 @@ func validateDetailNumberWithLimits(key string, value float64) error {
 	}
 	if versionKeys[key] && (value < 1 || value > 1000) {
 		return fmt.Errorf("%w: %q must be within 1..1000", ErrDetailShape, key)
+	}
+	if offsetMinKeys[key] && (value < 0 || value > 1439) {
+		return fmt.Errorf("%w: %q must be within 0..1439", ErrDetailShape, key)
+	}
+	if retentionDayKeys[key] && (value < 1 || value > 3650) {
+		return fmt.Errorf("%w: %q must be within 1..3650", ErrDetailShape, key)
 	}
 	if graceSecKeys[key] && (value < 0 || value > 3600) {
 		return fmt.Errorf("%w: %q must be within 0..3600", ErrDetailShape, key)

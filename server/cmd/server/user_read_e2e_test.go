@@ -330,6 +330,20 @@ func TestTimePrefWindowAndSlots(t *testing.T) {
 	if reread.OffsetMin == nil || *reread.OffsetMin != offset {
 		t.Fatalf("GET after PUT = %+v", reread)
 	}
+	// 写入必须留一条 user.time_pref 审计：操作者、目标用户与 offset_min 同链。
+	if got := e.scalarInt(`
+		SELECT count(*) FROM audit_logs
+		 WHERE action = 'user.time_pref' AND actor_user_id = $1::uuid
+		   AND target_type = 'user' AND target_id = $1::text`, user.ID); got != 1 {
+		t.Fatalf("user.time_pref audit rows = %d, want 1", got)
+	}
+	detail := e.scalarString(`
+		SELECT detail FROM audit_logs
+		 WHERE action = 'user.time_pref' AND actor_user_id = $1::uuid
+		 ORDER BY id DESC LIMIT 1`, user.ID)
+	if !strings.Contains(detail, `"offset_min":10`) {
+		t.Fatalf("time pref audit detail = %q, want offset_min 10", detail)
+	}
 }
 
 // TestPhotoRetentionGet 覆盖缺省 90、写后回显与角色矩阵。
@@ -358,6 +372,20 @@ func TestPhotoRetentionGet(t *testing.T) {
 	e.decode(rec, &retention)
 	if retention.Days != oapi.PhotoRetentionDaysN30 {
 		t.Fatalf("写后 days = %d, want 30", retention.Days)
+	}
+	// 保留期写入必须留一条 photo.retention 审计。
+	if got := e.scalarInt(`
+		SELECT count(*) FROM audit_logs
+		 WHERE action = 'photo.retention' AND actor_user_id = $1::uuid
+		   AND target_type = 'user' AND target_id = $1::text`, user.ID); got != 1 {
+		t.Fatalf("photo.retention audit rows = %d, want 1", got)
+	}
+	detail := e.scalarString(`
+		SELECT detail FROM audit_logs
+		 WHERE action = 'photo.retention' AND actor_user_id = $1::uuid
+		 ORDER BY id DESC LIMIT 1`, user.ID)
+	if !strings.Contains(detail, `"retention_days":30`) {
+		t.Fatalf("photo retention audit detail = %q, want retention_days 30", detail)
 	}
 
 	if got := e.do(http.MethodGet, "/api/me/photo-retention", nil, masterIssued).Code; got != http.StatusOK {
