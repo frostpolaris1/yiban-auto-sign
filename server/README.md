@@ -355,6 +355,12 @@ When human verification is active (`log` or `on`), the Content-Security-Policy
 also allows `https://challenges.cloudflare.com` for scripts, frames and
 connections; with `off` the policy is byte-for-byte the previous one.
 
+For the CLI commands, the database connection string is preferably supplied through
+the `YIBAN_DATABASE_URL` environment variable (environment first). `--dsn` is kept
+only for compatibility: using it prints a warning to stderr because the value
+(including the password) can leak into the process list and shell history; when
+both are given the explicit `--dsn` still wins.
+
 Three registry keys are CLI-scoped and never belong in a run file:
 `YIBAN_BACKUP_PASSPHRASE` (GPG passphrase for `yiban-cli backup` and
 `restore`; `--passphrase-file` wins), `YIBAN_LEGACY_ACCOUNTS_KEY` (64-hex

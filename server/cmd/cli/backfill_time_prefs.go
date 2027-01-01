@@ -44,6 +44,7 @@ func runBackfillTimePrefs(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	warnDSNFlag(stderr, "backfill-time-prefs", *dsnFlag)
 	if *dir == "" {
 		_, _ = fmt.Fprintln(stderr, "backfill-time-prefs: --dir 必填")
 		return 2

@@ -134,8 +134,9 @@ yiban-cli migrate-legacy \
 
 - `--admin-school-id` 可省略，缺省等于 `--school-id`。只有旧 admin 要绑到
   另一所已存在的学校时才显式给。
-- 不要用 `--dsn` 传生产 DSN：命令行参数会进 shell 历史与 `ps`。
-  `YIBAN_DATABASE_URL` 与 `YIBAN_CREDENTIAL_KEY` 从环境文件读。
+- 不要用 `--dsn` 传生产 DSN：命令行参数会进 shell 历史与 `ps`，且会触发警告。
+  连接串优先使用环境变量 `YIBAN_DATABASE_URL`（环境变量优先）；
+  `YIBAN_CREDENTIAL_KEY` 也从环境文件读。
 - `YIBAN_LEGACY_ACCOUNTS_KEY` 必须是 64 位 hex（32 字节）。
 - `--strict` 在存在孤儿 `time_prefs` 时拒绝导入；生产窗口应使用它。
 - 导入顺序固定：先用户，后账号；账号 owner 逐行解析。
