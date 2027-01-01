@@ -817,7 +817,7 @@ func (s *Service) writeBuild(ctx context.Context, in Input, b *buildPlan, before
 				return err
 			}
 		}
-		revived, err := s.deps.Plans.ReviveCapacityReleased(ctx, in.SchoolTaskID, in.Day)
+		revived, err := s.deps.Plans.ReviveCapacityReleased(ctx, in.SchoolTaskID, in.Day, planAccountIDs(b.rows))
 		if err != nil {
 			return err
 		}
@@ -883,6 +883,15 @@ func windowOverrideEntry(in Input, ov coreschedule.WindowOverride, prev *coresch
 			"reason": ov.Reason,
 		},
 	}
+}
+
+// planAccountIDs 取新计划名单里的账号集合（复活只允许命中这些行）。
+func planAccountIDs(rows []coreschedule.PlanRow) []string {
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.AccountID)
+	}
+	return ids
 }
 
 // planGeometryChanged 报告新计划是否与库内 pending 行不同（P1-8）。

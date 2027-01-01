@@ -331,3 +331,82 @@ func TestBuildCapacityCountsBoundEnabledEgressRows(t *testing.T) {
 		t.Fatalf("解绑后 capacity_released = %d, want %d", got, demand-120)
 	}
 }
+
+// 停校后重建不得复活已不在新计划名单里的 capacity_released 行（BIZ-08）。
+// 旧实现复活该任务当日全部 capacity_released 行，ClaimDue 又不按学校状态过滤，
+// 停校仍 active 的账号会被重新认领。新实现只复活本次计划 rows 中的账号。
+func TestBuildDisabledSchoolDoesNotReviveReleasedRows(t *testing.T) {
+	e := newEnv(t)
+	school := e.createSchool("sched-disabled-revive")
+	taskID, err := e.sched.CreateSchoolTask(e.ctx, school.ID, "晨间签到")
+	if err != nil {
+		t.Fatalf("create school task: %v", err)
+	}
+	const demand = 64
+	for i := 0; i < demand; i++ {
+		owner := e.createUser(fmt.Sprintf("disrevive-%d@example.com", i))
+		acct := e.createAccount(school.ID, owner.ID, fmt.Sprintf("138%08d", 20000000+i))
+		if _, err := e.db.Exec(e.ctx,
+			"UPDATE accounts SET status = 'active' WHERE id = $1::uuid", acct.ID); err != nil {
+			t.Fatalf("activate account %d: %v", i, err)
+		}
+	}
+	loc := time.FixedZone("CST", 8*3600)
+	day := "2026-10-29"
+	start := time.Date(2026, 10, 29, 6, 30, 0, 0, loc)
+	end := start.Add(80 * time.Minute)
+	svc, err := appschedule.NewService(appschedule.Deps{
+		Windows:  e.sched,
+		Plans:    e.sched,
+		Accounts: e.sched,
+		Tx:       e.db,
+		Audit:    e.audits,
+		Discover: fixedWindowDiscoverer{window: contract.Window{
+			Start: start, End: end, Source: contract.WindowPlatform,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("new schedule service: %v", err)
+	}
+	in := appschedule.Input{
+		SchoolID: school.ID, SchoolTaskID: taskID, Day: day, Location: loc,
+		Workers: 1, Avg: 60 * time.Second, Rate: 1, Util: 1.0,
+		SlotsPerSlice: 10,
+	}
+	if _, err := svc.Build(e.ctx, in); err != nil {
+		t.Fatalf("first build: %v", err)
+	}
+	in.Util = 0.4 // 容量 32：32 行被释放
+	if _, err := svc.Build(e.ctx, in); err != nil {
+		t.Fatalf("shrink build: %v", err)
+	}
+	if got := e.scalarInt(`SELECT count(*) FROM sign_tasks
+		WHERE school_task_id = $1::uuid AND day = $2::date
+		  AND state = 'skipped' AND result = 'capacity_released'`, taskID, day); got != 32 {
+		t.Fatalf("capacity_released rows = %d, want 32", got)
+	}
+	if _, err := e.db.Exec(e.ctx,
+		"UPDATE schools SET status = 'disabled' WHERE id = $1::uuid", school.ID); err != nil {
+		t.Fatalf("disable school: %v", err)
+	}
+	in.Util = 1.0 // 容量回升，但停校后名册为空：新计划 0 行
+	if _, err := svc.Build(e.ctx, in); err != nil {
+		t.Fatalf("rebuild after disabling: %v", err)
+	}
+	if got := e.scalarInt(`SELECT count(*) FROM sign_tasks
+		WHERE school_task_id = $1::uuid AND day = $2::date AND state = 'pending'`, taskID, day); got != 32 {
+		t.Fatalf("停校重建后 pending = %d, want 32（原有计划行保持；释放行不得复活）", got)
+	}
+	if got := e.scalarInt(`SELECT count(*) FROM sign_tasks
+		WHERE school_task_id = $1::uuid AND day = $2::date
+		  AND state = 'skipped' AND result = 'capacity_released'`, taskID, day); got != 32 {
+		t.Fatalf("停校重建后 capacity_released = %d, want 32（不在新计划名单的释放行保持 skipped）", got)
+	}
+	claimed, err := e.sched.ClaimDue(e.ctx, end.Add(time.Minute), day, 100)
+	if err != nil {
+		t.Fatalf("claim due: %v", err)
+	}
+	if len(claimed) != 32 {
+		t.Fatalf("claimed = %d, want 32（只领原有计划行，被释放行不得复活）", len(claimed))
+	}
+}

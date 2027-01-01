@@ -197,9 +197,16 @@ func (f *fakePlanStore) SkipPlanRows(_ context.Context, taskID, day string, acco
 
 // ReviveCapacityReleased 只复活 result='capacity_released' 的行：
 // window_closed 等其他 skipped 结论保持原状（H1 的等值匹配判据）。
-func (f *fakePlanStore) ReviveCapacityReleased(_ context.Context, taskID, day string) (int64, error) {
+func (f *fakePlanStore) ReviveCapacityReleased(_ context.Context, taskID, day string, accountIDs []string) (int64, error) {
 	if f.skippedRows == nil {
 		return 0, nil
+	}
+	if len(accountIDs) == 0 {
+		return 0, nil
+	}
+	allowed := make(map[string]bool, len(accountIDs))
+	for _, id := range accountIDs {
+		allowed[id] = true
 	}
 	if f.pendingResult == nil {
 		f.pendingResult = map[string]string{}
@@ -209,7 +216,7 @@ func (f *fakePlanStore) ReviveCapacityReleased(_ context.Context, taskID, day st
 		if row.SchoolTaskID != taskID || row.Day != day {
 			continue
 		}
-		if f.skipped[key] != "capacity_released" {
+		if f.skipped[key] != "capacity_released" || !allowed[row.AccountID] {
 			continue
 		}
 		f.pending[key] = row

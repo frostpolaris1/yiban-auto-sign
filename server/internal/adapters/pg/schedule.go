@@ -381,18 +381,24 @@ func (r *ScheduleRepo) SkipPlanRows(ctx context.Context, schoolTaskID, day strin
 	return ct.RowsAffected(), nil
 }
 
-// ReviveCapacityReleased 把当日该任务被容量释放的 skipped 行翻回 pending。
-// 只认 result='capacity_released' 的等值匹配：window_closed 等其他
-// skipped 结论绝不复活。result 清空（列定义 NOT NULL DEFAULT 空串，
-// 空串即「无结果」，与 Rearm 同口径），否则管理面会把复活行显示成
-// capacity_released。run_at 暂留，调用方随后统一重排（H1/N3）。
-func (r *ScheduleRepo) ReviveCapacityReleased(ctx context.Context, schoolTaskID, day string) (int64, error) {
+// ReviveCapacityReleased 把当日该任务被容量释放、且仍在本次计划名单里的
+// skipped 行翻回 pending。只认 result='capacity_released' 的等值匹配：
+// window_closed 等其他 skipped 结论绝不复活。accountIDs 为空（停校/无账号）
+// 时零复活：旧释放行留在 skipped，不会被 ClaimDue 重新认领。
+// result 清空（列定义 NOT NULL DEFAULT 空串，空串即「无结果」，与 Rearm
+// 同口径），否则管理面会把复活行显示成 capacity_released。run_at 暂留，
+// 调用方随后统一重排（H1/N3）。
+func (r *ScheduleRepo) ReviveCapacityReleased(ctx context.Context, schoolTaskID, day string, accountIDs []string) (int64, error) {
+	if len(accountIDs) == 0 {
+		return 0, nil
+	}
 	ct, err := r.db.q(ctx).Exec(ctx,
 		`UPDATE sign_tasks SET state = 'pending', result = '', claimed_at = NULL,
 		        lease_expires_at = NULL
 		 WHERE school_task_id = $1::uuid AND day = $2::date
-		   AND state = 'skipped' AND result = 'capacity_released'`,
-		schoolTaskID, day)
+		   AND state = 'skipped' AND result = 'capacity_released'
+		   AND account_id = ANY($3::uuid[])`,
+		schoolTaskID, day, accountIDs)
 	if err != nil {
 		return 0, mapError(err)
 	}
