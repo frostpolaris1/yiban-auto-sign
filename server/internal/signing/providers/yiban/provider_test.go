@@ -323,14 +323,11 @@ func TestProviderSignNoReceiptResult(t *testing.T) {
 	up.signInBody = []byte(`{"code":0,"data":false}`)
 	p := NewProvider(New(Config{Endpoints: up.endpoints()}))
 	result, err := p.Sign(context.Background(), providerSignRequest("attempt-noreceipt"))
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
+	if err == nil || !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		t.Fatalf("Sign = (%+v, %v), want ErrSubmitUnconfirmed", result, err)
 	}
-	if result.Outcome != contract.OutcomeUnknown {
-		t.Fatalf("outcome = %q", result.Outcome)
-	}
-	if result.Retry.Retryable {
-		t.Fatal("unknown must not be retryable")
+	if result.Outcome != "" {
+		t.Fatalf("outcome = %q, want empty on unconfirmed error", result.Outcome)
 	}
 }
 
@@ -383,11 +380,8 @@ func TestProviderSignMalformed(t *testing.T) {
 	up.signInBody = []byte(`{"code":0`)
 	p := NewProvider(New(Config{Endpoints: up.endpoints()}))
 	result, err := p.Sign(context.Background(), providerSignRequest("attempt-malformed"))
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
-	}
-	if result.Outcome != contract.OutcomeUnknown || result.Retry.Retryable {
-		t.Fatalf("result = %+v", result)
+	if err == nil || !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		t.Fatalf("Sign = (%+v, %v), want ErrSubmitUnconfirmed", result, err)
 	}
 }
 
@@ -396,11 +390,8 @@ func TestProviderSignServerError(t *testing.T) {
 	up.signInStatus = 500
 	p := NewProvider(New(Config{Endpoints: up.endpoints()}))
 	result, err := p.Sign(context.Background(), providerSignRequest("attempt-500"))
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
-	}
-	if result.Outcome != contract.OutcomeTransient || !result.Retry.Retryable {
-		t.Fatalf("result = %+v", result)
+	if err == nil || !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		t.Fatalf("Sign = (%+v, %v), want ErrSubmitUnconfirmed", result, err)
 	}
 }
 
@@ -410,13 +401,14 @@ func TestProviderSignReceiptShapes(t *testing.T) {
 		body    string
 		want    contract.Outcome
 		receipt string
+		wantErr bool
 	}{
-		{"positive int", `{"code":0,"data":{"Id":1}}`, contract.OutcomeSuccess, "1"},
-		{"zero float", `{"code":0,"data":{"Id":0.0}}`, contract.OutcomeUnknown, ""},
-		{"negative int", `{"code":0,"data":{"Id":-1}}`, contract.OutcomeUnknown, ""},
-		{"zero int", `{"code":0,"data":{"Id":0}}`, contract.OutcomeUnknown, ""},
-		{"blank string", `{"code":0,"data":{"Id":"  "}}`, contract.OutcomeUnknown, ""},
-		{"non-empty string", `{"code":0,"data":{"Id":"42"}}`, contract.OutcomeSuccess, "42"},
+		{"positive int", `{"code":0,"data":{"Id":1}}`, contract.OutcomeSuccess, "1", false},
+		{"zero float", `{"code":0,"data":{"Id":0.0}}`, "", "", true},
+		{"negative int", `{"code":0,"data":{"Id":-1}}`, "", "", true},
+		{"zero int", `{"code":0,"data":{"Id":0}}`, "", "", true},
+		{"blank string", `{"code":0,"data":{"Id":"  "}}`, "", "", true},
+		{"non-empty string", `{"code":0,"data":{"Id":"42"}}`, contract.OutcomeSuccess, "42", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -424,6 +416,12 @@ func TestProviderSignReceiptShapes(t *testing.T) {
 			up.signInBody = []byte(tc.body)
 			p := NewProvider(New(Config{Endpoints: up.endpoints()}))
 			result, err := p.Sign(context.Background(), providerSignRequest("attempt-receipt"))
+			if tc.wantErr {
+				if err == nil || !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+					t.Fatalf("Sign = (%+v, %v), want ErrSubmitUnconfirmed", result, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Sign: %v", err)
 			}

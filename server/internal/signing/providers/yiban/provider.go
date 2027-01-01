@@ -241,7 +241,7 @@ func (p *Provider) sign(ctx context.Context, req contract.SignRequest) (contract
 	if err != nil {
 		return p.resultForError(req.Account.ID, err, "signIn")
 	}
-	return p.signResult(envelope, warning), nil
+	return p.signResult(envelope, warning)
 }
 
 // discoverError 归一发现路径的错误。
@@ -261,6 +261,11 @@ func (p *Provider) discoverError(accountID string, err error) error {
 // resultForError 把会话/结论/原生错误分成三类。
 // 取消与网络错误保持原生，交宿主处理。
 func (p *Provider) resultForError(accountID string, err error, stage string) (contract.Result, error) {
+	// 未确认提交优先保留：错误可能同时携带分类用的 OutcomeError（解析失败），
+	// 但宿主必须看到哨兵才能进入对账而不是按普通结论自动重试。
+	if errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		return contract.Result{}, err
+	}
 	var expired *protocol.SessionExpired
 	if errors.As(err, &expired) {
 		p.client.clearSession(accountID)
@@ -273,24 +278,27 @@ func (p *Provider) resultForError(accountID string, err error, stage string) (co
 	return contract.Result{}, err
 }
 
-func (p *Provider) signResult(envelope protocol.Envelope, warning string) contract.Result {
+func (p *Provider) signResult(envelope protocol.Envelope, warning string) (contract.Result, error) {
 	if !protocol.CodeIsOK(envelope.Code) {
 		message := safeMessage(envelope.Msg)
 		if strings.Contains(message, "授权设备") {
-			return resultFor(contract.OutcomeDeviceUnbound, message)
+			return resultFor(contract.OutcomeDeviceUnbound, message), nil
 		}
-		return resultFor(contract.OutcomeRejected, message)
+		return resultFor(contract.OutcomeRejected, message), nil
 	}
 	receipt, ok := receiptOf(envelope.Data)
 	if !ok {
-		return resultFor(contract.OutcomeUnknown, "signIn returned no receipt")
+		// code=0 只说明平台没否认，没有回执就无法证明这次提交被受理：
+		// 按未确认提交处理，避免宿主自动换 AttemptID 重发。
+		return contract.Result{}, errors.Join(contract.ErrSubmitUnconfirmed,
+			outcome(contract.OutcomeUnknown, "signIn returned no receipt"))
 	}
 	now := p.client.clock.Now()
 	return contract.Result{
 		Outcome:  contract.OutcomeSuccess,
 		Evidence: contract.Evidence{Receipt: receipt, SignedAt: &now},
 		Message:  safeMessage(warning),
-	}
+	}, nil
 }
 
 // receiptOf 只认两种成功回执：布尔 true 与带正整数 Id 的对象。

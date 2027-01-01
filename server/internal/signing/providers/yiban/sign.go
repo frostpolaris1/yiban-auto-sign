@@ -128,14 +128,20 @@ func (c *Client) SubmitSignIn(ctx context.Context, accountID string, cred contra
 		setAppHeaders(req)
 		addCSRF(req, csrf)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		var wroteHeaders atomic.Bool
+		var wroteRequest atomic.Bool
 		trace := &httptrace.ClientTrace{
-			WroteHeaders: func() { wroteHeaders.Store(true) },
+			// 只有请求体完整写出后才能断言「平台可能已受理」：
+			// 写头之后、写体中途失败仍按未发出处理，不标记未确认。
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wroteRequest.Store(true)
+				}
+			},
 		}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 		resp, data, err := c.do(client, req)
 		if err != nil {
-			if wroteHeaders.Load() {
+			if wroteRequest.Load() {
 				return errors.Join(contract.ErrSubmitUnconfirmed, err)
 			}
 			return err
@@ -144,12 +150,18 @@ func (c *Client) SubmitSignIn(ctx context.Context, accountID string, cred contra
 			return blockedOutcome(string(data))
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return outcome(contract.OutcomeTransient,
-				fmt.Sprintf("signIn status %d", resp.StatusCode))
+			return errors.Join(contract.ErrSubmitUnconfirmed,
+				fmt.Errorf("signIn status %d", resp.StatusCode))
 		}
 		parsed, err := protocol.ParseAPIEnvelope(data)
 		if err != nil {
-			return parseOutcome(err)
+			// 信封 code=999 是平台明确答复（会话失效），保留原有 transient 结论；
+			// 解析失败说明拿不到明确结果，按未确认处理。
+			var expired *protocol.SessionExpired
+			if errors.As(err, &expired) {
+				return err
+			}
+			return errors.Join(contract.ErrSubmitUnconfirmed, parseOutcome(err))
 		}
 		envelope = parsed
 		return nil

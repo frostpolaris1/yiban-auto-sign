@@ -65,3 +65,63 @@ func TestProviderSignPreWriteFailureUntagged(t *testing.T) {
 		t.Fatalf("Sign error = %v, want pre-write failure untagged", err)
 	}
 }
+
+// T9：请求体完整写出之后，任何拿不到明确结果的情形都归 ErrSubmitUnconfirmed。
+func TestProviderSignSubmitUnconfirmedOnNon2xx(t *testing.T) {
+	up := newUpstream(t)
+	up.signInStatus = http.StatusInternalServerError
+	p := NewProvider(New(Config{Endpoints: up.endpoints()}))
+
+	_, err := p.Sign(context.Background(), providerSignRequest("attempt-500"))
+	if err == nil {
+		t.Fatal("Sign error = nil, want ErrSubmitUnconfirmed for non-2xx after write")
+	}
+	if !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		t.Fatalf("Sign error = %v, want ErrSubmitUnconfirmed", err)
+	}
+	if got := up.count("/nightAttendance/student/index/signIn"); got != 1 {
+		t.Fatalf("signIn POSTs = %d, want 1", got)
+	}
+}
+
+func TestProviderSignSubmitUnconfirmedOnMalformedBody(t *testing.T) {
+	up := newUpstream(t)
+	up.signInBody = []byte(`{"code":0`)
+	p := NewProvider(New(Config{Endpoints: up.endpoints()}))
+
+	_, err := p.Sign(context.Background(), providerSignRequest("attempt-malformed"))
+	if err == nil {
+		t.Fatal("Sign error = nil, want ErrSubmitUnconfirmed for unparsable body")
+	}
+	if !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		t.Fatalf("Sign error = %v, want ErrSubmitUnconfirmed", err)
+	}
+	if got := up.count("/nightAttendance/student/index/signIn"); got != 1 {
+		t.Fatalf("signIn POSTs = %d, want 1", got)
+	}
+}
+
+func TestProviderSignSubmitUnconfirmedOnNoReceipt(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"false data", `{"code":0,"data":false}`},
+		{"zero id", `{"code":0,"data":{"Id":0}}`},
+		{"negative id", `{"code":0,"data":{"Id":-1}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newUpstream(t)
+			up.signInBody = []byte(tc.body)
+			p := NewProvider(New(Config{Endpoints: up.endpoints()}))
+
+			_, err := p.Sign(context.Background(), providerSignRequest("attempt-noreceipt"))
+			if err == nil {
+				t.Fatal("Sign error = nil, want ErrSubmitUnconfirmed for code=0 without receipt")
+			}
+			if !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+				t.Fatalf("Sign error = %v, want ErrSubmitUnconfirmed", err)
+			}
+			if got := up.count("/nightAttendance/student/index/signIn"); got != 1 {
+				t.Fatalf("signIn POSTs = %d, want 1", got)
+			}
+		})
+	}
+}
