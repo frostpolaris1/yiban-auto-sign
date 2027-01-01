@@ -138,6 +138,7 @@ either side drifts.
 | POST | `/api/accounts/:id/pause` | master/admin/user | P1 |
 | DELETE | `/api/accounts/:id` | master/admin/user | P1 |
 | POST | `/api/accounts/:id/device-refresh` | master/admin/user | P4 |
+|  |  |  |  | 通用每 IP 桶限流（429 带 Retry-After）；二次口令节流另计。 |
 | POST | `/api/accounts/:id/restore` | master/admin | P4 |
 | POST | `/api/accounts/:id/purge` | master/admin | qru |
 |  |  |  | 物理删除已软删账号：凭据、出口、定位与任务行一并清空；审计 `account.purge` 且审计行保留；活账号 409。 |
@@ -204,6 +205,7 @@ either side drifts.
 |  |  |  | 进程内并发流上限 10（sfr 卫生批；本批补契约 429 注）：超限回 429 `rate_limited`＋`Retry-After: 5`，不碰总线；断开即释放槽位。 |
 | GET | `/api/admin/tasks` | master/admin | UX-3 swh |
 | GET | `/api/admin/tasks/export` | master/admin | UX-3 swh |
+|  |  |  |  | 按客户端 IP 独立导出桶限流（默认 6/分钟、burst 2）；超限 429 带 Retry-After。 |
 | GET | `/api/admin/engine` | master/admin | UX-5 aqn |
 |  |  |  | 单进程执行监视快照；响应含 `paused`（全局暂停开关，settings 行 engine.paused，缺行=false，DB 持久跨重启）。 |
 | PUT | `/api/admin/engine/pause` | master | 3a 28l |
@@ -241,6 +243,7 @@ either side drifts.
 | GET | `/api/audit-logs` | master/admin | 2ws A |
 |  |  |  | 只读审计行：游标分页＋action/actor/actor_user_id/target/from/to 筛选；actor 过滤值按写入同口径掩码；actor_user_id 按账号 id 精确过滤到人（非 uuid 形状 400）；过滤词精确匹配、大小写敏感；detail 出口过掩码口径；不校验链，批量导出见 GET /api/admin/audit/export（仅 master）。可见面按调用者收窄：master 读全部（含 school_id 为 NULL 的行）；admin 只读绑定校（admin_schools）的行，NULL 行不可见，空绑定回空页而非全量；user 403。 |
 | GET | `/api/admin/audit/export` | master | b2a |
+|  |  |  |  | 按客户端 IP 独立导出桶限流（默认 6/分钟、burst 2）；超限 429 带 Retry-After，且不落 audit.export 行。 |
 |  |  |  | master 专属批量导出：与列表同名过滤参数（action/actor/actor_user_id/target/from/to），过滤词精确匹配不改写；响应 application/x-ndjson，每行 JSON 字段 id/at/action/actor/target/detail（detail 为转义字符串），掩码与列表同口径；上限 10000 行，超限截断并回 X-Export-Truncated: true；正文先收集满再另起事务写一行 `audit.export` 审计（并发新行可能不进本次导出），detail 只含生效过滤条件与行数——形状容不下的过滤词记 "unmatched"，绝不伪记改写值，追加失败则整个导出失败不吐正文；非 master 403 且不读链、不落审计行。 |
 | GET | `/api/admin/audit-status` | master | 2cu |
 |  |  |  | 按需巡检审计链：按 id 升序分窗读行（每窗 2000 行，内存 O(窗)），逐行复算 HMAC 并校验 prev_hash，跨窗用上一窗末行哈希作锚点；完好 200 `ok=true`＋链头哈希；断链 200 `ok=false`＋`broken_at`（首个不符行 id）；空链 200 `ok=false,empty=true`（零行没有证明任何事，不是通过）。仅 master；admin/user 403 且不读链。只回结论、行数与时刻，不回审计正文/actor/detail。 |

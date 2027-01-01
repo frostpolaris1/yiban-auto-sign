@@ -72,6 +72,10 @@ type PasswordResetRepo interface {
 	// 与 Consume 的单次使用判据同源：两次读之间被消费时，Consume 仍会失败。
 	Peek(ctx context.Context, tokenHash coreauth.TokenHash, now time.Time) (PasswordReset, error)
 	Consume(ctx context.Context, tokenHash coreauth.TokenHash, now time.Time) (PasswordReset, error)
+	// RevokeUnused 把 userID 所有未使用且未过期的重置令牌置为已用。
+	// 改密与管理员重置口令时调用：旧令牌在剩余 TTL 内不得再改一次口令。
+	// 幂等；实现必须与口令写入、会话撤销、审计同事务运行。
+	RevokeUnused(ctx context.Context, userID string, now time.Time) error
 }
 
 // OtherSessionRevoker 撤销本人其余会话的端口。

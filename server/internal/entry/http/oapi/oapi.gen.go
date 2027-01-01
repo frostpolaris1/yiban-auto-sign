@@ -1025,9 +1025,9 @@ type AccountBatchSignResult struct {
 // AccountCreate A user may not set device_code: the device code is the platform device
 // identity, and a user can only obtain it through device-refresh. A
 // create carrying a non-empty device_code from a user answers 403.
-// phone_model is not a device identity, but a model edit still counts as
-// a credential edit (a rejected account resubmits and a
-// credential_error account recovers), and every role may write it.
+// phone_model is not a device identity; a model edit counts as a
+// credential edit for rejected resubmission only (it does not recover a
+// credential_error account), and every role may write it.
 type AccountCreate struct {
 	// ConfirmDefaults Client declaration that every automatic default returned by
 	// POST /api/accounts/detect was kept unchanged. It is a declaration,
@@ -1282,10 +1282,10 @@ type AccountSummary struct {
 // AccountUpdate A user may not set or change device_code: the device code is the
 // platform device identity, and a user can only obtain it through
 // device-refresh. A user update carrying any device_code, including an
-// empty string, answers 403. phone_model is not a device identity, but
-// a model edit still counts as a credential edit (a rejected account
-// resubmits and a credential_error account recovers), and every role
-// may write it.
+// empty string, answers 403. phone_model is not a device identity; a
+// model edit counts as a credential edit for rejected resubmission only
+// (it does not recover a credential_error account), and every role may
+// write it.
 // current_password is the acting user's own login password, never the
 // account credential. The server requires it when the request carries
 // phone, password or device_code and answers 400 when it is missing,

@@ -25,6 +25,7 @@ import (
 
 	appaccount "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/account"
 	appaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/audit"
+	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/core/errs"
 	corescope "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/scope"
 	accounthttp "github.com/frostpolaris1/yiban-auto-sign/server/internal/entry/http/account"
@@ -262,7 +263,7 @@ func TestReauthInternalErrorPropagates(t *testing.T) {
 func TestAccountRestoreReauthGate(t *testing.T) {
 	svc := &fakeService{}
 	r := &recordingReauth{}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}).WithReauth(r)
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}).WithReauth(r)
 
 	code := callHandler(t, h, http.MethodPost, "/api/accounts/a1/restore", `{}`,
 		func(h *accounthttp.Handler, c *gin.Context) { h.Restore(c, "a1", oapi.AccountRestoreParams{}) })
@@ -329,7 +330,7 @@ func TestMyAccountRestoreReauthGate(t *testing.T) {
 func TestAccountPurgeReauthGate(t *testing.T) {
 	svc := &fakeService{}
 	r := &recordingReauth{}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{}).WithReauth(r)
+	h := accounthttp.NewHandler(svc, adminAuthorizer{}).WithReauth(r)
 
 	code := callHandler(t, h, http.MethodPost, "/api/accounts/a1/purge", `{}`,
 		func(h *accounthttp.Handler, c *gin.Context) { h.Purge(c, "a1", oapi.AccountPurgeParams{}) })
@@ -366,7 +367,7 @@ func TestAccountPurgeReauthGate(t *testing.T) {
 // 物理清除未接线：500 失败关闭，用例不被调用。
 func TestAccountPurgeWithoutWiredReauthFailsClosed(t *testing.T) {
 	svc := &fakeService{}
-	h := accounthttp.NewHandler(svc, fakeAuthorizer{})
+	h := accounthttp.NewHandler(svc, adminAuthorizer{})
 	code := callHandler(t, h, http.MethodPost, "/api/accounts/a1/purge", `{"current_password":"pw"}`,
 		func(h *accounthttp.Handler, c *gin.Context) { h.Purge(c, "a1", oapi.AccountPurgeParams{}) })
 	if code != http.StatusInternalServerError {
@@ -374,5 +375,54 @@ func TestAccountPurgeWithoutWiredReauthFailsClosed(t *testing.T) {
 	}
 	if svc.purges != 0 {
 		t.Fatal("unwired reauth must not reach the use case")
+	}
+}
+
+// adminAuthorizer 解析出 admin 作用域：管理员可访问 master/admin 端点。
+type adminAuthorizer struct{}
+
+func (adminAuthorizer) Authorize(context.Context, coreauth.User) (corescope.Scope, appaudit.Actor, error) {
+	return corescope.Admin([]string{"s1"}), appaudit.Actor{UserID: "u1", Role: coreauth.RoleAdmin}, nil
+}
+
+// 普通用户调用恢复/清除/批量必须在二次口令之前回 403，reauth 与用例零调用。
+func TestAccountAdminEndpointsForbidUserBeforeReauth(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		invoke func(*accounthttp.Handler, *gin.Context)
+	}{
+		{"restore", http.MethodPost, "/api/accounts/a1/restore",
+			`{"current_password":"pw"}`,
+			func(h *accounthttp.Handler, c *gin.Context) { h.Restore(c, "a1", oapi.AccountRestoreParams{}) }},
+		{"purge", http.MethodPost, "/api/accounts/a1/purge",
+			`{"current_password":"pw"}`,
+			func(h *accounthttp.Handler, c *gin.Context) { h.Purge(c, "a1", oapi.AccountPurgeParams{}) }},
+		{"batch", http.MethodPost, "/api/accounts/batch",
+			`{"action":"pause","ids":["a1"],"current_password":"pw"}`,
+			func(h *accounthttp.Handler, c *gin.Context) { h.Batch(c, oapi.AccountBatchParams{}) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &fakeService{}
+			r := &recordingReauth{}
+			lim := &fakeLimiter{allow: true}
+			h := accounthttp.NewHandler(svc, fakeAuthorizer{}, lim).WithReauth(r)
+			code := callHandler(t, h, tc.method, tc.path, tc.body, tc.invoke)
+			if code != http.StatusForbidden {
+				t.Fatalf("%s status = %d, want 403", tc.name, code)
+			}
+			if r.calls != 0 {
+				t.Fatalf("%s 在角色门之前调用了二次口令: %d 次", tc.name, r.calls)
+			}
+			if len(lim.keys) != 0 {
+				t.Fatalf("%s 在角色门之前消耗了账号限流桶: %v", tc.name, lim.keys)
+			}
+			if svc.restores+svc.purges != 0 {
+				t.Fatalf("%s 无权用户到达了用例", tc.name)
+			}
+		})
 	}
 }

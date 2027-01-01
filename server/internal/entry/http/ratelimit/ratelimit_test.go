@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -195,5 +196,136 @@ func TestIsTrustedPeer(t *testing.T) {
 		if got := IsTrustedPeer(c.remote, trusted); got != c.want {
 			t.Fatalf("IsTrustedPeer(%q) = %v, want %v", c.remote, got, c.want)
 		}
+	}
+}
+
+// 登录每邮箱桶回归：窗口有界且会过期。
+// 默认口径 10 次/分钟、burst 5：同归一邮箱第 6 次被拒，补充周期后恢复；
+// 换一个邮箱或另一个 auth.* 域不受影响。
+func TestLoginEmailBucketWindowBoundedAndExpires(t *testing.T) {
+	l, err := NewThrottle(Quota{PerMinute: 10, Burst: 5})
+	if err != nil {
+		t.Fatalf("NewThrottle: %v", err)
+	}
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	g := &Guard{Account: l}
+	email := "victim@example.com"
+	for i := 0; i < 5; i++ {
+		if ok, _ := g.AllowAccountIn("auth.login", email); !ok {
+			t.Fatalf("第 %d 次登录桶必须放行", i+1)
+		}
+	}
+	ok, wait := g.AllowAccountIn("auth.login", email)
+	if ok {
+		t.Fatal("同一邮箱第 6 次必须被拒")
+	}
+	// 10/分钟 = 6s 补 1 个令牌；等待必须有界且不超过一个补充周期。
+	if wait <= 0 || wait > 6*time.Second {
+		t.Fatalf("等待 = %v, want (0, 6s]", wait)
+	}
+	// 桶不等于永久封禁：推进一个补充周期后恢复。
+	now = now.Add(wait)
+	if ok, _ := g.AllowAccountIn("auth.login", email); !ok {
+		t.Fatal("窗口滑过后同一邮箱必须恢复放行")
+	}
+	// 别的邮箱不受影响。
+	if ok, _ := g.AllowAccountIn("auth.login", "other@example.com"); !ok {
+		t.Fatal("另一邮箱被误限")
+	}
+	// 另一 auth.* 域（例如 forgot）不共用登录桶。
+	if ok, _ := g.AllowAccountIn("auth.forgot", email); !ok {
+		t.Fatal("forgot 域与登录域不应共用桶")
+	}
+}
+
+// 注册每 IP 滑动窗口桶：5 次/10 分钟内第 6 次拒绝，整窗滑过后恢复；
+// 不同 IP 独立；表规模有界。
+func TestWindowThrottleWindowExpiresAndBounded(t *testing.T) {
+	l, err := NewWindowThrottle(5, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("NewWindowThrottle: %v", err)
+	}
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	for i := 0; i < 5; i++ {
+		if ok, _ := l.Allow("198.51.100.7"); !ok {
+			t.Fatalf("窗口内第 %d 次必须放行", i+1)
+		}
+	}
+	ok, wait := l.Allow("198.51.100.7")
+	if ok {
+		t.Fatal("第 6 次必须被拒")
+	}
+	if wait <= 0 || wait > 10*time.Minute {
+		t.Fatalf("等待 = %v, want (0, 10m]", wait)
+	}
+	if ok, _ := l.Allow("198.51.100.8"); !ok {
+		t.Fatal("不同 IP 被误限")
+	}
+	now = now.Add(10*time.Minute - time.Second)
+	if ok, _ := l.Allow("198.51.100.7"); ok {
+		t.Fatal("窗口未滑过不得提前恢复")
+	}
+	now = now.Add(time.Second)
+	if ok, _ := l.Allow("198.51.100.7"); !ok {
+		t.Fatal("窗口滑过后必须恢复")
+	}
+
+	// 表规模有界：超过上限后条目数不增长。
+	for i := 0; i < defaultMaxKeys+64; i++ {
+		l.Allow("key-" + strconv.Itoa(i))
+	}
+	if len(l.marks) > defaultMaxKeys {
+		t.Fatalf("窗口表条目 = %d, want <= %d", len(l.marks), defaultMaxKeys)
+	}
+}
+
+func TestNewWindowThrottleRejectsBadArguments(t *testing.T) {
+	if _, err := NewWindowThrottle(0, time.Minute); err == nil {
+		t.Fatal("limit=0 必须被拒绝")
+	}
+	if _, err := NewWindowThrottle(1, 0); err == nil {
+		t.Fatal("window=0 必须被拒绝")
+	}
+	var nilThrottle *WindowThrottle
+	if ok, _ := nilThrottle.Allow("x"); !ok {
+		t.Fatal("nil WindowThrottle 必须放行")
+	}
+}
+
+// IPv4 映射地址归一：peer 与 XFF 每一跳都先 Unmap 再判可信与返回，
+// 且 127.0.0.1 与 ::ffff:127.0.0.1 落入同一个按 IP 的限流桶。
+func TestClientIPUnmapsIPv4MappedAddresses(t *testing.T) {
+	if got := ClientIP("[::ffff:127.0.0.1]:1234", nil, nil); got != "127.0.0.1" {
+		t.Fatalf("映射回环 peer = %q, want 127.0.0.1", got)
+	}
+	trusted, err := ParseTrustedProxies("10.0.0.0/8")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies: %v", err)
+	}
+	// 映射形式的私网可信代理必须被认作可信，并采信公网 XFF。
+	if got := ClientIP("[::ffff:10.0.0.5]:1234", []string{"203.0.113.9"}, trusted); got != "203.0.113.9" {
+		t.Fatalf("映射代理 + 公网 XFF = %q, want 203.0.113.9", got)
+	}
+	// XFF 跳本身是映射形式也要归一到 v4。
+	loopbackTrusted, err := ParseTrustedProxies("127.0.0.1/32")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies: %v", err)
+	}
+	if got := ClientIP("127.0.0.1:1234", []string{"::ffff:10.0.0.7"}, loopbackTrusted); got != "10.0.0.7" {
+		t.Fatalf("映射 XFF 跳 = %q, want 10.0.0.7", got)
+	}
+	// 同一客户端两种写法共用同一个限流桶。
+	throttle, err := NewThrottle(Quota{PerMinute: 1, Burst: 1})
+	if err != nil {
+		t.Fatalf("NewThrottle: %v", err)
+	}
+	g := &Guard{IP: throttle}
+	if ok, _ := g.AllowIP("127.0.0.1:1111", nil); !ok {
+		t.Fatal("127.0.0.1 首次必须放行")
+	}
+	if ok, _ := g.AllowIP("[::ffff:127.0.0.1]:2222", nil); ok {
+		t.Fatal("::ffff:127.0.0.1 应复用 127.0.0.1 的桶并命中限流")
 	}
 }

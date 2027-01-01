@@ -168,9 +168,16 @@ type Config struct {
 	// RateCreate* 是建号路径的每 IP 桶，独立于通用 IP 桶，阈值更紧。
 	RateCreatePerMin int
 	RateCreateBurst  int
+	// RateExport* 是导出端点（审计与任务 CSV）的每 IP 桶，独立且更紧。
+	RateExportPerMin int
+	RateExportBurst  int
 	// TrustedProxies 是可信代理 CIDR 表（逗号分隔）。
 	// 空表示不信任任何 X-Forwarded-For。
 	TrustedProxies string
+	// MetricsAllowedCIDRs 是 /metrics 允许来源网段（逗号分隔 CIDR）。
+	// 未设置时回退缺省（回环 + RFC1918 + 链路本地 + ULA）；
+	// 显式设置为空/纯空白时为空列表，语义是全部拒绝（fail-closed）。
+	MetricsAllowedCIDRs string
 	// KDFConcurrency 是口令哈希的进程级并发上限。
 	KDFConcurrency int
 
@@ -234,9 +241,15 @@ type Config struct {
 	EmailDomainBlocklistExtra string
 	// EmailDomainRegisterLimit 是同一邮箱域名滑动窗口内成功注册的上限。
 	// 0 = 不限。只计注册成功的账号，失败的占坑会释放。
+	// 默认 20：跨 IP 兜底，避免少数假注册占满公共邮箱域。
 	EmailDomainRegisterLimit int
 	// EmailDomainRegisterWindowSec 是域限流窗口秒数，仅在上限 > 0 时有意义。
 	EmailDomainRegisterWindowSec int
+	// RegisterIPLimit 是公开注册路径每客户端 IP 的滑动窗口上限。
+	// 默认 5/10 分钟（沿用旧栈生产实测值）；0 = 关闭该桶。
+	RegisterIPLimit int
+	// RegisterIPWindowSec 是公开注册每 IP 桶的窗口秒数，仅在上限 > 0 时有意义。
+	RegisterIPWindowSec int
 }
 
 // Turnstile 档位。auto 只在输入侧存在，定型后不会是 auto。
@@ -258,6 +271,11 @@ var knownEnvs = map[string]bool{
 	"staging":     true,
 	"production":  true,
 }
+
+// DefaultMetricsAllowedCIDRs 是 YIBAN_METRICS_ALLOWED_CIDRS 未设置时的缺省白名单：
+// 回环（v4/v6）、RFC1918、IPv4 链路本地、IPv6 ULA 与链路本地。
+// 反代/Tunnel 片段拒绝 /metrics 是主控；应用层网段白名单是纵深。
+const DefaultMetricsAllowedCIDRs = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10"
 
 // DefaultTimezone 是 YIBAN_TZ 未设置时的缺省时区。
 // doctor 的时区体检与 LoadFrom 共用本常量，口径只有一份。
@@ -446,8 +464,12 @@ var (
 	keyRateAccountBurst  = intKey{"YIBAN_RATE_ACCOUNT_BURST", 5, 1, 600}
 	keyRateCreatePerMin  = intKey{"YIBAN_RATE_CREATE_PER_MIN", 10, 1, 600}
 	keyRateCreateBurst   = intKey{"YIBAN_RATE_CREATE_BURST", 5, 1, 600}
+	keyRateExportPerMin  = intKey{"YIBAN_RATE_EXPORT_PER_MIN", 6, 1, 600}
+	keyRateExportBurst   = intKey{"YIBAN_RATE_EXPORT_BURST", 2, 1, 600}
 	keyTrustedProxies    = stringKey{"YIBAN_TRUSTED_PROXIES", ""}
-	keyKDFConcurrency    = intKey{"YIBAN_KDF_CONCURRENCY", 4, 1, 64}
+	// /metrics 来源网段白名单：空串=全部拒绝，解析失败即启动错误。
+	keyMetricsAllowedCIDRs = stringKey{"YIBAN_METRICS_ALLOWED_CIDRS", DefaultMetricsAllowedCIDRs}
+	keyKDFConcurrency      = intKey{"YIBAN_KDF_CONCURRENCY", 4, 1, 64}
 
 	// 人机验证键。站点密钥是公开值；私钥只在服务端使用；
 	// 两个 EXPECTED_* 是可选的令牌绑定期望，空表示不校验该维度。
@@ -462,8 +484,13 @@ var (
 	// 域限流上限 0=不限；窗口秒数只在上限>0 时有意义。
 	keyEmailDomainAllowlist      = stringKey{"YIBAN_EMAIL_DOMAIN_ALLOWLIST", ""}
 	keyEmailDomainBlocklistExtra = stringKey{"YIBAN_EMAIL_DOMAIN_BLOCKLIST_EXTRA", ""}
-	keyEmailDomainRegisterLimit  = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT", 5, 0, 1000}
+	keyEmailDomainRegisterLimit  = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT", 20, 0, 1000}
 	keyEmailDomainRegisterWindow = intKey{"YIBAN_EMAIL_DOMAIN_REGISTER_WINDOW_SEC", 600, 60, 86400}
+
+	// 公开注册每 IP 桶：与域名桶分工——每 IP 桶挡住单一来源刷注册，
+	// 域名桶是跨 IP 兜底。默认 5 次/10 分钟沿用旧栈生产实测值。
+	keyRegisterIPLimit  = intKey{"YIBAN_REGISTER_IP_LIMIT", 5, 0, 1000}
+	keyRegisterIPWindow = intKey{"YIBAN_REGISTER_IP_WINDOW_SEC", 600, 60, 86400}
 )
 
 // configSpecs 汇总静态缺省/域的读取规格。
@@ -515,7 +542,10 @@ func configSpecs() []keySpec {
 		keyRateAccountBurst.spec(),
 		keyRateCreatePerMin.spec(),
 		keyRateCreateBurst.spec(),
+		keyRateExportPerMin.spec(),
+		keyRateExportBurst.spec(),
 		keyTrustedProxies.spec(),
+		keyMetricsAllowedCIDRs.spec(),
 		keyKDFConcurrency.spec(),
 		keyTurnstileSiteKey.spec(),
 		keyTurnstileSecret.spec(),
@@ -526,6 +556,8 @@ func configSpecs() []keySpec {
 		keyEmailDomainBlocklistExtra.spec(),
 		keyEmailDomainRegisterLimit.spec(),
 		keyEmailDomainRegisterWindow.spec(),
+		keyRegisterIPLimit.spec(),
+		keyRegisterIPWindow.spec(),
 	}
 }
 
@@ -697,7 +729,22 @@ func LoadFrom(src Source) (*Config, error) {
 	if cfg.RateCreateBurst, err = keyRateCreateBurst.read(src); err != nil {
 		return nil, err
 	}
+	if cfg.RateExportPerMin, err = keyRateExportPerMin.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RateExportBurst, err = keyRateExportBurst.read(src); err != nil {
+		return nil, err
+	}
 	cfg.TrustedProxies = strings.TrimSpace(keyTrustedProxies.read(src))
+	// /metrics 白名单必须区分「未设置」与「显式设为空」：
+	// 通用 get() 把空串当作未设置并回退缺省，会让 `YIBAN_METRICS_ALLOWED_CIDRS=`
+	// 反而落到默认放行，与文档的 fail-closed 语义相反。只对本键按 Lookup
+	// 的存在性判定：未设置用名册缺省；已设置但为空/纯空白即空白名单（全部拒绝）。
+	if raw, ok := src.Lookup(keyMetricsAllowedCIDRs.key); ok {
+		cfg.MetricsAllowedCIDRs = strings.TrimSpace(raw)
+	} else {
+		cfg.MetricsAllowedCIDRs = keyMetricsAllowedCIDRs.fallback
+	}
 	if cfg.KDFConcurrency, err = keyKDFConcurrency.read(src); err != nil {
 		return nil, err
 	}
@@ -778,6 +825,12 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, err
 	}
 	if cfg.EmailDomainRegisterWindowSec, err = keyEmailDomainRegisterWindow.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RegisterIPLimit, err = keyRegisterIPLimit.read(src); err != nil {
+		return nil, err
+	}
+	if cfg.RegisterIPWindowSec, err = keyRegisterIPWindow.read(src); err != nil {
 		return nil, err
 	}
 	if cfg.ResetMailEnabled {

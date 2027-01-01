@@ -506,10 +506,20 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 		return false, s.settleOutcome(ctx, task, win, contract.OutcomeTransient, attemptBudgetReason, s.deps.Clock.Now().Sub(attemptStart), contract.RetryAdvice{}, false)
 	}
 
-	// I1：提交类外部请求发出前先以 claim_seq 栅栏落未确认标记。
+	// 提交前取一次当前时刻：窗口复核与未确认标记共用同一个时刻，
+	// 一次尝试只多读一次时钟。
+	markAt := s.deps.Clock.Now()
+	// 发现/定位/选图可能耗时到窗口关闭：Sign 前用当前时刻再判一次，
+	// 关窗后不再发任何平台请求（与入口关窗同口径）。复核放在落标记之前：
+	// 没有发出请求，就不能给本次尝试留下"未确认提交"。
+	// 带旧标记的对账行到此关窗，标记保留，终态结果词仍是未确认。
+	if win.Closed(markAt) {
+		return false, s.finish(ctx, task, corestatus.TaskSkipped, "window_closed", false)
+	}
+
+	// 提交类外部请求发出前先以 claim_seq 栅栏落未确认标记。
 	// 写失败不发请求，按瞬时失败重试；冲突表示认领已丢（行已被回收），
 	// 不再以旧 claim_seq 写任何东西，交给下一次认领处理。
-	markAt := s.deps.Clock.Now()
 	if err := s.deps.Store.MarkSubmitUnconfirmed(ctx, task.ID, task.ClaimSeq, markAt); err != nil {
 		if coreerrs.From(err).Code == coreerrs.CodeConflict {
 			return false, nil

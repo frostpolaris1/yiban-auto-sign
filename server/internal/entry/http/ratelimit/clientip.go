@@ -25,6 +25,25 @@ type Prefix = netip.Prefix
 // 裸 IP 按单机网段处理（IPv4 /32、IPv6 /128）。
 // 空串返回空表：缺省不信任任何代理。
 func ParseTrustedProxies(raw string) ([]Prefix, error) {
+	out, err := parsePrefixList(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w %v", ErrNoTrustedProxy, err)
+	}
+	return out, nil
+}
+
+// ParsePrefixes 解析逗号分隔的 CIDR 或裸 IP（与可信代理表同形状）。
+// 空串返回空表；调用方自行决定空表的语义（/metrics 白名单按全部拒绝处理）。
+func ParsePrefixes(raw string) ([]Prefix, error) {
+	out, err := parsePrefixList(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w %v", ErrInvalidPrefix, err)
+	}
+	return out, nil
+}
+
+// parsePrefixList 是两张 CIDR 表的共同解析器；错误只带原始片段。
+func parsePrefixList(raw string) ([]Prefix, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
@@ -38,14 +57,14 @@ func ParseTrustedProxies(raw string) ([]Prefix, error) {
 		if strings.Contains(part, "/") {
 			prefix, err := netip.ParsePrefix(part)
 			if err != nil {
-				return nil, fmt.Errorf("%w %q: %v", ErrNoTrustedProxy, part, err)
+				return nil, fmt.Errorf("%q: %v", part, err)
 			}
 			out = append(out, prefix.Masked())
 			continue
 		}
 		addr, err := netip.ParseAddr(part)
 		if err != nil {
-			return nil, fmt.Errorf("%w %q: %v", ErrNoTrustedProxy, part, err)
+			return nil, fmt.Errorf("%q: %v", part, err)
 		}
 		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
 	}
@@ -65,6 +84,10 @@ func ClientIP(remoteAddr string, forwarded []string, trusted []Prefix) string {
 	if err != nil {
 		return host
 	}
+	// IPv4 映射地址（::ffff:a.b.c.d）先归约为 IPv4：
+	// 否则映射形式的可信代理匹配不到 v4 网段、XFF 不被采信，
+	// 返回映射私网地址还会被后续 Unmap 命中白名单，形成绕过。
+	peer = unmap(peer)
 	if !isTrusted(peer, trusted) {
 		return peer.String()
 	}
@@ -83,6 +106,7 @@ func ClientIP(remoteAddr string, forwarded []string, trusted []Prefix) string {
 		if err != nil {
 			continue
 		}
+		addr = unmap(addr)
 		if isTrusted(addr, trusted) {
 			continue
 		}
@@ -91,8 +115,19 @@ func ClientIP(remoteAddr string, forwarded []string, trusted []Prefix) string {
 	return peer.String()
 }
 
-// isTrusted 报告地址是否落在可信表内。
+// unmap 把 IPv4-mapped IPv6 地址归约为 IPv4；其余地址原样返回。
+// 全链路（peer、XFF 每一跳、可信判定与返回值）都使用同一种形态。
+func unmap(addr netip.Addr) netip.Addr {
+	if addr.Is4In6() {
+		return addr.Unmap()
+	}
+	return addr
+}
+
+// isTrusted 报告地址是否落在可信表内。调用前地址已归约；这里再兜一次，
+// 防止其它调用方直接传入映射地址时判错。
 func isTrusted(addr netip.Addr, trusted []Prefix) bool {
+	addr = unmap(addr)
 	for _, prefix := range trusted {
 		if prefix.Contains(addr) {
 			return true
@@ -112,5 +147,5 @@ func IsTrustedPeer(remoteAddr string, trusted []Prefix) bool {
 	if err != nil {
 		return false
 	}
-	return isTrusted(addr, trusted)
+	return isTrusted(unmap(addr), trusted)
 }

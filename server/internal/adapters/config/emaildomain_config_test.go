@@ -13,8 +13,8 @@ func TestEmailDomainDefaults(t *testing.T) {
 	if cfg.EmailDomainAllowlist != "" || cfg.EmailDomainBlocklistExtra != "" {
 		t.Fatalf("表键缺省应为空: %q / %q", cfg.EmailDomainAllowlist, cfg.EmailDomainBlocklistExtra)
 	}
-	if cfg.EmailDomainRegisterLimit != 5 {
-		t.Fatalf("域注册上限缺省 = %d, want 5", cfg.EmailDomainRegisterLimit)
+	if cfg.EmailDomainRegisterLimit != 20 {
+		t.Fatalf("域注册上限缺省 = %d, want 20（跨 IP 兜底）", cfg.EmailDomainRegisterLimit)
 	}
 	if cfg.EmailDomainRegisterWindowSec != 600 {
 		t.Fatalf("域限流窗口缺省 = %d, want 600", cfg.EmailDomainRegisterWindowSec)

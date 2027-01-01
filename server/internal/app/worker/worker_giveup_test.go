@@ -109,8 +109,9 @@ func TestAuthGiveUpLineIsSelfExplaining(t *testing.T) {
 	if rec["credential_kid"] != testKID {
 		t.Fatalf("kid = %v, want %s", rec["credential_kid"], testKID)
 	}
-	// 一次尝试跨两次注入时钟读取（提交前落标记与结算）；advancingClock 每次
-	// 读取推进 330ms，故耗时 660ms。字段用毫秒整数，与入口中间件的命名口径一致。
+	// 一次尝试跨两次注入时钟读取（提交前的时刻读取与结算）；Sign 前的窗口复核
+	// 与落未确认标记共用前一次读取，不另读。advancingClock 每次读取推进 330ms，
+	// 故耗时 660ms。字段用毫秒整数，与入口中间件的命名口径一致。
 	if got, _ := rec["duration_ms"].(float64); got != 660 {
 		t.Fatalf("duration_ms = %v, want 660", rec["duration_ms"])
 	}

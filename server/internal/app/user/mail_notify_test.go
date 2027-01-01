@@ -60,6 +60,7 @@ func newMailService(t *testing.T, repo *mailRepo, audits *fakeAudit) *Service {
 		Quota:         fixedQuota(10000),
 		Sessions:      fakeIssuer{},
 		OwnerAccounts: fakeCounter{},
+		Resets:        &fakeResetRevoker{},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

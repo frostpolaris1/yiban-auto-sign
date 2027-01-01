@@ -2,8 +2,8 @@
 //
 // # 功能
 // 只实现 PATCH /api/users/{id} 对应的更新动作：校验输入、
-// 事务内判最后 master、写行、写审计。本包**不**做 HTTP 编码、
-// **不**撤销会话（状态变更的会话失效由解析层 JOIN 保证）。
+// 事务内判最后 master、写行、停用时撤销会话、写审计。本包**不**做 HTTP 编码。
+// 停用用户的旧会话显式撤销（解析层 JOIN 只拦停用期间，不防重新启用后复活）。
 //
 // # 归属
 // app 层用例。端口见 repo.go，实现见 adapters/pg。
@@ -107,6 +107,14 @@ func (s *Service) Update(ctx context.Context, scope corescope.Scope, id string, 
 		if statusChanged {
 			if err := s.deps.Users.SetStatus(ctx, target.ID, *in.Status, now); err != nil {
 				return err
+			}
+			// 停用即在同事务内撤销该用户全部会话：解析层 JOIN 只拦截停用期间的访问，
+			// 旧 cookie 的空闲窗口仍会被续期；显式撤销后重新启用也不会复活旧会话。
+			// 改成非禁用状态不撤销（重新启用后用户须重新登录；重复置 active 不误踢）。
+			if *in.Status == coreauth.StatusDisabled {
+				if err := s.deps.Sessions.RevokeAllForUser(ctx, target.ID); err != nil {
+					return err
+				}
 			}
 		}
 		// 重读一次让响应带真实状态；随后补名下账号计数，最后只剩审计追加。

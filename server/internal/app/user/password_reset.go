@@ -15,7 +15,7 @@
 // 临时口令取 coreauth.NewToken（43 字符 base64url，可键入），
 // 它是全仓唯一生成点（canonical.tsv token.new.func）。
 // argon2id 哈希在事务外算（与 create.go 同口径），不占行锁与链锁。
-// 事务内＝UpdatePassword + RevokeAllForUser + 审计；审计 detail 为空，
+// 事务内＝UpdatePassword + RevokeUnused + RevokeAllForUser + 审计；审计 detail 为空，
 // temp_password 绝不进审计、日志或后续响应。
 // 响应返回前事务已提交，旧会话的下一个请求即 401。
 
@@ -79,6 +79,11 @@ func (s *Service) PasswordReset(ctx context.Context, scope corescope.Scope, id s
 			return err
 		}
 		if err := s.deps.Users.UpdatePassword(ctx, target.ID, hash, true, now); err != nil {
+			return err
+		}
+		// 重置口令即止损：该用户未用的重置令牌在同一事务内作废，
+		// 旧邮件链接不得在剩余 TTL 内再改一次口令。
+		if err := s.deps.Resets.RevokeUnused(ctx, target.ID, now); err != nil {
 			return err
 		}
 		if err := s.deps.Sessions.RevokeAllForUser(ctx, target.ID); err != nil {

@@ -31,9 +31,10 @@ import (
 
 // countingAuth 记录用例被调用的次数：限流命中时用例不得再被调用。
 type countingAuth struct {
-	loginErr error
-	logins   int
-	resets   int
+	loginErr  error
+	logins    int
+	resets    int
+	registers int
 }
 
 func (s *countingAuth) Login(context.Context, string, string) (auth.Issued, error) {
@@ -65,6 +66,7 @@ func (s *countingAuth) Registration(context.Context) (appauth.RegistrationStatus
 }
 
 func (s *countingAuth) Register(context.Context, appauth.RegisterInput) (auth.Issued, error) {
+	s.registers++
 	return auth.Issued{}, nil
 }
 

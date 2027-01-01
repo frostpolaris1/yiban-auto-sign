@@ -1361,6 +1361,7 @@ export interface paths {
          *     day, so a request without day reads tasks-<today>.csv. The export
          *     is capped at 10000 rows in key order; when the cap cuts rows the
          *     response carries X-Export-Truncated: true.
+         *     Rate limited per client IP in a dedicated export bucket (default 6/min, burst 2); a rejection answers 429 with Retry-After.
          */
         get: operations["AdminTaskExport"];
         put?: never;
@@ -1921,6 +1922,7 @@ export interface paths {
          *     (filter words that cannot be stored safely degrade to the word
          *     unmatched), never the exported content. The export fails if that
          *     audit row cannot be appended: an unrecorded export is not a success.
+         *     Rate limited per client IP in a dedicated export bucket (default 6/min, burst 2); a rejection answers 429 with Retry-After and appends no audit row.
          */
         get: operations["AuditExport"];
         put?: never;
@@ -3704,9 +3706,9 @@ export interface components {
          * @description A user may not set device_code: the device code is the platform device
          *     identity, and a user can only obtain it through device-refresh. A
          *     create carrying a non-empty device_code from a user answers 403.
-         *     phone_model is not a device identity, but a model edit still counts as
-         *     a credential edit (a rejected account resubmits and a
-         *     credential_error account recovers), and every role may write it.
+         *     phone_model is not a device identity; a model edit counts as a
+         *     credential edit for rejected resubmission only (it does not recover a
+         *     credential_error account), and every role may write it.
          */
         AccountCreate: {
             school_id: string;
@@ -3771,10 +3773,10 @@ export interface components {
          * @description A user may not set or change device_code: the device code is the
          *     platform device identity, and a user can only obtain it through
          *     device-refresh. A user update carrying any device_code, including an
-         *     empty string, answers 403. phone_model is not a device identity, but
-         *     a model edit still counts as a credential edit (a rejected account
-         *     resubmits and a credential_error account recovers), and every role
-         *     may write it.
+         *     empty string, answers 403. phone_model is not a device identity; a
+         *     model edit counts as a credential edit for rejected resubmission only
+         *     (it does not recover a credential_error account), and every role may
+         *     write it.
          *     current_password is the acting user's own login password, never the
          *     account credential. The server requires it when the request carries
          *     phone, password or device_code and answers 400 when it is missing,
@@ -6674,6 +6676,7 @@ export interface operations {
             400: components["responses"]["ValidationError"];
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
+            429: components["responses"]["TooManyRequestsError"];
             default: components["responses"]["DefaultError"];
         };
     };
@@ -7266,6 +7269,7 @@ export interface operations {
             400: components["responses"]["ValidationError"];
             401: components["responses"]["UnauthorizedError"];
             403: components["responses"]["ForbiddenError"];
+            429: components["responses"]["TooManyRequestsError"];
             default: components["responses"]["DefaultError"];
         };
     };

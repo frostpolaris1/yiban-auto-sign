@@ -498,6 +498,8 @@ type fakeSigner struct {
 	requests []contract.SignRequest
 	// onSign 在 Sign 返回前调用一次：测试用它模拟停机取消。
 	onSign func()
+	// onDiscover 在 DiscoverTargets 返回前调用一次：测试用它推进时钟模拟发现耗时。
+	onDiscover func()
 	// entered / release 是并发判据的闸门：Sign 到达即通知并等待放行。
 	// **在取得 mu 之前等待**：持锁等待会让第二个协程进不来，测的是自己。
 	entered chan<- struct{}
@@ -506,6 +508,12 @@ type fakeSigner struct {
 
 func (f *fakeSigner) DiscoverTargets(context.Context, contract.DiscoverRequest) ([]contract.Target, error) {
 	f.mu.Lock()
+	hook := f.onDiscover
+	if hook != nil {
+		f.mu.Unlock()
+		hook()
+		f.mu.Lock()
+	}
 	defer f.mu.Unlock()
 	if err := firstErr(f.discoverErr, f.err); err != nil {
 		return nil, err
@@ -1439,5 +1447,37 @@ func TestRetryWordsRequeue(t *testing.T) {
 		if st.tasks[0].Attempts != 1 {
 			t.Fatalf("%s: 业务重试应计一次尝试, got %d", outcome, st.tasks[0].Attempts)
 		}
+	}
+}
+
+// 发现/本地准备耗时到窗口关闭后不得再提交签到：
+// Sign 前必须用当前时刻再判一次窗口，落 skipped(window_closed)。
+func TestWindowClosesDuringDiscoverySkipsSubmit(t *testing.T) {
+	task := baseTask()
+	st := newStore(task)
+	win := openWindow()
+	win.Start = testNow().Add(-time.Minute)
+	win.End = testNow().Add(30 * time.Second)
+	st.windows["st-1|2026-10-29"] = win
+	clk := &stepClock{t: testNow()}
+	signer := defaultSigner()
+	signer.onDiscover = func() { clk.t = win.End.Add(time.Second) }
+	svc, err := appworker.NewService(appworker.Deps{
+		Store: st, Creds: fakeCreds{}, Signer: signer, Egress: fakeEgress{},
+		Limiter: fakeLimiter{allow: true}, Clock: clk, Location: loc,
+		Paused: neverPaused,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	n, err := svc.Step(context.Background(), 10)
+	if err != nil || n != 1 {
+		t.Fatalf("Step = (%d,%v)", n, err)
+	}
+	if st.finished["t1"] != corestatus.TaskSkipped || st.results["t1"] != "window_closed" {
+		t.Fatalf("终态 = %v/%q, want skipped/window_closed", st.finished["t1"], st.results["t1"])
+	}
+	if signer.signs != 0 {
+		t.Fatalf("关窗后仍提交签到 %d 次", signer.signs)
 	}
 }

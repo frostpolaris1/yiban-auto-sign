@@ -49,6 +49,7 @@ func TestSigningPathsAreIPRateLimited(t *testing.T) {
 		"/api/accounts/batch/sign",
 		"/api/accounts/:id/verify",
 		"/api/accounts/:id/person-name",
+		"/api/accounts/:id/device-refresh",
 		"/api/accounts/detect",
 	} {
 		if _, ok := rateLimitedPaths[path]; !ok {
@@ -60,24 +61,62 @@ func TestSigningPathsAreIPRateLimited(t *testing.T) {
 	}
 }
 
-// 建号面必须在独立桶白名单内，且两表不得有交集（交集会静默走错桶），
-// 路由分发必须把建号路径指到 AllowCreateIP、其余受限路径指到 AllowIP。
+// 建号面与注册面必须在各自独立桶白名单内，且三表不得有交集
+// （交集会静默走错桶），路由分发必须把建号/注册/其余受限路径
+// 分别指到 AllowCreateIP / AllowRegisterIP / AllowIP。
 func TestCreatePathUsesSeparateIPGate(t *testing.T) {
 	if _, ok := createLimitedPaths["/api/accounts"]; !ok {
 		t.Fatal("/api/accounts 不在 createLimitedPaths 白名单内")
 	}
+	if _, ok := registerLimitedPaths["/api/auth/register"]; !ok {
+		t.Fatal("/api/auth/register 不在 registerLimitedPaths 白名单内")
+	}
+	for _, path := range []string{"/api/admin/audit/export", "/api/admin/tasks/export"} {
+		if _, ok := exportLimitedPaths[path]; !ok {
+			t.Fatalf("%s 不在 exportLimitedPaths 白名单内", path)
+		}
+		if _, overlap := rateLimitedPaths[path]; overlap {
+			t.Fatalf("%s 同时在通用桶与导出桶", path)
+		}
+	}
+	if _, overlap := rateLimitedPaths["/api/auth/register"]; overlap {
+		t.Fatal("/api/auth/register 不得同时在通用桶与注册桶")
+	}
 	for path := range createLimitedPaths {
 		if _, overlap := rateLimitedPaths[path]; overlap {
 			t.Fatalf("%s 同时在通用桶与建号桶", path)
+		}
+		if _, overlap := registerLimitedPaths[path]; overlap {
+			t.Fatalf("%s 同时在注册桶与建号桶", path)
+		}
+	}
+	for path := range registerLimitedPaths {
+		if _, overlap := rateLimitedPaths[path]; overlap {
+			t.Fatalf("%s 同时在通用桶与注册桶", path)
 		}
 	}
 	s := &server{}
 	if fn := s.ipGateFor(http.MethodPost, "/api/accounts"); fn == nil {
 		t.Fatal("POST /api/accounts 未被分发到任何 IP 闸")
 	}
-	// 建号闸只认 POST：同路径 GET 是列表读面，不得落进任何 IP 闸。
+	if fn := s.ipGateFor(http.MethodPost, "/api/auth/register"); fn == nil {
+		t.Fatal("POST /api/auth/register 未被分发到任何 IP 闸")
+	}
+	// 建号/注册闸只认 POST：同路径 GET 是读面，不得落进任何 IP 闸。
 	if fn := s.ipGateFor(http.MethodGet, "/api/accounts"); fn != nil {
 		t.Fatal("GET /api/accounts 不应命中 IP 闸（建号桶误盖读面）")
+	}
+	if fn := s.ipGateFor(http.MethodGet, "/api/auth/register"); fn != nil {
+		t.Fatal("GET /api/auth/register 不应命中 IP 闸")
+	}
+	if fn := s.ipGateFor(http.MethodGet, "/api/admin/audit/export"); fn == nil {
+		t.Fatal("GET /api/admin/audit/export 未被分发到导出 IP 闸")
+	}
+	if fn := s.ipGateFor(http.MethodGet, "/api/admin/tasks/export"); fn == nil {
+		t.Fatal("GET /api/admin/tasks/export 未被分发到导出 IP 闸")
+	}
+	if fn := s.ipGateFor(http.MethodPost, "/api/admin/audit/export"); fn != nil {
+		t.Fatal("POST /api/admin/audit/export 不应命中导出闸")
 	}
 	if fn := s.ipGateFor(http.MethodPost, "/api/auth/login"); fn == nil {
 		t.Fatal("/api/auth/login 未被分发到任何 IP 闸")

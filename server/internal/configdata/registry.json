@@ -115,9 +115,9 @@
   "YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT": {
     "type": "int",
     "domain": [0, 1000],
-    "default": 5,
+    "default": 20,
     "group": ["节流"],
-    "doc": "同一邮箱域名滑动窗口内注册成功的账号上限，超限该域名注册回 429 并带 Retry-After；0=不限。单进程内存态，多副本各自计",
+    "doc": "同一邮箱域名滑动窗口内注册成功的账号上限（只计成功，失败释放占坑），超限该域名注册回 429 并带 Retry-After；0=不限。是跨 IP 兜底，与公开注册每 IP 桶（YIBAN_REGISTER_IP_LIMIT）配合：公共邮箱域不再被少数假注册占满，域桶只防跨 IP 灌号。单进程内存态，多副本各自计",
     "sensitive": false,
     "scope": "server"
   },
@@ -230,6 +230,14 @@
     "sensitive": true,
     "scope": "server"
   },
+  "YIBAN_METRICS_ALLOWED_CIDRS": {
+    "type": "string",
+    "default": "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10",
+    "group": ["安全"],
+    "doc": "/metrics 允许来源网段（逗号分隔 CIDR 或裸 IP）：未设置回退缺省（回环 + RFC1918 + 链路本地 + ULA）；显式设置为空串或纯空白=空白名单，全部拒绝（fail-closed）；非法 CIDR 即启动错误。来源判定走可信代理解析（YIBAN_TRUSTED_PROXIES），网段外一律回 404。反代/Tunnel 片段拒绝 /metrics 是主控，本键是应用层纵深",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_OFFICIAL_DOMAINS": {
     "type": "string",
     "default": "",
@@ -298,6 +306,24 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_RATE_EXPORT_PER_MIN": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 6,
+    "group": ["节流"],
+    "doc": "导出端点（GET /api/admin/audit/export 与 GET /api/admin/tasks/export）每客户端 IP 每分钟允许的请求数；独立桶、比通用 60/分钟紧，防高权限角色反复触发大结果集查询与内存序列化",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_RATE_EXPORT_BURST": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 2,
+    "group": ["节流"],
+    "doc": "导出端点每 IP 桶的突发容量",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_RATE_IP_BURST": {
     "type": "int",
     "domain": [1, 6000],
@@ -330,6 +356,24 @@
     "default": 60,
     "group": ["调度"],
     "doc": "回收过期租约后的冷却秒数：回收落点 = 回收时刻 + 本值。租约到期不等于持有者已死，冷却让慢提交先写完终态，避免同一账号被两个执行体同时跑。0=回收即可重领",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_REGISTER_IP_LIMIT": {
+    "type": "int",
+    "domain": [0, 1000],
+    "default": 5,
+    "group": ["节流"],
+    "doc": "公开注册（POST /api/auth/register）每客户端 IP 在滑动窗口内的请求上限，超限回 429 并带 Retry-After；0=关闭本桶。默认 5 次/10 分钟沿用旧栈生产实测值；来源 IP 走可信代理解析（YIBAN_TRUSTED_PROXIES）。与域名桶（YIBAN_EMAIL_DOMAIN_REGISTER_LIMIT）分工：本桶挡单一来源刷注册，域名桶是跨 IP 兜底。单进程内存态，多副本各自计",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_REGISTER_IP_WINDOW_SEC": {
+    "type": "int",
+    "domain": [60, 86400],
+    "default": 600,
+    "group": ["节流"],
+    "doc": "公开注册每 IP 桶的滑动窗口秒数，仅在 YIBAN_REGISTER_IP_LIMIT>0 时有意义；默认 600（10 分钟）",
     "sensitive": false,
     "scope": "server"
   },

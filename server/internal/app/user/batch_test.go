@@ -162,6 +162,7 @@ func newBatchService(t *testing.T, repo *batchUserRepo, audits *fakeAudit, issue
 		Quota:         fixedQuota(10000),
 		Sessions:      issuer,
 		OwnerAccounts: fakeCounter{},
+		Resets:        &fakeResetRevoker{},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
