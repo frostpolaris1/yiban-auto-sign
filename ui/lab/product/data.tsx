@@ -15,7 +15,7 @@ export const STATUS_LABEL: Record<DayStatus, string> = {
   signed: '已签到',
   missed: '漏签',
   skipped: '无需签到',
-  pending: '自动重试',
+  pending: '待确认',
   future: '待签到',
 }
 

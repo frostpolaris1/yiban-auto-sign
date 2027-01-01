@@ -1,0 +1,368 @@
+/* 三个常用页面的动作使用同一尺寸和反馈，结果色与导航色分开。 */
+.sl-scope :is(.vn-records__head,.vn-me__head) {
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+}
+.sl-scope .vn-me__head { display: flex; }
+.sl-scope .vn-records__title { font-weight: 680; letter-spacing: -.035em; }
+.sl-scope .vn-records__export { min-width: 100px; justify-content: center; }
+.sl-scope .vn-records, .sl-scope .vn-me { gap: var(--un-space-4); }
+
+/* 今天。回执下沿的虚线分开执行结果和可调整的时间。 */
+.sl-scope .d-stage__wash {
+  background: radial-gradient(ellipse 90% 155% at 97% 0%, var(--tone-soft), var(--un-surface) 88%);
+}
+.sl-scope .d-stage__grid:not(:has(.d-stage__dial)) { grid-template-columns: minmax(0,1fr); }
+.sl-scope .d-specs {
+  position: relative;
+  border-top: 1px dashed color-mix(in srgb, var(--tone) 24%, var(--un-surface));
+  background: var(--un-surface);
+  padding: 4px 8px;
+}
+.sl-scope .d-specs::before,
+.sl-scope .d-specs::after {
+  position: absolute;
+  content: "";
+  width: 16px;
+  height: 16px;
+  top: -9px;
+  border-radius: 50%;
+  background: var(--un-canvas);
+}
+.sl-scope .d-specs::before { left: -9px; }
+.sl-scope .d-specs::after { right: -9px; }
+.sl-scope .d-spec:last-child .d-spec__val { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+.sl-scope .d-spec--btn { background: var(--un-blue-soft); }
+.sl-scope .d-spec--btn .d-spec__val { color: var(--un-blue); }
+.sl-scope .d-hero__acts:empty { display: none; }
+.sl-scope .d-stage .d-hero__time { letter-spacing: -.055em; line-height: 1.08; }
+.sl-scope .d-flow-card { padding-block: 10px; }
+.sl-scope .d-week { padding-block: 12px 16px; }
+.sl-scope .d-week .d-panel__head { align-items: center; }
+.sl-scope .d-week__all { font-size: var(--un-text-sm); gap: 6px; transition: color var(--un-switch); }
+.sl-scope .d-week__row {
+  display: grid;
+  grid-template-columns: repeat(7,minmax(0,1fr));
+  overflow: visible;
+  contain: none;
+  margin-top: 6px;
+  gap: 4px;
+}
+.sl-scope .d-week .d-day { padding: 10px 0; min-width: 0; gap: 8px; }
+.sl-scope .d-week .d-day.is-today { background: var(--un-blue-soft); }
+.sl-scope .d-week .is-today :is(.d-day__wd,.d-day__date) { color: var(--un-blue); }
+.sl-scope .d-week__legend {
+  border-top: 1px solid var(--un-field-hover);
+  margin-top: 12px;
+  padding-top: 12px;
+  align-items: center;
+}
+.sl-scope .d-account__avatar,
+.sl-scope .vn-me__avatar {
+  background: var(--un-blue);
+  color: var(--un-on-accent);
+  font-weight: 650;
+}
+.sl-scope .d-account { background: var(--un-surface); }
+.sl-scope .d-account-panel__foot .d-inline-act { background: var(--un-surface-sunken); }
+
+/* 记录。月份、日格和五类结果共享一个日历面板。 */
+.sl-scope .vn-cal { scroll-margin-top: 78px; }
+.sl-scope .vn-records { padding-bottom: 0; }
+.sl-scope .vn-cal__bar { gap: 4px; }
+.sl-scope .vn-cal__month { font-size: 1.125rem; }
+.sl-scope .vn-cal__summary { color: var(--un-ink-soft); font-size: var(--un-text-sm); }
+.sl-scope .vn-cal__nav, .vn-day__step button {
+  display: grid;
+  place-items: center;
+  width: var(--un-touch);
+  height: var(--un-touch);
+  padding: 0;
+  border: 0;
+  background: var(--un-surface-sunken);
+  color: var(--un-ink);
+  border-radius: var(--un-radius-md);
+}
+.sl-scope .vn-cal__nav:disabled, .vn-day__step button:disabled {
+  color: var(--un-ink-muted);
+  opacity: .5;
+  cursor: not-allowed;
+}
+.sl-scope .vn-cal__monthnav { gap: var(--un-space-3); }
+.sl-scope .vn-cal__weekdays { gap: 4px; padding-block: 16px 6px; }
+.sl-scope .vn-cal__cell:has(.is-success):not(.is-selected) {
+  background: color-mix(in srgb, var(--un-success-soft) 70%, var(--un-surface));
+  color: var(--un-success);
+}
+.sl-scope .vn-cal__cell.is-selected { background: var(--un-blue-soft); box-shadow: inset 0 0 0 2px var(--un-blue); }
+.sl-scope .vn-cal__cell.is-today:not(.is-selected) { box-shadow: inset 0 0 0 1px var(--un-blue); }
+.sl-scope .vn-cal__cell:focus-visible { outline-offset: -2px; }
+.sl-scope .vn-cal__cell:has(.is-danger):not(.is-selected) { background: var(--un-danger-soft); }
+.sl-scope .vn-cal__cell:has(.is-warning):not(.is-selected) { background: var(--un-warning-soft); }
+.sl-scope .vn-cal__cell:has(.is-pending):not(.is-selected) { background: var(--un-field); }
+.sl-scope .vn-total.is-success strong { color: var(--un-success); }
+.sl-scope .vn-total.is-danger:not(.is-zero) strong { color: var(--un-danger); }
+.sl-scope .vn-total.is-zero strong { font-weight: 500; color: var(--un-ink-muted); }
+.sl-scope .vn-cal__legend.vn-records__stats {
+  display: grid;
+  grid-template-columns: repeat(5,minmax(0,1fr));
+  padding: 12px 0 0;
+  border-top: 1px solid var(--un-field-hover);
+  margin-top: 12px;
+  gap: 4px;
+  border-radius: 0;
+}
+.vn-total {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  min-height: 60px;
+  border: 0;
+  padding: 4px 0;
+  border-radius: var(--un-radius-sm);
+  background: var(--un-surface-sunken);
+  color: var(--un-ink-soft);
+  font-size: var(--un-text-micro);
+  font-weight: 500;
+}
+.sl-scope .vn-total span { gap: 4px; white-space: nowrap; }
+.vn-total strong { font-size: 1.125rem; line-height: 1.1; font-weight: 650; font-variant-numeric: tabular-nums; }
+.vn-total[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--un-blue); color: var(--un-blue); }
+.vn-total:disabled { cursor: default; }
+.vn-day__step, .vn-day__tools { display: flex; align-items: center; gap: 6px; }
+.sl-scope .vn-day__head { align-items: center; }
+.sl-scope .vn-day__meta { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--un-field-hover); }
+.sl-scope .vn-day__list { margin-top: 4px; }
+.sl-scope .vn-day__tools { justify-content: space-between; }
+.sl-scope .vn-day__today { margin: 0; min-height: 44px; }
+.sl-scope .vn-day__tools:empty { display: none; }
+.sl-scope .vn-month__head { align-items: center; margin-bottom: 8px; }
+.sl-scope .vn-month__head h2 { font-size: 1rem; scroll-margin-block: 84px 176px; }
+.sl-scope .vn-month__head span { margin-left: 4px; font-size: var(--un-text-sm); font-weight: 500; }
+.vn-month__picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  color: var(--un-blue);
+}
+.vn-month__picker select {
+  min-height: 44px;
+  appearance: none;
+  padding-inline: 30px;
+  font-size: var(--un-text-sm);
+  font-weight: 550;
+  background: var(--un-blue-soft);
+  border: 0;
+  border-radius: var(--un-radius-md);
+  color: inherit;
+  cursor: pointer;
+}
+.vn-month__picker svg { position: absolute; pointer-events: none; }
+.vn-month__picker svg:first-child { left: 10px; }
+.vn-month__picker svg:last-child { right: 10px; }
+.vn-month__picker option { background: var(--un-surface); color: var(--un-ink); }
+.sl-scope .vn-month__row { font-size: var(--un-text-sm); }
+.sl-scope .vn-month__row.is-selected { color: var(--un-blue); }
+/* 有足够高度容纳月历与明细时再并排。短屏保持顺排，选中日期能滚到顶栏下方。 */
+@media (min-width: 768px) and (max-width: 959px) and (min-height: 1000px) {
+  .sl-scope .vn-records__rail {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+@media (min-width: 768px) and (max-width: 959px) {
+  .sl-scope .vn-me__side { grid-template-columns: 1.2fr 1fr; }
+}
+@media (min-width: 960px) {
+  .sl-scope .vn-day .vn-back-cal { display: none; }
+  .sl-scope .vn-day__tools:has(.vn-back-cal:only-child) { display: none; }
+  .sl-scope .vn-cal { position: sticky; top: 84px; }
+}
+@media (min-width: 960px) and (max-height: 720px) {
+  .sl-scope .vn-cal { position: static; }
+}
+
+/* 我的。个人资料与可调整的偏好分层。 */
+.sl-scope .vn-me__account {
+  background: linear-gradient(115deg, var(--un-surface) 16%, var(--un-blue-soft));
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+}
+.vn-me__account::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 200px;
+  height: 200px;
+  border-radius: 50%;
+  top: -128px;
+  right: -60px;
+  border: 1px solid var(--un-blue);
+  opacity: .08;
+  box-shadow: 0 0 0 14px var(--un-blue), 0 0 0 28px var(--un-blue-soft), 0 0 0 29px var(--un-blue);
+}
+.sl-scope .vn-me__account-link { padding: 24px; background: transparent; }
+.sl-scope .vn-me__avatar { border-radius: var(--un-radius-lg); }
+.sl-scope .vn-me__facts {
+  border: 0;
+  border-top: 1px dashed color-mix(in srgb, var(--un-blue) 25%, var(--un-surface));
+  margin: 0;
+  padding: 16px 24px;
+  background: var(--un-surface);
+}
+.sl-scope .vn-me__facts dd { font-size: 1rem; font-weight: 600; margin-top: 5px; }
+.sl-scope .vn-me .vn-panel__body { border-top: 0; }
+.sl-scope .vn-me .vn-panel__head { align-items: center; padding-block: 16px 10px; }
+.sl-scope .vn-me .vn-panel__head > span { min-width: 0; overflow-wrap: anywhere; white-space: normal; text-align: right; }
+.sl-scope .vn-me .vn-panel__head h2 { flex: none; }
+.sl-scope .vn-me .vn-row {
+  grid-template-columns: 36px minmax(0,1fr) auto auto;
+  gap: 10px;
+  min-height: 72px;
+  border: 0;
+}
+.sl-scope .vn-me .vn-row__icon {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--un-radius-md);
+  color: var(--un-blue);
+  background: var(--un-blue-soft);
+}
+.sl-scope .vn-me__side .vn-row__icon {
+  background: var(--un-surface-sunken);
+  color: var(--un-ink-soft);
+}
+.sl-scope .vn-me .vn-row--danger .vn-row__icon { background: var(--un-danger-soft); color: var(--un-danger); }
+.sl-scope .vn-me .vn-row__label { font-size: var(--un-text-body); font-weight: 600; }
+.sl-scope .vn-me .vn-row__value { color: var(--un-blue); font-weight: 600; font-size: 1rem; }
+.sl-scope .vn-me .vn-row__sub { margin-top: 3px; }
+.sl-scope .vn-me .vn-faq p { text-wrap: pretty; }
+.vn-faq p a {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 44px;
+  font-weight: 550;
+  text-decoration: none;
+  color: var(--un-blue);
+}
+.sl-scope .vn-faq details[open] { background: var(--un-surface-sunken); }
+.sl-scope .vn-faq details[open] summary { color: var(--un-blue); }
+.sl-scope .vn-me .vn-faq summary { font-size: var(--un-text-body); min-height: 50px; }
+
+@media (max-width: 959px) {
+  .sl-scope :is(.vn-me,.vn-me__grid,.vn-me__main,.vn-me__side,.vn-records,.vn-records__layout,.vn-records__rail,.d-today-grid,.d-today-main,.d-today-rail) { gap: var(--un-space-4); }
+  .sl-scope .vn-cal__summary { display: block; text-align: center; flex: none; }
+  .sl-scope .vn-cal__grid { gap: 2px; }
+  .sl-scope .vn-cal__weekdays { gap: 2px; padding-block: 8px 4px; }
+  .sl-scope .vn-cal__legend.vn-records__stats { margin-top: 8px; padding-top: 8px; }
+  .sl-scope .vn-total { min-height: 54px; }
+}
+@media (max-width: 640px) {
+  .sl-scope .d-stage.d-tone--success .d-stage__grid { grid-template-columns: minmax(0,1fr); }
+  .sl-scope .d-specs { padding: 4px; }
+  .sl-scope .d-week { padding: 8px 12px 14px; }
+  .sl-scope .d-week__row { gap: 2px; margin-top: 2px; }
+  .sl-scope .d-week .d-panel__head, .sl-scope .d-week__legend { margin-inline: 4px; }
+  .sl-scope .d-week .d-day { gap: 6px; padding-block: 8px; }
+  .sl-scope .vn-me__account-link { padding: 18px 16px; }
+  .sl-scope .vn-me__facts { padding: 14px 16px; gap: 6px; }
+  .sl-scope .vn-me__facts dd { font-size: var(--un-text-body); }
+  .sl-scope .vn-me__facts dt { font-size: var(--un-text-micro); }
+  .sl-scope .vn-me .vn-row { min-height: 68px; padding: 10px 16px; gap: 8px; }
+  .sl-scope .vn-cal__bar { flex-direction: column; }
+  .sl-scope .vn-cal__monthnav { width: 100%; justify-content: space-between; }
+  .sl-scope .vn-records__head { margin: 0; }
+}
+@media (max-width: 370px) {
+  .sl-scope .vn-me .vn-row { grid-template-columns: 32px minmax(0,1fr) auto auto; gap: 6px; padding-inline: 12px; }
+  .sl-scope .vn-me .vn-row__icon { width: 32px; height: 32px; }
+  .sl-scope .vn-me__account-link { grid-template-columns: 44px minmax(0,1fr) 16px; gap: 6px 10px; padding: 14px 12px; }
+  .sl-scope .vn-me__account-link .vn-chip { grid-column: 2; justify-self: start; }
+  .sl-scope .vn-me__account-link .vn-me__chevron { grid-column: 3; grid-row: 1; }
+  .sl-scope .vn-me__facts { padding-inline: 12px; grid-template-columns: 1fr 1.2fr .85fr; }
+  .sl-scope .vn-me__facts dd { font-size: var(--un-text-sm); }
+  .sl-scope .vn-cal__legend.vn-records__stats { gap: 2px; }
+  .sl-scope .vn-total span { gap: 2px; }
+  .sl-scope .d-week__row { gap: 0; }
+  .sl-scope .d-week__peek { font-size: var(--un-text-micro); }
+  .sl-scope .d-stage .d-hero__timesub { font-size: var(--un-text-micro); }
+}
+@media (max-width: 959px) and (max-height: 720px) {
+  .sl-scope .d-stage:not(.d-tone--success) .d-specs::before,
+  .sl-scope .d-stage:not(.d-tone--success) .d-specs::after { display: none; }
+}
+@media (max-width: 640px) and (max-height: 720px) {
+  .sl-scope .d-stage.d-tone--success { padding: 0; }
+  .sl-scope .d-stage.d-tone--success .d-hero { padding: 12px 14px 4px; }
+  .sl-scope .d-stage.d-tone--success .d-hero__acts { margin-top: 10px; }
+  .sl-scope .d-stage.d-tone--success .d-specs { border-radius: 0; grid-template-columns: 1fr 1.22fr 1fr; }
+  .sl-scope .d-stage.d-tone--success .d-spec:nth-child(3) { grid-column: auto; border: 0; }
+  .sl-scope .d-stage.d-tone--success .d-spec { margin: 0; padding: 6px; justify-content: center; }
+  .sl-scope .d-stage.d-tone--success .d-spec__val { font-size: var(--un-text-sm); white-space: normal; }
+  .sl-scope .d-week .d-day { gap: 4px; padding-block: 6px; }
+  .sl-scope .d-week__legend { margin-top: 6px; padding-top: 8px; }
+  .sl-scope .d-today-main { gap: 12px; }
+  .sl-scope .d-tone--success .d-stage__wash::before { width: 42px; height: 42px; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .sl-scope .d-week .d-day:hover, .sl-scope .vn-total:enabled:hover,
+  .sl-scope .vn-day__step button:enabled:hover, .sl-scope .vn-cal__nav:enabled:hover,
+  .sl-scope .vn-cal__cell:not([aria-disabled="true"]):hover { background: var(--un-blue-soft); color: var(--un-blue); }
+  .sl-scope .d-flow__toggle:hover, .sl-scope .vn-faq p a:hover { color: var(--un-blue-deep); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .d-flow__arrow, .d-day__seal, .vn-me__avatar, .vn-row__icon, .vn-day__step svg,
+  .vn-month__picker svg, .vn-total, .vn-me .vn-faq summary svg {
+    transition: transform var(--un-switch) var(--un-ease), background-color var(--un-switch), color var(--un-switch);
+  }
+  .d-flow__list:not([hidden]), .vn-faq details[open] p, .vn-day__list {
+    animation: un-reveal var(--un-expand) var(--un-ease) both;
+  }
+  .vn-day__step button:enabled:active svg, .vn-total:enabled:active, .vn-me__account-link:active .vn-me__avatar { transform: scale(.94); }
+  .vn-month__picker:has(select:open) svg:last-child { transform: rotate(180deg); }
+  @media (hover: hover) and (pointer: fine) {
+    .d-day:hover .d-day__seal { transform: translateY(-2px) scale(1.08); }
+    .vn-me__account-link:hover .vn-me__avatar { transform: rotate(-4deg); }
+    .vn-me :is(a,button).vn-row:hover .vn-row__icon { transform: translateX(2px); }
+  }
+}
+@keyframes un-reveal {
+  from { opacity: .4; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 系统强制配色会清空背景和投影。保留日历图例的形状与开关滑块的位置。 */
+@media (forced-colors: active) {
+  .sl-scope .vn-cal__dot:is(.is-success, .is-danger, .is-warning),
+  .sl-scope .vn-me .un-switch::after {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+  .sl-scope .vn-me .un-switch[aria-checked="true"]::after {
+    background: Highlight;
+  }
+  .sl-scope :is(.vn-cal__cell.is-selected, .vn-total[aria-pressed="true"], .vn-month__row.is-selected) {
+    outline: 2px solid Highlight;
+    outline-offset: -4px;
+  }
+  .sl-scope .vn-cal__cell[aria-disabled="true"] { color: GrayText; }
+}
+
+.vn-month__first {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 20px 8px 8px;
+  border-top: 1px solid var(--un-line-soft);
+  color: var(--un-ink-muted);
+  font-size: var(--un-text-body);
+}
+.vn-month__first strong { font-weight: 500; }
+.vn-month__first .vn-day__today { min-height: 44px; text-decoration: none; color: var(--un-blue); }

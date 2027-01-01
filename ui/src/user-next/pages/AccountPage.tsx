@@ -12,11 +12,13 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
+import { ReadProgress } from '../components/RecoveryNotice'
 import { Icon } from '@/components/ui/Icon'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Modal } from '@/components/ui/Modal'
 import { notifySuccess } from '@/components/ui/toast'
+import { PasswordReveal } from '@/features/me/PasswordReveal'
 import { ReauthDialog } from '@/features/me/ReauthDialog'
 import {
   getAccountLocation,
@@ -61,10 +63,13 @@ import {
 type EditKind = 'remark' | 'credentials'
 type ReauthKind = 'delete' | 'restore' | 'refresh'
 
+const PHONE_INVALID = '手机号应为 11 位数字。'
+const CURRENT_REQUIRED = '请输入本站登录密码。'
+
 function authErrorText(error: unknown): string {
   if (error instanceof Error) {
     if (error.message === 'nothing to update') return '没有需要保存的修改。'
-    if (error.message === 'missing current password') return '请输入本站登录密码。'
+    if (error.message === 'missing current password') return CURRENT_REQUIRED
   }
   if (error instanceof ApiError) {
     if (error.status === 400) return '填写内容不合法，或缺少本站登录密码。'
@@ -72,7 +77,7 @@ function authErrorText(error: unknown): string {
     if (error.status === 409) return '记录已被他人修改，请刷新后重试。'
     if (error.status === 429) return '尝试过多，请稍后再试。'
     if (error.status === 502) return '平台暂时不可用，请稍后再试。'
-    if (error.status === 503) return '系统维护中，请稍后再试。'
+    if (error.status === 503) return '服务暂时不可用，请稍后再试。'
     return '操作失败，请稍后重试。'
   }
   return '网络异常，请稍后重试。'
@@ -135,6 +140,13 @@ export function AccountPage() {
   const account = live ?? deleted
   const isDeleted = account?.deleted_at !== null && account?.deleted_at !== undefined
 
+  const [reviewRefreshAt, setReviewRefreshAt] = useState<number | null>(null)
+  const refreshReview = async () => {
+    setReviewRefreshAt(null)
+    const result = await accountsQuery.refetch()
+    if (result.isSuccess) setReviewRefreshAt(result.dataUpdatedAt)
+  }
+
   const [editKind, setEditKind] = useState<EditKind | null>(null)
   const [reauthKind, setReauthKind] = useState<ReauthKind | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -147,6 +159,8 @@ export function AccountPage() {
   const [deviceMasked, setDeviceMasked] = useState<string | null>(null)
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photoError, setPhotoError] = useState<string | null>(null)
+  const [deletingPhoto, setDeletingPhoto] = useState(false)
+  const [deletePhotoError, setDeletePhotoError] = useState<string | null>(null)
   const [photoToDelete, setPhotoToDelete] = useState<Photo | null>(null)
   const [pauseConfirmOpen, setPauseConfirmOpen] = useState(false)
   const pauseReturnFocus = useRef<HTMLElement | null>(null)
@@ -160,7 +174,12 @@ export function AccountPage() {
   const [editCurrent, setEditCurrent] = useState('')
   const [showEditPassword, setShowEditPassword] = useState(false)
   const [showEditCurrent, setShowEditCurrent] = useState(false)
+  const [editMore, setEditMore] = useState(false)
   const [editLocalError, setEditLocalError] = useState<string | null>(null)
+  const noEdit = () => {
+    setEditLocalError('没有需要保存的修改。')
+    requestAnimationFrame(() => document.getElementById('un-no-edit')?.focus())
+  }
 
   const photosQuery = useQuery({
     queryKey: ME_KEYS.photos(account?.id ?? 'none', 20),
@@ -223,6 +242,7 @@ export function AccountPage() {
     setShowEditCurrent(false)
     setEditLocalError(null)
     setActionError(null)
+    setEditMore(account.status !== 'credential_error')
     setEditKind(kind)
   }
 
@@ -233,7 +253,10 @@ export function AccountPage() {
     if (hash !== '#credentials' && hash !== '#restore') return
     openedFromHash.current = true
     window.history.replaceState(null, '', window.location.pathname + window.location.search)
-    if (hash === '#credentials' && !isDeleted) openEdit('credentials')
+    if (hash === '#credentials' && !isDeleted) {
+      openEdit('credentials')
+      triggerRef.current = document.getElementById('un-account-credentials')
+    }
     if (hash === '#restore' && isDeleted) openReauth('restore')
     // openEdit/openReauth 依赖当前 account；只在账号首次可用时执行一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -261,6 +284,7 @@ export function AccountPage() {
   }, [editKind])
 
   const updateMutation = useMutation({
+    networkMode: 'always',
     mutationFn: ({ kind }: { kind: EditKind }) => {
       if (!account) throw new Error('no account')
       const body: Record<string, string> = {
@@ -297,23 +321,24 @@ export function AccountPage() {
       return updateAccount(account.id, body)
     },
     onSuccess: (updated) => {
-      setActionError(null)
-      setEditKind(null)
+      closeEdit()
       notifySuccess(updated.status === 'pending' ? '已保存，等待重新审核' : '已保存')
       invalidateAccount()
     },
     onError: (error) => {
       if (error instanceof ApiError && error.status === 409) {
-        setEditKind(null)
+        closeEdit()
         setActionError('记录已被他人修改，已刷新；请重新打开编辑。')
         invalidateAccount()
         return
       }
       setActionError(authErrorText(error))
+      requestAnimationFrame(() => document.getElementById('un-edit-error')?.focus())
     },
   })
 
   const pauseMutation = useMutation({
+    networkMode: 'always',
     mutationFn: (paused: boolean) => pauseAccount(account!.id, { paused }),
     onSuccess: (_data, paused) => {
       setPauseError(null)
@@ -325,6 +350,7 @@ export function AccountPage() {
   })
 
   const reauthMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async ({ kind, password }: { kind: ReauthKind; password: string }) => {
       if (!account) throw new Error('no account')
       if (kind === 'delete') return selfDeleteAccount(account.id, password)
@@ -350,10 +376,23 @@ export function AccountPage() {
       notifySuccess('设备已刷新')
       invalidateAccount()
     },
-    onError: (error) => setReauthError(authErrorText(error)),
+    onError: (error, { kind }) => {
+      if (kind === 'restore' && error instanceof ApiError) {
+        if (error.status === 409) {
+          setReauthError('可能已超过 7 天恢复期或账号状态已变化，请重新查看账号，必要时联系管理员。')
+          return
+        }
+        if (error.status === 403) {
+          setReauthError('请核对本站登录密码。管理员删除的账号需联系管理员恢复。')
+          return
+        }
+      }
+      setReauthError(authErrorText(error))
+    },
   })
 
   const verifyMutation = useMutation({
+    networkMode: 'always',
     mutationFn: () => verifyAccount(account!.id),
     onSuccess: () => {
       setControlError(null)
@@ -363,6 +402,7 @@ export function AccountPage() {
   })
 
   const personMutation = useMutation({
+    networkMode: 'always',
     mutationFn: () => getPersonName(account!.id),
     onSuccess: (result) => {
       setControlError(null)
@@ -393,26 +433,28 @@ export function AccountPage() {
   }
 
   const onDeletePhoto = async (photo: Photo) => {
-    setPhotoError(null)
+    if (deletingPhoto || isDeleted) return
+    setDeletePhotoError(null)
+    setDeletingPhoto(true)
     try {
       await deletePhoto(photo.id)
+      setPhotoToDelete(null)
       refreshPhotos()
       notifySuccess('照片已删除')
+      requestAnimationFrame(() => document.getElementById('un-account-photos')?.focus())
     } catch (error) {
-      setPhotoError(authErrorText(error))
+      setDeletePhotoError(authErrorText(error))
+    } finally {
+      setDeletingPhoto(false)
     }
   }
 
   if (accountsQuery.isPending) {
-    return (
-      <div className="un-account vn-account" aria-busy="true">
-        <div className="un-skeleton" style={{ width: 160, height: 36 }} />
-        <div className="un-skeleton" style={{ width: '100%', height: 240, marginTop: 24 }} />
-      </div>
-    )
+    return <ReadProgress label="正在读取签到账号" />
   }
 
   if (accountsQuery.isError) {
+    const wasPending = account?.status === 'pending' && !isDeleted
     return (
       <div className="un-account vn-account">
         <header className="un-account__head">
@@ -421,16 +463,22 @@ export function AccountPage() {
           </Link>
           <h1 className="un-account__title">签到账号</h1>
         </header>
+        {wasPending ? (
+          <p className="un-account-hero__side">
+            {displayName(account.name, account.phone_masked)} · 上次状态为待审核
+          </p>
+        ) : null}
         <div className="un-alert un-alert--danger" role="alert">
-          账号读取失败。请检查网络后重试；这不是「没有账号」。
+          {wasPending ? '刷新失败，暂时无法确认最新审核结果。请检查网络后重试。' : '账号读取失败。请检查网络后重试。'}
         </div>
         <button
           type="button"
           className="un-btn un-btn--secondary"
           style={{ marginTop: 16 }}
-          onClick={() => void accountsQuery.refetch()}
+          disabled={accountsQuery.isFetching}
+          onClick={wasPending ? refreshReview : () => void accountsQuery.refetch()}
         >
-          重试
+          {accountsQuery.isFetching ? '读取中…' : wasPending ? '刷新进度' : '重试'}
         </button>
       </div>
     )
@@ -446,11 +494,11 @@ export function AccountPage() {
           <h1 className="un-account__title">签到账号</h1>
         </header>
         <section className="un-account-empty">
-          <span className="un-account-empty__mark" aria-hidden="true">未</span>
+          <span className="un-account-empty__mark" aria-hidden="true"><Icon name="school" size={22} /></span>
           <div>
             <h2 className="un-account-empty__title">还没有签到账号</h2>
             <p className="un-account-empty__text">
-              绑定易班后，每天在窗口内自动签到。只需要手机号和一次易班口令。
+              用易班手机号和口令确认学校，审核通过后启用自动签到。
             </p>
             <div className="un-account__actions">
               <Link className="un-btn un-btn--primary" to="/app/me/account/new">
@@ -468,10 +516,11 @@ export function AccountPage() {
 
   const isPaused = account.status === 'paused_user'
   const pausedByAdmin = account.status === 'paused_admin'
+  const identity = account.name?.trim() ? account.name + ' · ' + account.phone_masked : account.phone_masked
   const canPause = !isDeleted && (account.status === 'active' || isPaused)
 
   return (
-    <div className="un-account vn-account">
+    <div className="un-account vn-account un-settings">
       <header className="un-account__head vn-account__head">
         <Link className="un-page-back" to="/app/me">
           <Icon name="chevronLeft" size={16} /> 返回我的
@@ -508,35 +557,75 @@ export function AccountPage() {
             {isDeleted || account.status !== 'active' ? userStatusLabel(account.status, isDeleted) : '运行中'}
           </span>
         </div>
-        {isDeleted ? (
-          <>
-            <p className="un-account-hero__note">可自助恢复，恢复后从下一次开始</p>
-            <div className="un-account-hero__actions">
-              <button
-                type="button"
-                className="un-btn un-btn--primary"
-                onClick={() => openReauth('restore')}
-              >
-                恢复签到账号
-              </button>
-              <span>需要本站登录密码，不会补签今天</span>
+        <div role="status" className="un-review-result">
+          {reviewRefreshAt === accountsQuery.dataUpdatedAt ? (
+            <>
+              <Icon name="check" size={16} />
+              {isDeleted ? '已刷新，账号已删除。' : account.status === 'pending'
+                ? '已刷新，仍在等待审核。'
+                : account.status === 'active'
+                  ? '审核已通过。'
+                  : '已刷新，当前状态为' + userStatusLabel(account.status) + '。'}
+            </>
+          ) : null}
+        </div>
+        {isDeleted && (
+          <button type="button" className="un-row un-restore-row" onClick={() => openReauth('restore')}>
+            <span className="un-row__label">恢复签到账号</span>
+            <span className="un-row__value">需验证</span>
+            <span className="un-row__sub">仅本人删除后 7 天内可自助恢复</span>
+            <Icon name="chevronRight" size={16} className="un-row__chevron" />
+          </button>
+        )}
+        {account.status === 'pending' && !isDeleted ? (
+          <div className="un-review">
+            <div>
+              <h3>等待审核结果</h3>
+              <p>审核通过前不会自动签到。无需再次提交，可稍后回来查看。</p>
             </div>
-          </>
-        ) : null}
-        <dl className="vn-account__facts">
-          <div>
-            <dt>{isDeleted ? '账号' : '今天'}</dt>
-            <dd className={'is-' + todayTone}>{todayLabel}</dd>
+            <button
+              type="button"
+              className="un-btn un-btn--secondary"
+              onClick={refreshReview}
+              disabled={accountsQuery.isFetching}
+              aria-busy={accountsQuery.isFetching}
+            >
+              <Icon name="refresh" size={16} />
+              {accountsQuery.isFetching ? '刷新中…' : '刷新进度'}
+            </button>
           </div>
-          <div>
-            <dt>下次执行</dt>
-            <dd>{active ? facts.next : nextRunSummary(account.status, isDeleted, pref)}</dd>
+        ) : (
+          <dl className="vn-account__facts">
+            <div>
+              <dt>{isDeleted ? '账号' : '今天'}</dt>
+              <dd className={'is-' + todayTone}>{todayLabel}</dd>
+            </div>
+            <div>
+              <dt>下次执行</dt>
+              <dd>{active ? facts.next : nextRunSummary(account.status, isDeleted, pref)}</dd>
+            </div>
+            <div>
+              <dt>可签到窗口</dt>
+              <dd>{pref?.window ? pref.window.start + '–' + pref.window.end : '—'}</dd>
+            </div>
+          </dl>
+        )}
+        {!isDeleted && (canPause || pausedByAdmin) && (
+          <div className="un-account-tools">
+            <Link to="/app/me/time" className="un-setting-time"><Icon name="clock" size={16} />设置签到时间</Link>
+            <button type="button" className="un-row un-state-toggle"
+              disabled={!canPause || pauseMutation.isPending}
+              onClick={event => {
+                pauseReturnFocus.current = event.currentTarget
+                setPauseError(null)
+                setPauseConfirmOpen(true)
+              }}>
+              <Icon name={isPaused ? 'rotateCcw' : 'pause'} size={16} />
+              {pausedByAdmin ? '请联系管理员' : isPaused ? '恢复签到' : '暂停签到'}
+              <span className="un-sr-only">，{account.status === 'active' ? '运行中' : userStatusLabel(account.status)}</span>
+            </button>
           </div>
-          <div>
-            <dt>可签到窗口</dt>
-            <dd>{pref?.window ? pref.window.start + '–' + pref.window.end : '—'}</dd>
-          </div>
-        </dl>
+        )}
         {account.reject_reason ? (
           <p className="un-account-hero__reject">
             <strong>驳回理由：</strong>
@@ -545,7 +634,7 @@ export function AccountPage() {
         ) : null}
       </section>
 
-      {actionError ? (
+      {actionError && !editKind ? (
         <div className="un-alert un-alert--danger un-account__alert" role="alert">
           {actionError}
         </div>
@@ -555,8 +644,7 @@ export function AccountPage() {
         <div className="un-account__main">
           <section className="un-section">
             <div className="un-section__head">
-              <h2 className="un-section__title">资料</h2>
-              <span className="un-section__hint">备注名不影响审核</span>
+              <h2 className="un-section__title"><Icon name="user" size={17} />资料</h2>
             </div>
             <div className="un-rows">
               <button
@@ -569,18 +657,19 @@ export function AccountPage() {
                 <span className="un-row__value">
                   {account.name || '未设置'}
                 </span>
-                <span className="un-row__sub">只影响你自己的界面</span>
+                <span className="un-row__sub">用于区分账号，不影响审核</span>
                 <Icon name="chevronRight" size={16} className="un-row__chevron" />
               </button>
               <button
                 type="button"
                 className="un-row"
                 disabled={isDeleted}
+                id="un-account-credentials"
                 onClick={() => openEdit('credentials')}
               >
                 <span className="un-row__label">易班口令与资料</span>
                 <span className="un-row__value">{account.phone_masked}</span>
-                <span className="un-row__sub">手机号、口令与机型；保存后可能重审</span>
+                <span className="un-row__sub">修改手机号、口令或机型</span>
                 <Icon name="chevronRight" size={16} className="un-row__chevron" />
               </button>
             </div>
@@ -588,8 +677,8 @@ export function AccountPage() {
 
           <section className="un-section">
             <div className="un-section__head">
-              <h2 className="un-section__title">设备</h2>
-              <span className="un-section__hint">只读</span>
+              <h2 className="un-section__title"><Icon name="refresh" size={17} />设备</h2>
+              <span className="un-section__hint">来自易班</span>
             </div>
             <dl className="un-pairs">
               <div>
@@ -608,8 +697,8 @@ export function AccountPage() {
               onClick={() => openReauth('refresh')}
             >
               <span className="un-row__label">刷新设备</span>
-              <span className="un-row__value">从易班重新读取</span>
-              <span className="un-row__sub">不修改账号资料；需要本站登录密码</span>
+              <span className="un-row__value">重新读取</span>
+              <span className="un-row__sub">同步机型和设备码，需验证密码</span>
               <Icon name="chevronRight" size={16} className="un-row__chevron" />
             </button>
           </section>
@@ -619,50 +708,15 @@ export function AccountPage() {
         <aside className="un-account__rail">
           <section className="un-section un-account__controls">
             <div className="un-section__head">
-              <h2 className="un-section__title">控制</h2>
+              <h2 className="un-section__title"><Icon name="sliders" size={17} />签到控制</h2>
+              <span className="un-section__hint">验证与查询</span>
             </div>
             <div className="un-rows">
               <button
                 type="button"
                 className="un-row"
-                disabled={!canPause || pausedByAdmin || pauseMutation.isPending}
-                onClick={(event) => {
-                  pauseReturnFocus.current = event.currentTarget
-                  setPauseError(null)
-                  setPauseConfirmOpen(true)
-                }}
-              >
-                <span className="un-row__label">{isPaused ? '恢复签到' : '暂停签到'}</span>
-                <span className="un-row__value">
-                  {pauseMutation.isPending
-                    ? '处理中…'
-                    : isDeleted
-                      ? '已移除'
-                      : pausedByAdmin
-                        ? '管理员暂停'
-                        : isPaused
-                          ? '已暂停'
-                          : account.status === 'active'
-                            ? '运行中'
-                            : userStatusLabel(account.status)}
-                </span>
-                <span className="un-row__sub">
-                  {isDeleted
-                    ? '账号已移除，不能暂停'
-                    : pausedByAdmin
-                      ? '管理员暂停，请联系管理员'
-                      : isPaused
-                        ? '恢复后从下一次开始'
-                        : account.status === 'active'
-                          ? '暂停期间不签到'
-                          : '账号可用后可暂停'}
-                </span>
-                <Icon name="chevronRight" size={16} className="un-row__chevron" />
-              </button>
-              <button
-                type="button"
-                className="un-row"
-                disabled={isDeleted || verifyMutation.isPending}
+                disabled={isDeleted || verifyMutation.isPending || personMutation.isPending}
+                aria-busy={verifyMutation.isPending}
                 onClick={() => {
                   triggerRef.current = document.activeElement as HTMLElement | null
                   setControlError(null)
@@ -673,13 +727,14 @@ export function AccountPage() {
                 <span className="un-row__value">
                   {verifyMutation.isPending ? '检查中' : '检查'}
                 </span>
-                <span className="un-row__sub">只读验证，不修改账号</span>
+                <span className="un-row__sub">检查易班口令是否有效</span>
                 <Icon name="chevronRight" size={16} className="un-row__chevron" />
               </button>
               <button
                 type="button"
                 className="un-row"
-                disabled={isDeleted || personMutation.isPending}
+                disabled={isDeleted || personMutation.isPending || verifyMutation.isPending}
+                aria-busy={personMutation.isPending}
                 onClick={() => {
                   triggerRef.current = document.activeElement as HTMLElement | null
                   setControlError(null)
@@ -696,42 +751,30 @@ export function AccountPage() {
               <div className="un-row un-row--static">
                 <span className="un-row__label">签到地点</span>
                 <span className="un-row__value">
-                  {locationQuery.isError
+                  {locationQuery.isPending ? '读取中…' : locationQuery.isError
                     ? '读取失败'
                     : locationQuery.data?.mode === 'fixed'
                       ? '固定位置'
                       : '自动定位'}
                 </span>
                 <span className="un-row__sub">
-                  {locationQuery.isError
-                    ? '地点读取失败，可稍后重试'
+                  {locationQuery.isPending ? '正在确认定位方式' : locationQuery.isError
+                    ? '暂时无法确认定位方式'
                     : locationQuery.data?.mode === 'fixed'
-                      ? '位置由管理员设置'
-                      : '按设备当前位置签到'}
+                      ? '使用已设置的位置'
+                      : '按任务的定位规则处理'}
                 </span>
               </div>
-              <button
-                type="button"
-                className={'un-row' + (isDeleted ? '' : ' un-row--danger')}
-                onClick={() => openReauth(isDeleted ? 'restore' : 'delete')}
-              >
-                <span className="un-row__label">{isDeleted ? '恢复签到账号' : '删除签到账号'}</span>
-                <span className="un-row__value">{isDeleted ? '可自助恢复' : '需验证'}</span>
-                <span className="un-row__sub">
-                  {isDeleted ? '恢复后从下一次开始' : '停止签到，移出列表'}
-                </span>
-                <Icon name="chevronRight" size={16} className="un-row__chevron" />
-              </button>
             </div>
             {controlError ? (
               <p className="un-account__inline-error" role="alert">{controlError}</p>
             ) : null}
           </section>
-          <section className="un-section">
+          <section className="un-section un-account-photos">
             <div className="un-section__head">
-              <h2 className="un-section__title">现场照片</h2>
+              <h2 tabIndex={-1} id="un-account-photos" className="un-section__title"><Icon name="camera" size={17} />现场照片</h2>
               <span className="un-section__hint">
-                {photos.length} 张 · 审核可见
+                {photosQuery.isPending ? '读取中…' : photosQuery.isError ? '暂不可用' : photos.length + ' 张 · 审核可见'}
               </span>
             </div>
             <input
@@ -744,7 +787,7 @@ export function AccountPage() {
                 if (file) void onUpload(file)
               }}
             />
-            {photosQuery.isError ? (
+            {photosQuery.isPending ? <p className="un-section__foot" role="status">正在读取照片…</p> : photosQuery.isError ? (
               <div className="un-photos__error">
                 <p>照片读取失败。</p>
                 <button
@@ -759,11 +802,12 @@ export function AccountPage() {
               <button
                 type="button"
                 className="un-photos__empty"
+                aria-busy={photoBusy}
                 disabled={photoBusy || isDeleted}
                 onClick={() => uploadRef.current?.click()}
               >
-                <span className="un-photos__empty-mark" aria-hidden="true">+</span>
-                <span>添加第一张现场照片</span>
+                <Icon name={photoBusy ? 'refresh' : 'plus'} size={20} />
+                <span>{photoBusy ? '上传中…' : '添加第一张现场照片'}</span>
                 <small>PNG / JPEG</small>
               </button>
             ) : (
@@ -774,10 +818,11 @@ export function AccountPage() {
                     <button
                       type="button"
                       className="un-photos__remove"
-                      aria-label="删除照片"
+                      aria-label={'删除照片，' + monthDay(photo.created_at) + '上传'}
                       disabled={isDeleted || photoBusy}
                       onClick={() => {
                         triggerRef.current = document.activeElement as HTMLElement | null
+                        setDeletePhotoError(null)
                         setPhotoToDelete(photo)
                       }}
                     >
@@ -788,6 +833,7 @@ export function AccountPage() {
                 <button
                   type="button"
                   className="un-photos__add"
+                  aria-busy={photoBusy}
                   disabled={photoBusy || isDeleted}
                   onClick={() => uploadRef.current?.click()}
                 >
@@ -799,24 +845,42 @@ export function AccountPage() {
               <p className="un-field__error" role="alert">{photoError}</p>
             ) : null}
             <p className="un-section__foot">
-              仅用于签到审核，保留期在「我的」里调整。
+              需要照片时，系统会从照片库选图提交签到。保留期可在「我的」调整。
             </p>
           </section>
+          {!isDeleted && (
+            <section className="un-section un-account-remove" aria-label="移除签到账号">
+              <button
+                type="button"
+                className="un-row un-row--danger"
+                onClick={() => openReauth('delete')}
+              >
+                <span className="un-row__label"><Icon name="trash" size={16} />删除签到账号</span>
+                <span className="un-row__value">需验证</span>
+                <span className="un-row__sub">
+                  停止自动签到，7 天内可申请恢复
+                </span>
+                <Icon name="chevronRight" size={16} className="un-row__chevron" />
+              </button>
+            </section>
+          )}
         </aside>
       </div>
 
       <Modal
         open={editKind !== null}
         onOpenChange={(open) => {
-          if (!open) closeEdit()
+          if (!open && !updateMutation.isPending) closeEdit()
         }}
         title={editKind === 'credentials' ? '更新易班口令与资料' : '修改备注名'}
         description={
           editKind === 'credentials'
-            ? '改手机号、易班口令或机型需要填写本站登录密码；保存后可能需要重新审核。只改备注名不需要。'
+            ? account.status === 'credential_error'
+              ? '填写当前易班口令，再用本站登录密码确认身份。更换手机号后需要重新审核。'
+              : '只填写要修改的内容。除备注名外，其他修改需要验证本站登录密码。'
             : '备注名只用于显示，不会触发重新审核。'
         }
-        className="un-dialog"
+        className="un-dialog un-setting-dialog"
         wide={editKind === 'credentials'}
         scrollBody={editKind === 'credentials'}
         returnFocusTo={triggerRef.current}
@@ -838,6 +902,8 @@ export function AccountPage() {
       >
         <form
           id="un-account-edit"
+          data-kind={editKind}
+          onInput={() => { setEditLocalError(null); setActionError(null) }}
           className="un-form"
           noValidate
           onSubmit={(event) => {
@@ -848,7 +914,8 @@ export function AccountPage() {
             const nameChanged = editName.trim() !== account.name
             if (editKind === 'credentials') {
               if (trimmedPhone !== '' && !/^1[0-9]{10}$/.test(trimmedPhone)) {
-                setEditLocalError('手机号应为 11 位数字。')
+                setEditLocalError(PHONE_INVALID)
+                document.getElementById('uapp-edit-phone')?.focus()
                 return
               }
               const needsAuth =
@@ -856,21 +923,25 @@ export function AccountPage() {
                 editPassword !== '' ||
                 nextModel !== (account.phone_model ?? '')
               if (!needsAuth && !nameChanged) {
-                setEditLocalError('没有需要保存的修改。')
+                noEdit()
                 return
               }
               if (needsAuth && editCurrent === '') {
-                setEditLocalError('请输入本站登录密码。')
+                setEditLocalError(CURRENT_REQUIRED)
+                requestAnimationFrame(() => document.getElementById('uapp-edit-current')?.focus())
                 return
               }
             } else if (!nameChanged) {
-              setEditLocalError('没有需要保存的修改。')
+              noEdit()
               return
             }
             setEditLocalError(null)
             updateMutation.mutate({ kind: editKind })
           }}
         >
+          {actionError ? (
+            <p id="un-edit-error" className="un-field__error" role="alert" tabIndex={-1}>{actionError}</p>
+          ) : null}
           {editKind === 'credentials' ? (
             <>
               <div className="un-field">
@@ -882,83 +953,89 @@ export function AccountPage() {
                     type={showEditPassword ? 'text' : 'password'}
                     autoComplete="new-password"
                     value={editPassword}
-                    placeholder="留空表示不修改"
+                    placeholder={account.status === 'credential_error' ? '输入当前易班口令' : '留空表示不修改'}
                     onChange={(event) => setEditPassword(event.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="un-field__reveal"
-                    aria-label={showEditPassword ? '隐藏易班口令' : '显示易班口令'}
-                    aria-pressed={showEditPassword}
-                    onClick={() => setShowEditPassword((value) => !value)}
-                  >
-                    {showEditPassword ? '隐藏' : '显示'}
-                  </button>
+                  <PasswordReveal label="易班口令" visible={showEditPassword} toggle={() => setShowEditPassword(v => !v)} />
                 </div>
               </div>
-              <div className="un-field">
-                <label className="un-field__label" htmlFor="uapp-edit-current">本站登录密码</label>
+              {editMore && (
+                <>
+                  <div className="un-field">
+                    <label className="un-field__label" htmlFor="uapp-edit-phone">新的易班手机号</label>
+                    <input
+                      id="uapp-edit-phone"
+                      aria-invalid={editLocalError === PHONE_INVALID || undefined}
+                      aria-describedby={editLocalError === PHONE_INVALID ? 'un-phone-error' : undefined}
+                      className="un-input"
+                      type="tel"
+                      inputMode="numeric"
+                      value={editPhone}
+                      placeholder="留空表示不修改"
+                      onChange={(event) => setEditPhone(event.target.value)}
+                    />
+                    {editLocalError === PHONE_INVALID && <p id="un-phone-error" className="un-field__error" role="alert">{editLocalError}</p>}
+                    {editPhone.trim() !== '' && editLocalError !== PHONE_INVALID && <p className="un-field__hint">更换手机号后需要重新审核。</p>}
+                  </div>
+                  <div className="un-field">
+                    <label className="un-field__label" htmlFor="uapp-edit-model">机型</label>
+                    <input
+                      id="uapp-edit-model"
+                      className="un-input"
+                      value={editModel}
+                      maxLength={64}
+                      onChange={(event) => setEditModel(event.target.value)}
+                    />
+                    <p className="un-field__hint">设备码请在「设备」中刷新。</p>
+                  </div>
+                  <div className="un-field">
+                    <label className="un-field__label" htmlFor="uapp-edit-name">备注名</label>
+                    <input
+                      id="uapp-edit-name"
+                      className="un-input"
+                      value={editName}
+                      maxLength={50}
+                      placeholder="留空显示为账号 + 手机尾号"
+                      onChange={(event) => setEditName(event.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+              <div className="un-field un-verify-current">
+                <label className="un-field__label" htmlFor="uapp-edit-current"><Icon name="shield" size={15} />本站登录密码</label>
                 <div className="un-field__control">
                   <input
                     id="uapp-edit-current"
+                    aria-invalid={editLocalError === CURRENT_REQUIRED || undefined}
+                    aria-describedby={editLocalError === CURRENT_REQUIRED ? 'un-edit-current-error' : undefined}
                     className="un-input"
                     type={showEditCurrent ? 'text' : 'password'}
                     autoComplete="current-password"
                     value={editCurrent}
-                    placeholder="修改凭据需要确认本人"
+                    placeholder={account.status === 'credential_error' ? '确认是你本人在操作' : '只改备注名时无需填写'}
                     onChange={(event) => setEditCurrent(event.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="un-field__reveal"
-                    aria-label={showEditCurrent ? '隐藏本站登录密码' : '显示本站登录密码'}
-                    aria-pressed={showEditCurrent}
-                    onClick={() => setShowEditCurrent((value) => !value)}
-                  >
-                    {showEditCurrent ? '隐藏' : '显示'}
-                  </button>
+                  <PasswordReveal label="本站登录密码" visible={showEditCurrent} toggle={() => setShowEditCurrent(v => !v)} />
                 </div>
               </div>
-              <div className="un-field">
-                <label className="un-field__label" htmlFor="uapp-edit-phone">新的易班手机号</label>
-                <input
-                  id="uapp-edit-phone"
-                  className="un-input"
-                  type="tel"
-                  inputMode="numeric"
-                  value={editPhone}
-                  placeholder="留空表示不修改"
-                  onChange={(event) => setEditPhone(event.target.value)}
-                />
-              </div>
-              <div className="un-field">
-                <label className="un-field__label" htmlFor="uapp-edit-model">机型</label>
-                <input
-                  id="uapp-edit-model"
-                  className="un-input"
-                  value={editModel}
-                  maxLength={64}
-                  onChange={(event) => setEditModel(event.target.value)}
-                />
-                <p className="un-field__hint">机型不是设备码；设备码只能通过刷新设备读取。</p>
-              </div>
-              <div className="un-field">
-                <label className="un-field__label" htmlFor="uapp-edit-name">备注名</label>
-                <input
-                  id="uapp-edit-name"
-                  className="un-input"
-                  value={editName}
-                  maxLength={50}
-                  placeholder="留空显示为账号 + 手机尾号"
-                  onChange={(event) => setEditName(event.target.value)}
-                />
-              </div>
+              {editLocalError === CURRENT_REQUIRED ? (
+                <p id="un-edit-current-error" className="un-field__error" role="alert">{editLocalError}</p>
+              ) : null}
+              {!editMore && (
+                <button type="button" className="un-edit-more" onClick={() => {
+                  setEditMore(true)
+                  requestAnimationFrame(() => document.getElementById('uapp-edit-phone')?.focus())
+                }}>
+                  同时修改手机号、机型或备注名 <Icon name="chevronDown" size={16} />
+                </button>
+              )}
             </>
           ) : (
             <div className="un-field">
               <label className="un-field__label" htmlFor="uapp-edit-name">备注名</label>
               <input
                 id="uapp-edit-name"
+                autoFocus
                 className="un-input"
                 value={editName}
                 maxLength={50}
@@ -967,11 +1044,8 @@ export function AccountPage() {
               />
             </div>
           )}
-          {editLocalError ? (
-            <p className="un-field__error" role="alert">{editLocalError}</p>
-          ) : null}
-          {actionError ? (
-            <p className="un-field__error" role="alert">{actionError}</p>
+          {editLocalError && editLocalError !== CURRENT_REQUIRED && editLocalError !== PHONE_INVALID ? (
+            <p id="un-no-edit" tabIndex={-1} className="un-field__error" role="alert">{editLocalError}</p>
           ) : null}
         </form>
       </Modal>
@@ -981,6 +1055,7 @@ export function AccountPage() {
         onOpenChange={(open) => {
           if (!open) closeReauth()
         }}
+        target={identity}
         title={
           reauthKind === 'delete'
             ? '删除签到账号'
@@ -990,10 +1065,10 @@ export function AccountPage() {
         }
         description={
           reauthKind === 'delete'
-            ? '停止签到并移出列表。需要输入本站登录密码。'
+            ? '会停止自动签到，不会删除本站登录账号。本人删除后，7 天内可申请恢复。'
             : reauthKind === 'restore'
-              ? '恢复后从下一次开始自动签到，不会补签今天。需要输入本站登录密码。'
-              : '从易班重新读取设备信息，不修改账号。需要输入本站登录密码。'
+              ? '仅本人删除后 7 天内可自助恢复。恢复后从下一次开始，不补签今天。'
+              : '从易班读取最新设备信息。机型或设备码有变化时，会写回签到账号。'
         }
         confirmLabel={
           reauthKind === 'delete'
@@ -1017,7 +1092,7 @@ export function AccountPage() {
         open={verifyOpen}
         onOpenChange={setVerifyOpen}
         title="验证结果"
-        className="un-dialog"
+        className="un-dialog un-setting-dialog"
         returnFocusTo={triggerRef.current}
         footer={
           <button type="button" className="un-btn un-btn--secondary" onClick={() => setVerifyOpen(false)}>
@@ -1032,13 +1107,13 @@ export function AccountPage() {
 
       <Modal
         open={personOpen}
-        onOpenChange={setPersonOpen}
+        onOpenChange={open => { setPersonOpen(open); if (!open) setPersonName('') }}
         title="平台姓名"
         description="只显示本次读取结果，不保存到账号。"
-        className="un-dialog"
+        className="un-dialog un-setting-dialog"
         returnFocusTo={triggerRef.current}
         footer={
-          <button type="button" className="un-btn un-btn--secondary" onClick={() => setPersonOpen(false)}>
+          <button type="button" className="un-btn un-btn--secondary" onClick={() => { setPersonOpen(false); setPersonName('') }}>
             关闭
           </button>
         }
@@ -1050,20 +1125,21 @@ export function AccountPage() {
 
       <Modal
         open={pauseConfirmOpen}
-        onOpenChange={setPauseConfirmOpen}
+        onOpenChange={open => { if (!pauseMutation.isPending) setPauseConfirmOpen(open) }}
         title={isPaused ? '恢复签到？' : '暂停签到？'}
         description={
           isPaused
-            ? '恢复后从下一次签到开始执行；今天已完成的记录不会改变。'
-            : '暂停期间不会自动签到（含尚未开始的窗口）；可以随时恢复。'
+            ? '从下一次签到开始执行，今天已完成的记录不会改变。'
+            : '暂停后，尚未开始的签到也会暂停。你可以随时恢复。'
         }
         returnFocusTo={pauseReturnFocus.current}
-        className="un-dialog vn-dialog"
+        className="un-dialog vn-dialog un-setting-dialog"
         footer={
           <>
             <button
               type="button"
               className="vn-btn vn-btn--secondary"
+              disabled={pauseMutation.isPending}
               onClick={() => setPauseConfirmOpen(false)}
             >
               取消
@@ -1082,10 +1158,9 @@ export function AccountPage() {
           </>
         }
       >
+        <p className="un-setting-target"><Icon name={isPaused ? 'rotateCcw' : 'pause'} size={18} />{identity}</p>
         <p className="vn-dialog__copy">
-          {isPaused
-            ? '恢复后从下一次签到开始；资料、照片与记录都会保留。'
-            : '资料、照片与记录都会保留。'}
+          账号资料、照片和历史记录都会保留。
         </p>
         {pauseError ? (
           <p className="vn-dialog__error" role="alert">{pauseError}</p>
@@ -1095,32 +1170,36 @@ export function AccountPage() {
       <Modal
         open={photoToDelete !== null}
         onOpenChange={(open) => {
-          if (!open) setPhotoToDelete(null)
+          if (!open && !deletingPhoto) setPhotoToDelete(null)
         }}
         title="删除现场照片"
-        description="照片用于签到审核，删除后不可恢复。"
-        className="un-dialog"
+        description="删除后无法恢复。照片库为空时，需要照片的签到任务会跳过。"
+        className="un-dialog un-setting-dialog"
         returnFocusTo={triggerRef.current}
         footer={
           <>
-            <button type="button" className="un-btn un-btn--ghost" onClick={() => setPhotoToDelete(null)}>
+            <button type="button" className="un-btn un-btn--ghost" disabled={deletingPhoto} onClick={() => setPhotoToDelete(null)}>
               取消
             </button>
             <button
               type="button"
               className="un-btn un-btn--danger"
-              onClick={() => {
-                const target = photoToDelete
-                setPhotoToDelete(null)
-                if (target) void onDeletePhoto(target)
-              }}
+              disabled={deletingPhoto || isDeleted}
+              aria-busy={deletingPhoto}
+              onClick={() => { if (photoToDelete) void onDeletePhoto(photoToDelete) }}
             >
-              删除照片
+              {deletingPhoto ? '删除中…' : '删除照片'}
             </button>
           </>
         }
       >
-        <p className="un-dialog__text">确定删除这张现场照片吗？</p>
+        {photoToDelete && (
+          <div className="un-setting-target is-danger">
+            <img src={photoBytesPath(photoToDelete.id)} alt="即将删除的现场照片" />
+            <span>{monthDay(photoToDelete.created_at)} 上传 · {photoToDelete.width} × {photoToDelete.height}</span>
+          </div>
+        )}
+        {deletePhotoError && <p className="un-field__error" role="alert">{deletePhotoError}</p>}
       </Modal>
     </div>
   )

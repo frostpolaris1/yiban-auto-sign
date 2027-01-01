@@ -12,7 +12,8 @@
  */
 
 import { useEffect, useState } from 'react'
-import { Alert } from '@/components/ui/Alert'
+import { Icon } from '@/components/ui/Icon'
+import { PasswordReveal } from './PasswordReveal'
 import { Modal } from '@/components/ui/Modal'
 
 type ReauthDialogProps = {
@@ -28,6 +29,7 @@ type ReauthDialogProps = {
   returnFocusTo?: HTMLElement | null
   /** 破坏性操作确认键用红色实心，权重高于普通保存。 */
   danger?: boolean
+  target?: string
 }
 
 export function ReauthDialog({
@@ -37,11 +39,14 @@ export function ReauthDialog({
   description,
   confirmLabel,
   pending,
-  error,
+  error: serverError,
   onConfirm,
   returnFocusTo,
   danger = false,
+  target,
 }: ReauthDialogProps) {
+  const [edited, setEdited] = useState(false)
+  const error = edited ? null : serverError
   const [password, setPassword] = useState('')
   const [visible, setVisible] = useState(false)
 
@@ -52,14 +57,21 @@ export function ReauthDialog({
     }
   }, [open])
 
+  useEffect(() => {
+    if (!error || !open) return
+    setVisible(false)
+    document.getElementById('uapp-reauth-password')?.focus()
+  }, [error, open])
+
   return (
     <Modal
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={next => { if (!pending) onOpenChange(next) }}
       title={title}
       returnFocusTo={returnFocusTo}
       description={description}
-      className="un-dialog"
+      className="un-dialog un-setting-dialog"
+      scrollBody
       footer={
         <>
           <button
@@ -74,6 +86,7 @@ export function ReauthDialog({
             type="submit"
             form="uapp-reauth-form"
             className={danger ? 'un-btn un-btn--danger' : 'un-btn un-btn--primary'}
+            aria-busy={pending}
             disabled={pending || password.trim() === ''}
           >
             {pending ? '处理中…' : confirmLabel}
@@ -81,12 +94,18 @@ export function ReauthDialog({
         </>
       }
     >
+      {target && (
+        <p className={'un-setting-target' + (danger ? ' is-danger' : '')}>
+          <Icon name={danger ? 'trash' : 'user'} size={18} />{target}
+        </p>
+      )}
       <form
         id="uapp-reauth-form"
         noValidate
         onSubmit={(event) => {
           event.preventDefault()
           if (pending || password.trim() === '') return
+          setEdited(false)
           onConfirm(password)
         }}
       >
@@ -96,30 +115,21 @@ export function ReauthDialog({
             <input
               id="uapp-reauth-password"
               className="un-input"
+              aria-invalid={!!error || undefined}
+              aria-describedby={error ? 'uapp-reauth-error' : undefined}
+              readOnly={pending}
               autoFocus
               type={visible ? 'text' : 'password'}
               name="current_password"
               autoComplete="current-password"
               placeholder="输入你登录本站用的密码"
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => { setEdited(true); setPassword(event.target.value) }}
             />
-            <button
-              type="button"
-              className="un-field__reveal"
-              aria-label={visible ? '隐藏本站登录密码' : '显示本站登录密码'}
-              aria-pressed={visible}
-              onClick={() => setVisible((value) => !value)}
-            >
-              {visible ? '隐藏' : '显示'}
-            </button>
+            <PasswordReveal label="本站登录密码" visible={visible} toggle={() => setVisible(v => !v)} />
           </div>
+          {error && <p id="uapp-reauth-error" className="un-field__error" role="alert">{error}</p>}
         </div>
-        {error ? (
-          <div className="uapp-alert-block">
-            <Alert tone="danger">{error}</Alert>
-          </div>
-        ) : null}
       </form>
     </Modal>
   )

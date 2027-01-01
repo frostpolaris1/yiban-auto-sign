@@ -2,9 +2,9 @@
 
 React 19 + Vite 8 + TypeScript 7。视觉语言复用 Adminator 4.4.0。
 
-页面：认证三页（登录/注册同页双签、忘记密码、重置密码）、管理端（总览、待办、签到台账、账号、用户、学校、审计日志、账号设置、系统设置、设计系统[门控]）与用户端 App（主页、历史、设置、账号、新建账号与设置深链）。
-看板只归 master/admin（读窗口与容量体检）；user 进管理台路由一律被壳层 302 到 `/app`。
-时间偏好改由用户端 App 的设置页维护（`TimePrefDialog` → `/api/me/time-pref`），管理台的旧偏好卡已随 user 视角退役。
+门户提供登录与注册双签、忘记密码、重置密码及 404。管理端包括总览、待办、签到台账、账号、用户、学校、审计日志、账号设置、系统设置和受限的设计系统。
+普通用户从 `/app` 进入今天、记录、我的、签到账号、添加签到账号、签到时间、修改密码。具体路由见 [设计系统 §5.2](DESIGN-SYSTEM.md)。
+时间偏好由 `user-next/pages/TimePrefPage.tsx` 维护，接口沿用 `/api/me/time-pref`。
 账号设置页的改密卡接登录态 `POST /api/auth/change-password`，成功即清待改密标记。
 用户管理页只归 master：`/users` 走 `GET /api/users` 的服务端游标分页；建号走 `POST /api/users`（`UserCreateModal`）。
 
@@ -58,14 +58,19 @@ React 19 + Vite 8 + TypeScript 7。视觉语言复用 Adminator 4.4.0。
 ```
 ui/src/
 ├── app/            启动、Provider、路由
-├── pages/          路由页。一页一文件，文件名以 Page 结尾
+├── pages/          门户和管理端路由页
+├── user-next/      用户端外壳、七个页面、回执和用户端专用组件
 ├── features/       按域组织：auth / dashboard / design / accounts / schools / user / me / notify / photos / queue / search / logs / audit / settings / system
 ├── components/
 │   ├── shell/      Sidebar / Topbar / Footer / AppShell / nav 配置
 │   └── ui/         Button / Input / Card / Table / Modal / Drawer / Tabs / Switch / Badge / Menu / Icon / BrandMark / Toaster
 ├── lib/            api 按域拆分 / query / theme / format / cursor / roles / cx
-└── styles/         tokens.css / adminator.css / app.css / user-app.css
+└── styles/         tokens.css / adminator.css / app.css / user-app.css / user-next/
 ```
+
+用户端维护从 [设计系统 §5.2](DESIGN-SYSTEM.md) 和 `src/app/main.tsx` 开始。当前入口加载 `user-app.css` 中的共享规则，旧视图专用的 `user-app-legacy.css` 只由回滚壳 `UserAppShell` 引入。
+
+修改 `lab/product/product.css` 或增删用户端 `.d-` 组件时，在 `ui/` 运行 `python lab/gen-ledger-css.py`，提交生成物前用 `python lab/gen-ledger-css.py --check` 核对。该命令只读，不会刷新验收截图。
 
 依赖方向单向：`pages → features → components/ui → lib`。
 
@@ -86,16 +91,18 @@ ui/src/
 
 ## 设计令牌
 
-- `styles/tokens.css` 是唯一颜色来源。36 个浅色 token 加 36 个深色 token。取值与 Adminator `_tokens.scss` 一致。
+- `styles/tokens.css` 是管理端与门户的颜色来源。36 个浅色 token 加 36 个深色 token。取值与 Adminator `_tokens.scss` 一致。
 - `styles/adminator.css` 是 `ui/vendor/adminator/adminator.css` 的逐字节副本。源文件 68,956 B，sha256 `c94aa111a7a769f273e03e8a90bb266811965b305ce340a451e4e7268d52acbe`。
 - `styles/app.css` 只放项目覆盖层。颜色、圆角、阴影只允许引用 token。
-- 组件只用 Adminator 类名。`app-*` 是项目扩展层：样式规则集中在 `styles/app.css`，少数类只作行为或测试钩子（如 `.app-account-row`），没有样式规则。
+- 用户端从 `styles/user-next/tokens.css` 读取 `--un-*` 令牌。
+- 管理端组件复用 Adminator 类名。`app-*` 是项目扩展层：样式规则集中在 `styles/app.css`，少数类只作行为或测试钩子（如 `.app-account-row`），没有样式规则。
 
-`scripts/token-gate.mjs` 做三项检查：
+`scripts/token-gate.mjs` 包含以下检查。
 
-1. 扫 `src/` 与 `index.html` 的颜色字面量。规则覆盖 `#hex`、`rgb()`、`hsl()`、`oklch()`、`lab()`、`lch()`、`color()`。`tokens.css` 与 `adminator.css` 免扫。两项豁免都做了等值校验。
+1. 扫 `src/` 与 `index.html` 的颜色字面量。规则覆盖 `#hex`、`rgb()`、`hsl()`、`oklch()`、`lab()`、`lch()`、`color()`。仅豁免下列三份样式文件，每份另有校验。
 2. `adminator.css` 必须与 vendor 源逐字节一致。
-3. `tokens.css` 的 token 名与值必须与 vendor 源完全一致，两套主题都比。
+3. `styles/tokens.css` 的令牌名与值必须与 vendor 源完全一致，两套主题都比。
+4. `styles/user-next/tokens.css` 只允许直接的 `:root[data-theme]` 主题块，令牌以 `--un-` 开头，明暗两套名称一致。
 
 空扫描集、全豁免扫描集、空规则集都是配置错误，退出码 2。`--self-test` 对颜色规则、vendor 字节规则、token 对齐规则各跑正负样本。
 

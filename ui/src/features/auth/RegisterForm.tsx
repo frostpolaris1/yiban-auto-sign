@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useOnline } from '@/components/ui/ConnectionNotice'
 import { Alert } from '@/components/ui/Alert'
 import { Icon } from '@/components/ui/Icon'
 import { PasswordInput, TextInput } from '@/components/ui/Input'
@@ -118,6 +119,7 @@ export function RegisterForm({
   const submittedRef = useRef<{ termsVersion: number; privacyVersion: number } | null>(null)
 
   const mutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (body: ReturnType<typeof buildRegisterBody>) => {
       if (SHOWCASE) {
         await new Promise((resolve) => setTimeout(resolve, 400))
@@ -133,8 +135,10 @@ export function RegisterForm({
       }
       onRegistered(me)
     },
+    onSettled: (_data, error) => {
+      if (error) onRegisterFailed?.()
+    },
     onError: async (error) => {
-      onRegisterFailed?.()
       // Turnstile 令牌一次性，服务端在 KDF/DB 之前就消费掉了：任何失败提交
       // （邮箱重复、参数错、网络中断）之后重投旧令牌只会换来 timeout-or-duplicate，
       // 用户会卡在表单上直到刷新。这里立刻清令牌并换一个新控件。
@@ -150,6 +154,8 @@ export function RegisterForm({
             queryKey: REGISTRATION_QUERY_KEY,
             queryFn: getRegistrationStatus,
             staleTime: 0,
+            networkMode: 'always',
+            retry: false,
           })
           queryClient.setQueryData(REGISTRATION_QUERY_KEY, fresh)
           const mapped = registerProblem(error, submitted, fresh)
@@ -179,16 +185,18 @@ export function RegisterForm({
         void queryClient.invalidateQueries({ queryKey: REGISTRATION_QUERY_KEY })
       }
       setProblem(
-        submitted
-          ? registerProblem(error, submitted, status ?? null).message
-          : error instanceof ApiError
-            ? describeApiError(error)
-            : '网络异常，请稍后重试',
+        !(error instanceof ApiError)
+          ? '还没收到注册结果。请先用刚才的邮箱和密码登录，确认账号是否已创建。'
+          : submitted
+            ? registerProblem(error, submitted, status ?? null).message
+            : describeApiError(error),
       )
     },
   })
 
+  const online = useOnline()
   const pending = mutation.isPending
+  const unknown = mutation.isError && !(mutation.error instanceof ApiError) && !!problem
 
   useEffect(() => {
     if (problem !== null) problemRef.current?.focus()
@@ -207,7 +215,7 @@ export function RegisterForm({
   }
 
   function submit(): void {
-    if (pending) return
+    if (pending || !online) return
     const next = validateRegister(draft, status, policy)
     setErrors(next)
     setProblem(null)
@@ -247,7 +255,7 @@ export function RegisterForm({
     return (
       <>
         <h2>创建账号</h2>
-        <p className="sub">正在读取注册状态…</p>
+        <p className="sub">{online ? '正在读取注册状态…' : '等待联网后读取注册状态。'}</p>
         <div className="app-skeleton-lines" aria-hidden="true">
           <span />
           <span />
@@ -328,6 +336,7 @@ export function RegisterForm({
           placeholder="name@example.com"
           autoComplete="email"
           required
+          readOnly={pending}
           value={draft.email}
           error={errors.email}
           onChange={(event) => change({ email: event.target.value })}
@@ -340,6 +349,7 @@ export function RegisterForm({
           placeholder="设置登录密码"
           autoComplete="new-password"
           required
+          readOnly={pending}
           value={draft.password}
           error={errors.password}
           hint={hasPassword ? undefined : passwordRuleText(policy)}
@@ -385,6 +395,7 @@ export function RegisterForm({
           placeholder="再次输入密码"
           autoComplete="new-password"
           required
+          readOnly={pending}
           value={draft.confirm}
           error={errors.confirm ?? confirmLiveError(draft)}
           success={confirmMatched ? '已完成' : undefined}
@@ -396,6 +407,7 @@ export function RegisterForm({
             <input
               id="register-agree"
               type="checkbox"
+              disabled={pending}
               checked={draft.agree}
               aria-invalid={errors.agree ? true : undefined}
               aria-describedby={errors.agree ? fieldErrorId('register-agree') : undefined}
@@ -433,7 +445,7 @@ export function RegisterForm({
 
         {problem ? (
           <div className="app-alert-block" ref={problemRef} tabIndex={-1}>
-            <Alert tone="danger">{problem}</Alert>
+            <Alert tone={unknown ? 'warning' : 'danger'}>{problem}</Alert>
           </div>
         ) : null}
 
@@ -444,22 +456,29 @@ export function RegisterForm({
           resetSignal={turnstileNonce}
         />
 
-          <button
-            className="btn btn--primary auth-submit"
-            type="submit"
-            disabled={pending}
-            aria-busy={pending}
-          >
-            {pending ? '创建中…' : '创建账号'}
+        {unknown && (
+          <button type="button" className="btn btn--primary auth-submit" onClick={onSwitchToLogin}>
+            去登录确认
           </button>
+        )}
+        <button
+          className={unknown ? 'btn btn--secondary auth-submit' : 'btn btn--primary auth-submit'}
+          type="submit"
+          disabled={pending || !online}
+          aria-busy={pending}
+        >
+          {pending ? '创建中…' : unknown ? '重新提交注册' : '创建账号'}
+        </button>
       </form>
 
-      <p className="auth-switch-hint">
-        已有账号？
-        <button type="button" className="app-inline-link" onClick={onSwitchToLogin}>
-          返回登录
-        </button>
-      </p>
+      {!unknown && (
+        <p className="auth-switch-hint">
+          已有账号？
+          <button type="button" className="app-inline-link" disabled={pending} onClick={onSwitchToLogin}>
+            返回登录
+          </button>
+        </p>
+      )}
     </>
   )
 }

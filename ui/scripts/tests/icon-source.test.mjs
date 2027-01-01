@@ -63,10 +63,6 @@ const BRAND_MARK_SHA = 'b29f52c51eb7ed74819f2a7906349dafa0c8523bbbd4da92ca6e6587
  */
 const DATA_VIZ_REGISTRY = [
   {
-    file: 'user-next/components/DayDial.tsx',
-    reason: '24 小时签到日晷：表盘弧段、刻度与指针由时间几何计算，是数据可视化而非图标',
-  },
-  {
     file: 'user-next/ledger/DayRing.tsx',
     reason: '可签到窗口日晷：弧段、刻度与指针由窗口时间计算，是数据可视化而非图标',
   },
@@ -695,7 +691,7 @@ test('src 里除品牌标记与登记的数据可视化外没有第二处手抄 
 })
 
 test('几何豁免只放过登记的可视化文件，未登记几何仍红', () => {
-  const viz = 'user-next/components/DayDial.tsx'
+  const viz = 'user-next/ledger/DayRing.tsx'
   const plain = 'components/ui/NewIcon.tsx'
   const drawn = 'export const X = () => <svg><path d="M0 0h1v1H0z" /></svg>'
   const registry = [{ file: viz, reason: '测试理由' }]

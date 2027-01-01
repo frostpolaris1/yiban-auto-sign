@@ -14,6 +14,7 @@
  */
 
 import { useEffect, useState } from 'react'
+import '@/styles/user-app-legacy.css'
 import { Link, Navigate, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Alert } from '@/components/ui/Alert'

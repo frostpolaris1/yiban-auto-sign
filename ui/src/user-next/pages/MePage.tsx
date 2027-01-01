@@ -10,9 +10,10 @@
  * 危险操作单独分组；删除登录账号仍要二次口令。
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useOnline } from '@/components/ui/ConnectionNotice'
 import { Icon } from '@/components/ui/Icon'
 import { notifySuccess } from '@/components/ui/toast'
 import { cx } from '@/lib/cx'
@@ -37,11 +38,26 @@ import {
   useSignStatus,
   useTimePref,
 } from '@/features/me/queries'
+import { ReadFailure, ReadProgress } from '../components/RecoveryNotice'
 import { todayFacts } from '../lib/today'
 import { nextRunSummary, schoolLabel } from '@/features/me/display'
 import { ReauthDialog } from '@/features/me/ReauthDialog'
 
 const RETENTION_OPTIONS = [30, 90, 180, 365] as const
+
+function PreferenceReadState({ label, loading, onRetry }: {
+  label: string
+  loading: boolean
+  onRetry: (row: HTMLElement) => void
+}) {
+  return loading ? <span className="vn-row__sub" role="status">读取中…</span> : (
+    <button className="vn-pref-retry" type="button"
+      onClick={event => onRetry(event.currentTarget.parentElement!)}
+      aria-label={'重试读取' + label}>
+      <Icon name="refresh" size={15} /> 重试
+    </button>
+  )
+}
 
 function chipTone(tone: string): string {
   return tone === 'info' ? 'neutral' : tone
@@ -61,6 +77,7 @@ export function MePage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const me = useMe()
+  const online = useOnline()
   const accountsQuery = useMyAccounts()
   const schoolsQuery = useSchools()
   const timePrefQuery = useTimePref()
@@ -87,30 +104,39 @@ export function MePage() {
     pref?.slots?.find((slot) => slot.offset_min === pref.offset_min)?.label ?? null
   const now = useBusinessNow()
   const facts = todayFacts(account, now, pref, signQuery, diagnosticsQuery)
-  const mailEnabled = mailQuery.data?.enabled ?? false
-  const retention = retentionQuery.data?.days ?? 90
+  const timeUnavailable = timePrefQuery.isPending ? '读取中…' : timePrefQuery.isError ? '未读到' : null
+
+  // 重试时按钮会被读取状态替换。若用户已移到别处，异步结果不得抢走焦点。
+  const retryRow = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const target = retryRow.current?.querySelector<HTMLElement>('button, select')
+    if (!target) return
+    retryRow.current = null
+    if (document.activeElement === document.body) target.focus({ preventScroll: true })
+  }, [mailQuery.fetchStatus, retentionQuery.fetchStatus, mailQuery.status, retentionQuery.status])
 
   const mailMutation = useMutation({
+    networkMode: 'always',
     mutationFn: setMailNotify,
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
+      await queryClient.cancelQueries({ queryKey: ME_KEYS.mailNotify, exact: true })
       queryClient.setQueryData(ME_KEYS.mailNotify, data)
-      setError(null)
       notifySuccess(data.enabled ? '已开启失败邮件' : '已关闭失败邮件')
     },
-    onError: () => setError('邮件偏好没有保存，请稍后再试。'),
   })
 
   const retentionMutation = useMutation({
+    networkMode: 'always',
     mutationFn: setPhotoRetention,
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
+      await queryClient.cancelQueries({ queryKey: ME_KEYS.photoRetention, exact: true })
       queryClient.setQueryData(ME_KEYS.photoRetention, data)
-      setError(null)
       notifySuccess('照片保留期已设为 ' + data.days + ' 天')
     },
-    onError: () => setError('照片保留期没有保存，请稍后再试。'),
   })
 
   const deleteMutation = useMutation({
+    networkMode: 'always',
     mutationFn: (password: string) => deleteMyAccount({ current_password: password }),
     onSuccess: () => {
       clearSessionExpired()
@@ -121,6 +147,7 @@ export function MePage() {
   })
 
   const logoutMutation = useMutation({
+    networkMode: 'always',
     mutationFn: logout,
     onSuccess: () => {
       clearSessionExpired()
@@ -131,11 +158,7 @@ export function MePage() {
   })
 
   if (accountsQuery.isPending) {
-    return (
-      <div className="un-me vn-me">
-        <span className="un-skeleton vn-me__skeleton" />
-      </div>
-    )
+    return <ReadProgress label="正在读取账号与偏好" />
   }
 
   const accountAction: { to: '/app/me/account/new' | '/app/me/account'; label: string; hash?: string } =
@@ -150,11 +173,7 @@ export function MePage() {
   return (
     <div className="un-me vn-me">
       <header className="vn-me__head">
-        <p className="vn-records__eyebrow">账号</p>
         <h1 className="vn-records__title">我的</h1>
-        <p className="vn-records__note">
-          签到账号、时间偏好和账号安全都收在这里。
-        </p>
       </header>
 
       {error ? (
@@ -164,16 +183,8 @@ export function MePage() {
       ) : null}
 
       {accountsQuery.isError ? (
-        <div className="vn-empty" role="alert">
-          <p>账号信息没有加载成功，请检查网络后再试。</p>
-          <button
-            type="button"
-            className="vn-btn vn-btn--secondary"
-            onClick={() => void accountsQuery.refetch()}
-          >
-            重新加载
-          </button>
-        </div>
+        <ReadFailure heading="h2" title="暂时没能读取账号" body="请检查网络后重新加载，无需再次绑定账号。"
+          busy={accountsQuery.isFetching} retry={() => void accountsQuery.refetch()} label="重新加载" />
       ) : (
         <div className="vn-me__grid">
           <div className="vn-me__main">
@@ -217,8 +228,8 @@ export function MePage() {
                     {account
                       ? schoolName + ' · ' + account.phone_masked
                       : items.length > 0
-                        ? '可自助恢复，恢复后从下一次开始'
-                        : '绑定易班账号后开始自动签到'}
+                        ? '本人删除后 7 天内可申请恢复'
+                        : '连接易班，审核通过后启用自动签到'}
                   </span>
                 </span>
                 {account ? (
@@ -247,11 +258,11 @@ export function MePage() {
                   </div>
                   <div>
                     <dt>可签到窗口</dt>
-                    <dd>{pref?.window ? pref.window.start + '–' + pref.window.end : '未设置'}</dd>
+                    <dd>{timeUnavailable ?? (pref?.window ? pref.window.start + '–' + pref.window.end : '未设置')}</dd>
                   </div>
                   <div>
                     <dt>设定时间</dt>
-                    <dd>{chosenSlot ?? '自动分配'}</dd>
+                    <dd>{timeUnavailable ?? chosenSlot ?? '自动分配'}</dd>
                   </div>
                 </dl>
               ) : null}
@@ -259,7 +270,7 @@ export function MePage() {
 
             {live.length === 0 && items.length > 0 ? (
               <p className="vn-note-banner" role="status">
-                签到账号已删除，可自助恢复；恢复后从下一次开始。
+                签到账号已删除。本人删除后 7 天内可申请恢复。
                 <Link to="/app/me/account" hash="restore" className="vn-link">
                   去恢复
                 </Link>
@@ -268,8 +279,8 @@ export function MePage() {
 
             <section className="vn-panel" aria-labelledby="vn-me-prefs">
               <div className="vn-panel__head">
-                <h2 id="vn-me-prefs">签到与提醒</h2>
-                <span>开关即时保存</span>
+                <h2 id="vn-me-prefs" tabIndex={-1}>签到与提醒</h2>
+                <span role="status">{mailMutation.isPending || retentionMutation.isPending ? '正在保存…' : online ? '开关和保留期自动保存' : '离线时仅可查看'}</span>
               </div>
               <div className="vn-panel__body">
                 <Link to="/app/me/time" className="vn-row">
@@ -277,36 +288,17 @@ export function MePage() {
                   <span className="vn-row__copy">
                     <span className="vn-row__label">设定时间</span>
                     <span className="vn-row__sub">
-                      {timePrefQuery.isError
-                        ? '时间偏好暂时读不到，请稍后刷新。'
-                        : timePrefQuery.isPending
-                          ? '正在读取时间偏好…'
-                          : pref?.window
-                            ? !account
-                              ? (chosenSlot
-                                  ? '偏好 ' + chosenSlot
-                                  : '窗口 ' + pref.window.start + '–' + pref.window.end) +
-                                '；绑定账号后生效'
-                              : account.deleted_at !== null
-                                ? (chosenSlot
-                                    ? '偏好 ' + chosenSlot
-                                    : '窗口 ' + pref.window.start + '–' + pref.window.end) +
-                                  '；' +
-                                  nextRunSummary(account.status, true, pref)
-                                : account.status !== 'active'
-                                  ? (chosenSlot
-                                      ? '偏好 ' + chosenSlot
-                                      : '窗口 ' + pref.window.start + '–' + pref.window.end) +
-                                    '；' +
-                                    nextRunSummary(account.status, false, pref)
-                                  : chosenSlot
-                                    ? '偏好 ' + chosenSlot + '，窗口截止 ' + pref.window.end
-                                    : '窗口 ' + pref.window.start + '–' + pref.window.end
-                            : '还没有设置时间窗口'}
+                      {timeUnavailable ?? (!pref?.window
+                        ? '还没有设置时间窗口'
+                        : !account
+                          ? '绑定账号后生效'
+                          : account.deleted_at !== null || account.status !== 'active'
+                            ? nextRunSummary(account.status, account.deleted_at !== null, pref)
+                            : '修改后从明天起生效')}
                     </span>
                   </span>
                   <span className="vn-row__value">
-                    {chosenSlot ?? '自动'}
+                    {timeUnavailable ? '—' : chosenSlot ?? '自动'}
                     <span className="un-sr-only">调整</span>
                   </span>
                   <Icon name="chevronRight" size={16} className="vn-row__chevron" />
@@ -316,44 +308,72 @@ export function MePage() {
                   <span className="vn-row__icon"><Icon name="mail" size={18} /></span>
                   <span className="vn-row__copy">
                     <span className="vn-row__label">失败邮件</span>
-                    <span className="vn-row__sub">没签上时，发邮件到登录邮箱</span>
+                    <span className="vn-row__sub">未签上时通知登录邮箱</span>
+                    {mailMutation.isError ? (
+                      <span className="vn-pref-failure" role="alert">邮件偏好没有保存，请稍后再试。</span>
+                    ) : null}
                   </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={mailEnabled}
-                    aria-label="失败邮件"
-                    className="un-switch vn-switch"
-                    disabled={mailMutation.isPending || mailQuery.isPending || mailQuery.isError}
-                    onClick={() => mailMutation.mutate(!mailEnabled)}
-                  />
+                  {mailQuery.isSuccess ? (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={mailQuery.data.enabled}
+                      aria-label="失败邮件"
+                      className="un-switch vn-switch"
+                      disabled={!online || mailMutation.isPending}
+                      onClick={() => mailMutation.mutate(!mailQuery.data.enabled)}
+                    />
+                  ) : (
+                    <PreferenceReadState
+                      label="失败邮件"
+                      loading={mailQuery.isFetching || mailQuery.isPaused}
+                      onRetry={row => {
+                        retryRow.current = row
+                        void mailQuery.refetch()
+                      }}
+                    />
+                  )}
                 </div>
 
                 <div className="vn-row vn-row--static">
                   <span className="vn-row__icon"><Icon name="camera" size={18} /></span>
                   <span className="vn-row__copy">
                     <span className="vn-row__label">照片保留</span>
-                    <span className="vn-row__sub">现场照片只用于签到审核，过期自动删除</span>
+                    <span className="vn-row__sub">用于签到审核，到期自动删除</span>
+                    {retentionMutation.isError ? (
+                      <span className="vn-pref-failure" role="alert">照片保留期没有保存，请稍后再试。</span>
+                    ) : null}
                   </span>
-                  <span className="vn-select-wrap">
-                    <select
-                      className="un-select vn-select"
-                      aria-label="照片保留期"
-                      value={retention}
-                      disabled={retentionMutation.isPending || retentionQuery.isPending || retentionQuery.isError}
-                      onChange={(event) => {
-                        const next = Number(event.target.value) as (typeof RETENTION_OPTIONS)[number]
-                        retentionMutation.mutate(next)
+                  {retentionQuery.isSuccess ? (
+                    <span className="vn-select-wrap">
+                      <select
+                        className="un-select vn-select"
+                        aria-label="照片保留期"
+                        value={retentionQuery.data.days}
+                        disabled={!online || retentionMutation.isPending}
+                        onChange={(event) => {
+                          const next = Number(event.target.value) as (typeof RETENTION_OPTIONS)[number]
+                          retentionMutation.mutate(next)
+                        }}
+                      >
+                        {RETENTION_OPTIONS.map((value) => (
+                          <option key={value} value={value}>
+                            {value} 天
+                          </option>
+                        ))}
+                      </select>
+                      <Icon name="chevronDown" size={14} className="vn-select-icon" aria-hidden="true" />
+                    </span>
+                  ) : (
+                    <PreferenceReadState
+                      label="照片保留期"
+                      loading={retentionQuery.isFetching || retentionQuery.isPaused}
+                      onRetry={row => {
+                        retryRow.current = row
+                        void retentionQuery.refetch()
                       }}
-                    >
-                      {RETENTION_OPTIONS.map((value) => (
-                        <option key={value} value={value}>
-                          {value} 天
-                        </option>
-                      ))}
-                    </select>
-                    <Icon name="chevronDown" size={14} className="vn-select-icon" aria-hidden="true" />
-                  </span>
+                    />
+                  )}
                 </div>
               </div>
             </section>
@@ -371,7 +391,7 @@ export function MePage() {
                   <span className="vn-row__icon"><Icon name="lock" size={18} /></span>
                   <span className="vn-row__copy">
                     <span className="vn-row__label">登录密码</span>
-                    <span className="vn-row__sub">定期更换，不与易班口令相同</span>
+                    <span className="vn-row__sub">修改本站登录密码</span>
                   </span>
                   <Icon name="chevronRight" size={16} className="vn-row__chevron" />
                 </Link>
@@ -383,7 +403,7 @@ export function MePage() {
                 >
                   <span className="vn-row__icon"><Icon name="logout" size={18} /></span>
                   <span className="vn-row__copy">
-                    <span className="vn-row__label">退出登录</span>
+                    <span className="vn-row__label">{logoutMutation.isPending ? '正在退出…' : '退出登录'}</span>
                     <span className="vn-row__sub">只退出这台设备</span>
                   </span>
                   <Icon name="chevronRight" size={16} className="vn-row__chevron" />
@@ -417,11 +437,11 @@ export function MePage() {
               <div className="vn-panel__body vn-faq">
                 <details>
                   <summary>签到是怎么进行的？<Icon name="chevronRight" size={16} aria-hidden="true" /></summary>
-                  <p>到设定时间后，助手在可签到窗口内自动执行；结果会写进「记录」，失败时保留尝试次数与结果。</p>
+                  <p>助手在学校的签到窗口内自动执行。你可以查看每天的结果和尝试次数。<Link to="/app/history">查看签到记录</Link></p>
                 </details>
                 <details>
                   <summary>为什么今天没有签上？<Icon name="chevronRight" size={16} aria-hidden="true" /></summary>
-                  <p>常见原因有登录过期、平台超时、需要人工验证和窗口已关闭。今天页会给出下一步。</p>
+                  <p>可能是登录已过期、平台超时、需要本人验证或已过签到时间。<Link to="/app">查看今天的结果</Link></p>
                 </details>
                 <details>
                   <summary>验证码会被代填吗？<Icon name="chevronRight" size={16} aria-hidden="true" /></summary>
@@ -429,13 +449,13 @@ export function MePage() {
                 </details>
                 <details>
                   <summary>修改时间什么时候生效？<Icon name="chevronRight" size={16} aria-hidden="true" /></summary>
-                  <p>保存后从下一天开始生效；当天仍按原来的设定执行。</p>
+                  <p>从明天起生效，今天仍按原计划执行。<Link to="/app/me/time">调整签到时间</Link></p>
                 </details>
               </div>
             </section>
 
             <p className="vn-me__aside-note">
-              <span className="vn-sent">管理端看不到你的易班口令或完整手机号；</span>
+              <span className="vn-sent">管理员看不到你的易班口令和完整手机号。</span>
               <span className="vn-sent">现场照片只对本人和管理员可见。</span>
             </p>
           </aside>

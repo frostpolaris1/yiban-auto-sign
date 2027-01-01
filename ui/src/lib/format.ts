@@ -74,6 +74,11 @@ export function dayOf(date: Date): string {
   return `${year}-${month}-${day}`
 }
 
+export function businessNowMinutes(date: Date): number {
+  const { hour, minute } = shanghaiParts(date)
+  return Number(hour) * 60 + Number(minute)
+}
+
 const DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
 
 /** 只认 `YYYY-MM-DD` 且必须是真实日历日；其余返回 null。 */

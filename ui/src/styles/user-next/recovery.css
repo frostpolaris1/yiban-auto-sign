@@ -1,0 +1,146 @@
+/* 异常卡延续今天的回执结构。操作用蓝色，状态和重试计划独立表达。 */
+.sl-scope .d-stage:has(.un-recovery) {
+  --tone: var(--un-blue);
+  --tone-soft: var(--un-blue-soft);
+  border-color: transparent;
+}
+.sl-scope .d-stage:has(.un-recovery[data-tone="danger"]) {
+  --tone: var(--un-warning);
+  --tone-soft: var(--un-warning-soft);
+}
+.sl-scope .d-stage:has(.un-recovery[data-tone="muted"]) {
+  --tone: var(--un-ink-soft);
+  --tone-soft: var(--un-surface-sunken);
+}
+.sl-scope .d-stage:has(.un-recovery) .d-status-pill {
+  color: var(--tone);
+  background: var(--tone-soft);
+}
+.sl-scope .d-stage:has(.un-recovery) .d-hero { position: relative; }
+.un-recovery {
+  margin-top: 20px;
+  text-align: left;
+}
+.un-recovery__mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--tone, var(--un-blue));
+  background: var(--tone-soft, var(--un-blue-soft));
+  border-radius: var(--un-radius-lg);
+}
+.un-recovery__message .un-recovery__mark {
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+.un-recovery__message h1, .un-read-failure :is(h1, h2) {
+  font-size: var(--un-text-h1);
+  font-weight: 650;
+  line-height: 1.32;
+  letter-spacing: -.025em;
+  color: var(--un-ink);
+  margin: 0;
+}
+.un-recovery__message p, .un-read-failure p {
+  margin: 8px 0 0;
+  color: var(--un-ink-soft);
+  font-size: var(--un-text-body);
+  line-height: 1.65;
+  max-width: 31em;
+  text-wrap: pretty;
+}
+.sl-scope .un-recovery .d-hero__acts { margin-top: 16px; gap: 8px; }
+.un-recovery .un-btn, .un-read-failure .un-btn {
+  min-height: 48px;
+  gap: 8px;
+  padding-inline: 16px;
+  white-space: nowrap;
+}
+.sl-scope .un-recovery[data-tone="pending"][data-action="refresh"] .un-btn--primary {
+  color: var(--un-blue);
+  background: var(--un-blue-soft);
+}
+.un-recovery .un-btn--secondary { background: var(--un-surface-sunken); }
+.sl-scope .d-stage:has(.un-recovery) .d-chrono--danger {
+  --chrono-tone: var(--un-warning);
+  --chrono-soft: var(--un-warning-soft);
+}
+.un-edit-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--un-blue);
+  min-height: var(--un-touch);
+  font-size: var(--un-text-sm);
+  font-weight: 550;
+}
+#un-account-edit .un-field__error { margin: 0; scroll-margin-block: 12px; }
+.un-recovery__error {
+  margin: 12px 0 0;
+  padding: 12px;
+  display: flex;
+  gap: 8px;
+  border-radius: var(--un-radius-md);
+  background: var(--un-danger-soft);
+  color: var(--un-danger);
+  font-size: var(--un-text-sm);
+  line-height: 1.5;
+}
+.un-recovery__error svg { flex: none; margin-top: 2px; }
+.sl-scope .d-stage:has(.un-recovery[data-tone="pending"]) .d-spec:last-child {
+  background: var(--un-blue-soft);
+  border-radius: var(--un-radius-md);
+}
+.sl-scope .d-stage:has(.un-recovery[data-tone="pending"]) .d-spec:last-child .d-spec__val {
+  color: var(--un-blue);
+}
+.sl-scope .d-stage:has(.un-recovery) .d-hero__time { font-size: var(--un-text-display); }
+.sl-scope .d-stage:has(.un-recovery) .d-hero__clock + .un-recovery { margin-top: 12px; }
+.sl-scope .d-stage:has(.un-recovery) .d-hero__clock + .un-recovery h1 { font-size: var(--un-text-h2); }
+.un-connection {
+  min-height: 100dvh;
+  background: var(--un-canvas);
+  padding: var(--un-space-4);
+  display: grid;
+  place-items: center;
+}
+.un-read-failure {
+  max-width: 32rem;
+  width: 100%;
+  margin: 0 auto;
+  padding: clamp(20px, 5vw, 32px);
+  background: var(--un-surface);
+  border-radius: var(--un-radius-lg);
+}
+.un-read-failure :is(h1, h2) { margin-top: 16px; }
+.un-read-failure .un-btn { margin-top: 20px; }
+@media (max-width: 640px) {
+  .sl-scope .d-stage:has(.un-recovery) .d-hero__meta { padding-right: 48px; flex-wrap: wrap; }
+  .sl-scope .d-stage:has(.un-recovery) .d-hero__acts { display: flex; flex-wrap: wrap; }
+  .sl-scope .un-recovery .un-btn { padding-inline: 12px; }
+  .un-recovery__message .un-recovery__mark { width: 36px; height: 36px; border-radius: var(--un-radius-md); }
+  .un-recovery { margin-top: 16px; }
+}
+@media (max-width: 370px) {
+  .un-recovery .un-btn { flex: 1 1 auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .un-recovery__message h1, .un-recovery__message p, .un-read-failure, .un-recovery__error, #un-account-edit .un-field__error {
+    animation: un-reveal var(--un-expand) var(--un-ease) both;
+  }
+  .un-recovery .un-btn svg { transition: transform var(--un-switch) var(--un-ease); }
+  .un-recovery [aria-busy="true"] svg, .un-read-failure [aria-busy="true"] svg {
+    animation: un-connect 900ms linear infinite;
+  }
+  @media (hover: hover) {
+    .un-recovery .un-btn--primary:enabled:hover svg { transform: translateX(2px); }
+    .un-recovery:is([data-action="retry"],[data-action="refresh"]) .un-btn--primary:enabled:hover svg { transform: rotate(32deg); }
+  }
+}
+@keyframes un-connect { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .un-recovery .un-btn span[role="status"] { animation: un-confirm var(--motion-base) var(--un-ease); }
+}

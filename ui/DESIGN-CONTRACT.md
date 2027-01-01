@@ -2,15 +2,12 @@
 
 > 共享流程与风险分级见 [工程指南](../CONTRIBUTING.md)。这里记录现有界面约束和验证方法。
 
-## 1. 颜色单源（token-gate 咬死）
+## 1. 颜色来源与校验
 
-- 真值只在 `src/styles/tokens.css`，且必须与 vendor `adminator.css` 的 36×2 令牌逐字对齐。
-- **禁止**在其它 src 文件写颜色字面量（#hex/rgb/hsl/oklch/lab/lch/color()）。
-- **禁止**新增 vendor 之外的令牌名（token-gate 第 3 项会红）。
-- 需要语义变体（如徽章可读文字色）时用**派生**：`color-mix(in srgb, var(--success) 55%, var(--t-base))`，
-   DIFFERENCE 33→27：派生不引入新令牌、不写字面量，门自然绿。
-- 暗色变体用主题选择器覆写为 vendor 令牌（暗底原色即够对比），不另设令牌。
-- 注释里也不要写 #hex（token-gate 扫注释）；写裸 hex 或描述。
+- 管理端与门户用 `src/styles/tokens.css`。36 × 2 个令牌与 vendor 对齐，`src/styles/adminator.css` 与原件逐字节一致。
+- 登录后的用户端用 `src/styles/user-next/tokens.css`。仅在独立的 `:root[data-theme="light"]` 和 `:root[data-theme="dark"]` 块声明 `--un-*`，两套名称必须一致。原型同步前核对两个主题。
+- 除这三份文件外，禁止在受检源码内写颜色字面量，注释也会扫描。需要语义变体时优先复用现有令牌或用 `color-mix()` 派生，检查两套主题与焦点状态。
+- 用户端七页从 `src/user-next/` 进入。页面骨架、反馈与布局见 [设计系统第 5 节](DESIGN-SYSTEM.md)。颜色门实现见 `scripts/token-gate.mjs`。
 
 ## 2. 框架与组件（大框架不动）
 
