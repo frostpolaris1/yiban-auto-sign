@@ -34,10 +34,10 @@ go run ./tools/logfield -root .
 # PostgreSQL e2e visibility. Without a DSN the suite skips, and a
 # skipped suite is not a pass: say so on stdout. With a DSN the suite must
 # actually run, and the top-level pass count must reach the P1 minimum.
-# 阈值口径：pg 与 auth 的数来自 2026-10-27 的 yiban_test_r4 实测。
-# 该次实测 pg 60 个顶层 PASS，auth 57 个。
-# cmd/cli 45 个顶层 PASS 来自 2026-10-27 的 yiban_test_r4c 实测。
-# 阈值取实测下方留余量（pg ≥50、auth ≥45、cmd/cli ≥20）：
+# 阈值口径：2027-01-01 本地真库实测，pg 239、auth 317、cmd/cli 105 个顶层 PASS。
+# cmd/cli 在 Windows 上有 78 个上层用例显性 SKIP（依赖 POSIX 权限位与 bash 语义、
+# 缺 pg_dump/psql、容器 e2e），Linux CI 侧参考数约 159。
+# 阈值取实测下方约 3% 余量（pg ≥232、auth ≥308、cmd/cli ≥102）：
 # 少于它说明整段没跑或大面跳过，不是绿。
 run_pg_e2e() {
   local label="$1"
@@ -65,11 +65,11 @@ run_pg_e2e() {
 
 # Auth e2e follows the same rule: a skipped suite is not a pass.
 # The package holds the DB-backed login, logout and reset flows.
-run_pg_e2e pg ./internal/adapters/pg/ 50
-run_pg_e2e auth ./cmd/server/ 45
+run_pg_e2e pg ./internal/adapters/pg/ 232
+run_pg_e2e auth ./cmd/server/ 308
 # 运维 CLI 的真库 e2e：backup/restore、create-master、对账表完整性。
 # 与 pg/auth 同形：无 DSN 打显性 SKIP 行，有 DSN 必须真的跑够数。
-run_pg_e2e cli ./cmd/cli/ 20
+run_pg_e2e cli ./cmd/cli/ 102
 
 # 符合性套件以 -v 跑一遍：未声明能力的判据会打印跳过行。
 go test -v -count=1 ./internal/signing/conformance/
