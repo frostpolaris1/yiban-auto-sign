@@ -125,3 +125,22 @@ func TestProviderSignSubmitUnconfirmedOnNoReceipt(t *testing.T) {
 		})
 	}
 }
+
+// T9：请求体写出后收到 code=999（会话失效信封）。平台是否已受理存疑
+// （withSessionNoRetry 不重发正是为了避免重复提交），按未确认提交处理。
+func TestProviderSignSubmitUnconfirmedOnSessionExpired(t *testing.T) {
+	up := newUpstream(t)
+	up.signInBody = []byte(`{"code":999,"msg":"expired"}`)
+	p := NewProvider(New(Config{Endpoints: up.endpoints()}))
+
+	_, err := p.Sign(context.Background(), providerSignRequest("attempt-expired"))
+	if err == nil {
+		t.Fatal("Sign error = nil, want ErrSubmitUnconfirmed for code=999 after write")
+	}
+	if !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		t.Fatalf("Sign error = %v, want ErrSubmitUnconfirmed", err)
+	}
+	if got := up.count("/nightAttendance/student/index/signIn"); got != 1 {
+		t.Fatalf("signIn POSTs = %d, want 1", got)
+	}
+}

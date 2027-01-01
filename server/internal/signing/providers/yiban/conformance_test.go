@@ -111,8 +111,9 @@ func (h *yibanHarness) SeedOutcome(req *contract.SignRequest, want contract.Outc
 		h.up.signInBody = []byte("<html><body>风险访问</body></html>")
 		h.up.mu.Unlock()
 	case contract.OutcomeTransient:
-		// 提交已写出后的瞬时失败一律归未确认（ErrSubmitUnconfirmed）；
-		// 这里在发现阶段布种会话失效，得到可复现的 transient 结论。
+		// 提交写出后的非明确结果（含非 2xx、解析失败与 signIn 信封 999）
+		// 均归未确认（ErrSubmitUnconfirmed）；这里在发现阶段布种会话失效，
+		// 得到可复现的 transient 结论（发现阶段的 999 仍是明确 transient）。
 		h.up.mu.Lock()
 		h.up.signPositionBody = []byte(`{"code":999,"msg":"expired"}`)
 		h.up.mu.Unlock()

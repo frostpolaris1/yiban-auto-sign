@@ -40,6 +40,8 @@ import (
 const unrecordedMarker = "未实拍，未知"
 
 // unrecordedKeys 是必须显式登记的未实拍档位。
+// 其中 signIn.code=999 无实拍响应体；请求写出后收到 999 现按未确认提交
+// 处理（见 submit_unconfirmed_test.go），不构成本仓对外断言的明确结论。
 var unrecordedKeys = []string{
 	"signPosition.state=2",
 	"signPosition.state=4",

@@ -346,16 +346,17 @@ func TestProviderSignDeviceRejected(t *testing.T) {
 
 func TestProviderSignSessionExpired(t *testing.T) {
 	up := newUpstream(t)
-	// code=999 未实拍，未知：响应体是合成值，只验证旧实现映射。
+	// code=999 未实拍，未知：响应体是合成值，只验证分类分支。
+	// 请求已写出后收到 999：平台是否已受理无法证明，按未确认提交处理，
+	// 由宿主先发现对账再决定是否重发（有意把原 transient 期望改为未确认）。
 	up.signInBody = []byte(`{"code":999,"msg":"expired"}`)
 	p := NewProvider(New(Config{Endpoints: up.endpoints()}))
 	result, err := p.Sign(context.Background(), providerSignRequest("attempt-expired"))
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
+	if err == nil || !errors.Is(err, contract.ErrSubmitUnconfirmed) {
+		t.Fatalf("Sign = (%+v, %v), want ErrSubmitUnconfirmed", result, err)
 	}
-	if result.Outcome != contract.OutcomeTransient ||
-		!result.Retry.Retryable || !result.Retry.ClearSession {
-		t.Fatalf("result = %+v", result)
+	if result.Outcome != "" {
+		t.Fatalf("outcome = %q, want empty on unconfirmed error", result.Outcome)
 	}
 	if got := up.count("/nightAttendance/student/index/signIn"); got != 1 {
 		t.Fatalf("signIn calls = %d, want 1 (no duplicate POST)", got)
