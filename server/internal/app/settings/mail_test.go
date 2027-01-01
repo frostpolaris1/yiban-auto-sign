@@ -66,6 +66,13 @@ func mailEnv() appsettings.MailEnv {
 	}
 }
 
+// mailEnvWithoutPass 是不带口令的 env 兜底：改地址时不要求重输口令的场景。
+func mailEnvWithoutPass() appsettings.MailEnv {
+	env := mailEnv()
+	env.Pass = appsettings.MailEnvValue{Value: "", Source: appsettings.MailSourceEnv}
+	return env
+}
+
 type mailFixture struct {
 	svc    *appsettings.Service
 	store  *keyedWriteStore
@@ -212,7 +219,7 @@ func TestSetMailIsMasterOnly(t *testing.T) {
 
 // 部分补丁：只写 host，其它键不动；审计恰一行，非敏感键记字面旧→新。
 func TestSetMailPartialPatchAuditsLiteralHost(t *testing.T) {
-	f := newMailFixture(t, mailEnv(), newMailCipher())
+	f := newMailFixture(t, mailEnvWithoutPass(), newMailCipher())
 	err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
 		[]appsettings.MailChange{
 			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: "smtp.new.example"},
@@ -237,7 +244,7 @@ func TestSetMailPartialPatchAuditsLiteralHost(t *testing.T) {
 
 // null 删行：该键回 env；非敏感键审计新态是 nil。
 func TestSetMailClearFallsBackToEnv(t *testing.T) {
-	f := newMailFixture(t, mailEnv(), newMailCipher())
+	f := newMailFixture(t, mailEnvWithoutPass(), newMailCipher())
 	f.store.strRows[appsettings.KeyMailSMTPHost] = "smtp.db.example"
 	err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
 		[]appsettings.MailChange{
@@ -377,7 +384,7 @@ func TestSetMailEncryptionFailureIsInternalNoWrite(t *testing.T) {
 
 // 审计失败整体回滚：错误上抛，事务标记回滚。
 func TestSetMailAuditFailureRollsBack(t *testing.T) {
-	f := newMailFixture(t, mailEnv(), newMailCipher())
+	f := newMailFixture(t, mailEnvWithoutPass(), newMailCipher())
 	f.audits.err = errors.New("audit down")
 	err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
 		[]appsettings.MailChange{
@@ -406,6 +413,7 @@ func TestMailResolverResolvesPerCall(t *testing.T) {
 		[]appsettings.MailChange{
 			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: "smtp.next.example"},
 			{Key: appsettings.KeyMailSMTPPort, Op: appsettings.OpSet, Value: 2525},
+			{Key: appsettings.KeyMailPass, Op: appsettings.OpSet, Value: "next-pass"},
 		}); err != nil {
 		t.Fatalf("SetMail: %v", err)
 	}
@@ -413,14 +421,14 @@ func TestMailResolverResolvesPerCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve after write: %v", err)
 	}
-	if cfg.Host != "smtp.next.example" || cfg.Port != 2525 {
+	if cfg.Host != "smtp.next.example" || cfg.Port != 2525 || cfg.Pass != "next-pass" {
 		t.Fatalf("config after write = %+v", cfg)
 	}
 }
 
 // IPv6 字面量是合法 SMTP 主机：写面与审计形状都必须放行。
 func TestSetMailAcceptsIPv6Host(t *testing.T) {
-	f := newMailFixture(t, mailEnv(), newMailCipher())
+	f := newMailFixture(t, mailEnvWithoutPass(), newMailCipher())
 	if err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
 		[]appsettings.MailChange{
 			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: "::1"},
@@ -440,7 +448,7 @@ func TestSetMailNormalizesTrailingDotHost(t *testing.T) {
 	if len(host) != 253 {
 		t.Fatalf("fixture host length = %d, want 253", len(host))
 	}
-	f := newMailFixture(t, mailEnv(), newMailCipher())
+	f := newMailFixture(t, mailEnvWithoutPass(), newMailCipher())
 	err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
 		[]appsettings.MailChange{
 			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: host + "."},
@@ -482,5 +490,107 @@ func TestMailSettingsPropagatesStoreReadFailure(t *testing.T) {
 	f.store.readErr = storeErr
 	if _, err := f.svc.MailSettings(context.Background(), corescope.Master()); !errors.Is(err, storeErr) {
 		t.Fatalf("MailSettings err = %v, want the raw store error", err)
+	}
+}
+
+// 主机/端口/用户名任一变更而请求未带新口令：拒绝且零写入零审计，
+// 旧口令不得随新主机外送。
+func TestSetMailRejectsCredentialReuseAcrossEndpoints(t *testing.T) {
+	cases := []struct {
+		name    string
+		changes []appsettings.MailChange
+	}{
+		{"host only", []appsettings.MailChange{
+			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: "smtp.new.example"},
+		}},
+		{"port only", []appsettings.MailChange{
+			{Key: appsettings.KeyMailSMTPPort, Op: appsettings.OpSet, Value: 2525},
+		}},
+		{"user only", []appsettings.MailChange{
+			{Key: appsettings.KeyMailUser, Op: appsettings.OpSet, Value: "new-user"},
+		}},
+		{"host and tls without pass", []appsettings.MailChange{
+			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: "smtp.new.example"},
+			{Key: appsettings.KeyMailTLSMode, Op: appsettings.OpSet, Value: "starttls"},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMailFixture(t, mailEnv(), newMailCipher())
+			err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor, tc.changes)
+			if err == nil || errs.From(err).Code != errs.CodeValidation {
+				t.Fatalf("err = %v, want validation_failed", err)
+			}
+			if !strings.Contains(err.Error(), "re-enter the mail password") {
+				t.Fatalf("err text = %q, want stable re-enter hint", err.Error())
+			}
+			if len(f.store.strWrites) != 0 || len(f.store.clears) != 0 || len(f.audits.entries) != 0 {
+				t.Fatalf("被拒写有副作用: writes=%v clears=%v audit=%d",
+					f.store.strWrites, f.store.clears, len(f.audits.entries))
+			}
+		})
+	}
+}
+
+// 改主机并同批提交新口令：成功、口令按新密文落库，回显仍只给 set。
+func TestSetMailHostChangeWithNewPasswordSucceeds(t *testing.T) {
+	const newPass = "smtp-auth-code-new-7!"
+	f := newMailFixture(t, mailEnv(), newMailCipher())
+	err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
+		[]appsettings.MailChange{
+			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: "smtp.new.example"},
+			{Key: appsettings.KeyMailPass, Op: appsettings.OpSet, Value: newPass},
+		})
+	if err != nil {
+		t.Fatalf("SetMail: %v", err)
+	}
+	if f.store.strRows[appsettings.KeyMailSMTPHost] != "smtp.new.example" {
+		t.Fatalf("host row = %q", f.store.strRows[appsettings.KeyMailSMTPHost])
+	}
+	stored := f.store.strRows[appsettings.KeyMailPass]
+	if strings.Contains(stored, newPass) {
+		t.Fatalf("pass row contains plaintext: %q", stored)
+	}
+	if got, err := f.cipher.OpenSecret("x", stored); err != nil || got != newPass {
+		t.Fatalf("cipher cannot open stored pass: (%q, %v)", got, err)
+	}
+	if len(f.audits.entries) != 1 {
+		t.Fatalf("audit rows = %d, want 1", len(f.audits.entries))
+	}
+	report, err := f.svc.MailSettings(context.Background(), corescope.Master())
+	if err != nil {
+		t.Fatalf("MailSettings: %v", err)
+	}
+	if !report.Pass.Set || report.Pass.Source != appsettings.MailSourceDB {
+		t.Fatalf("pass report = %+v", report.Pass)
+	}
+}
+
+// 只改其它字段（tls/from）或幂等重提相同主机：不受新口令要求影响。
+func TestSetMailOtherFieldsDoNotRequireNewPassword(t *testing.T) {
+	f := newMailFixture(t, mailEnv(), newMailCipher())
+	err := f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
+		[]appsettings.MailChange{
+			{Key: appsettings.KeyMailTLSMode, Op: appsettings.OpSet, Value: "starttls"},
+			{Key: appsettings.KeyMailFrom, Op: appsettings.OpSet, Value: "ops@example.com"},
+		})
+	if err != nil {
+		t.Fatalf("SetMail(tls/from): %v", err)
+	}
+	// 主机写回当前生效值（env 兜底）不算变更，不需要新口令。
+	err = f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
+		[]appsettings.MailChange{
+			{Key: appsettings.KeyMailSMTPHost, Op: appsettings.OpSet, Value: "smtp.env.example"},
+		})
+	if err != nil {
+		t.Fatalf("SetMail(same host): %v", err)
+	}
+	// 单独轮换口令不需要同时改地址。
+	err = f.svc.SetMail(context.Background(), corescope.Master(), scheduleActor,
+		[]appsettings.MailChange{
+			{Key: appsettings.KeyMailPass, Op: appsettings.OpSet, Value: "rotated-pass"},
+		})
+	if err != nil {
+		t.Fatalf("SetMail(pass only): %v", err)
 	}
 }
