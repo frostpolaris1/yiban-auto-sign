@@ -63,10 +63,10 @@ var publicPaths = map[string]struct{}{
 	// 来源网段白名单在处理器前判定（网段外回 404）；
 	// 反代/Tunnel 片段拒绝是主控，见 deploy/README 运维节。
 	"/metrics": {},
-	// /metrics/ 是尾斜杠/编码变体（如 /metrics%2F）的显式 404 路由：
+	// /metrics/*rest 是尾斜杠/多斜杠/编码变体的 catch-all 404 路由：
 	// 登记公开只是为了让鉴权中间件不先回 401，最终响应仍是 404 且不泄露端点。
-	"/metrics/":  {},
-	"/site-meta": {},
+	"/metrics/*rest": {},
+	"/site-meta":     {},
 }
 
 // csrfExemptPaths 要么建立会话，要么不携带会话权限。

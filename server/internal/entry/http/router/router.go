@@ -227,6 +227,11 @@ func New(opts Options) (*gin.Engine, error) {
 	}
 
 	engine := gin.New()
+	if opts.Metrics != nil {
+		// /metrics 变体守卫放在链首：尾斜杠/多斜杠/编码变体直接 404，
+		// 不进入鉴权与指标处理器（也不依赖 Gin 的全局重定向行为）。
+		engine.Use(srv.metricsPathGuard())
+	}
 	engine.Use(
 		requestID(),
 		mergeListHeaders(),
@@ -257,10 +262,10 @@ func New(opts Options) (*gin.Engine, error) {
 	// （反代/Tunnel 片段拒绝是主控，见 deploy/README）。
 	if opts.Metrics != nil {
 		engine.GET("/metrics", srv.metricsGuard(opts.Metrics))
-		// 尾斜杠/编码变体直接 404：不注册该路由时 Gin 会按全局
-		// RedirectTrailingSlash 回 301，泄露端点存在性；这里只给 /metrics/
-		// 注册显式 404 路由，不改全局重定向行为（其它路由不受影响）。
-		engine.GET("/metrics/", srv.metricsVariantNotFound)
+		// catch-all 接住 /metrics/ 与多斜杠变体，避免 Gin 按全局
+		// RedirectTrailingSlash 回 301；链首的 metricsPathGuard 命中
+		// 斜杠变体直接 404，/metrics/foo 子路径由终端处理器回 404。
+		engine.GET("/metrics/*rest", srv.metricsVariantNotFound)
 	}
 	engine.GET("/site-meta", srv.serveSiteMeta)
 	if opts.UIDir != "" {
