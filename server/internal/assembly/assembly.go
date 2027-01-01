@@ -38,6 +38,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	appmetrics "github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/metrics"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
@@ -221,6 +223,19 @@ func (s *buildState) pushClose(fn func()) {
 	}
 }
 
+// ginModeForEnv 把 YIBAN_ENV 映射到 Gin 运行模式：
+// development 保留 debug 便于本地排查，test 用 test，staging/production 用 release。
+func ginModeForEnv(env string) string {
+	switch env {
+	case "development":
+		return gin.DebugMode
+	case "test":
+		return gin.TestMode
+	default:
+		return gin.ReleaseMode
+	}
+}
+
 // Build 装配数据库、用例与路由。
 //
 // 有 DSN 时：迁移 → 连接池 → 仓储 → 认证与全部业务域用例。
@@ -235,6 +250,9 @@ func Build(cfg *config.Config, logger *slog.Logger) (*Stack, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	// Gin 运行模式按现有环境模型定型；必须在建路由之前设置，
+	// 否则 production 默认 debug 会把整张路由表打印到 stdout。
+	gin.SetMode(ginModeForEnv(cfg.Env))
 	s := newBuildState(cfg, logger)
 	if err := s.prepare(); err != nil {
 		return nil, s.fail(err)
