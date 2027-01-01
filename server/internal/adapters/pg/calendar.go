@@ -33,7 +33,7 @@ func NewCalendarRepo(db *DB) *CalendarRepo { return &CalendarRepo{db: db} }
 // adapters/pg/engine.go 的当日终态，同口径各处必须同改。
 func (r *CalendarRepo) CalendarTasks(ctx context.Context, userID, from, to string) ([]coreschedule.CalendarTaskRow, error) {
 	rows, err := r.db.q(ctx).Query(ctx,
-		`SELECT st.account_id::text, st.day::text, st.state::text, st.run_at, st.attempts, st.updated_at
+		`SELECT st.account_id::text, st.day::text, st.state::text, COALESCE(st.result, ''), st.run_at, st.attempts, st.updated_at
 		   FROM sign_tasks st
 		   JOIN accounts a ON a.id = st.account_id
 		  WHERE a.owner_user_id = $1::uuid
@@ -48,7 +48,7 @@ func (r *CalendarRepo) CalendarTasks(ctx context.Context, userID, from, to strin
 	var out []coreschedule.CalendarTaskRow
 	for rows.Next() {
 		var row coreschedule.CalendarTaskRow
-		if err := rows.Scan(&row.AccountID, &row.Day, &row.State,
+		if err := rows.Scan(&row.AccountID, &row.Day, &row.State, &row.Result,
 			&row.RunAt, &row.Attempts, &row.UpdatedAt); err != nil {
 			return nil, mapError(err)
 		}

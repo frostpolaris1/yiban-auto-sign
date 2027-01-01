@@ -216,7 +216,7 @@ export function TodayPage() {
     : resumeMutation.isError && resumeMutation.variables.key === attemptKey && recovery?.action === 'resume'
       ? pauseErrorText(resumeMutation.error) : null
   const dialVisible = lifecycle === 'live' && ledgerState !== 'waiting' && actualText !== '—' &&
-    !!windowText && !!chosenText && !facts.stale &&
+    !!windowText && !!chosenText && !facts.stale && !facts.unconfirmed &&
     (!recovery || fail === 'missed' || (recovery.action === 'retry' && !hasRetryAt))
   const stageTone = recovery?.tone ?? (lifecycle === 'deleted' ? 'muted' : undefined)
   const advice = recovery?.body ?? ''
@@ -326,7 +326,7 @@ export function TodayPage() {
     if (key === today) {
       if (todayState === 'success') return 'signed'
       if (todayState === 'skipped') return 'skipped'
-      if (todayState === 'failed') return closed ? 'missed' : 'pending'
+      if (todayState === 'failed') return closed && !facts.unconfirmed ? 'missed' : 'pending'
       return todayState === 'empty' ? 'none' : 'pending'
     }
     const row = calendarByDay.get(key)
@@ -368,6 +368,8 @@ export function TodayPage() {
     if (todayState === 'pending' && facts.retryAt) {
       rows.push({ time: nextRetryText, title: hasRetryAt ? '计划自动重试' : '原计划重试',
         detail: hasRetryAt ? '等待执行' : '等待新回执', tone: 'pending', current: true })
+    } else if (facts.unconfirmed) {
+      rows.push({ time: actualText, title: '提交结果未确认', detail: '请到易班核对', tone: 'muted', current: true })
     } else if (todayState === 'failed') {
       rows.push({
         time: actualText,

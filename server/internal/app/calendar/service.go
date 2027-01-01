@@ -104,7 +104,7 @@ func (s *Service) Range(ctx context.Context, userID, from, to string) (coresched
 			byDay[key.Day] = counts
 		}
 		counts.Total++
-		switch bucket(row.State) {
+		switch bucket(row) {
 		case string(corestatus.TaskSuccess):
 			counts.Success++
 		case string(corestatus.TaskFailed):
@@ -184,7 +184,7 @@ func (s *Service) Day(ctx context.Context, userID, day string) (coreschedule.Cal
 		}
 		accounts = append(accounts, coreschedule.CalendarAccountOutcome{
 			AccountID: accountID,
-			State:     bucket(row.State),
+			State:     bucket(row),
 			RunAt:     runAt,
 			Attempts:  row.Attempts,
 		})
@@ -224,11 +224,15 @@ func latestByAccountDay(rows []coreschedule.CalendarTaskRow) (map[dayKey]coresch
 
 // bucket 把任务状态归一到日历四桶。
 // 终态常量只从 core/status 取；其余一律 unknown。
-func bucket(state string) string {
-	switch corestatus.TaskState(state) {
+func bucket(row coreschedule.CalendarTaskRow) string {
+	switch corestatus.TaskState(row.State) {
 	case corestatus.TaskSuccess:
 		return string(corestatus.TaskSuccess)
 	case corestatus.TaskFailed:
+		// 任务已结束，但平台可能已受理，不能据此判为漏签。
+		if row.Result == "submit_unconfirmed" {
+			return coreschedule.CalendarUnknown
+		}
 		return string(corestatus.TaskFailed)
 	case corestatus.TaskSkipped:
 		return string(corestatus.TaskSkipped)

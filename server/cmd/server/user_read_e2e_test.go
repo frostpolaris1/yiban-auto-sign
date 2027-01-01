@@ -63,6 +63,31 @@ func (e *w2cEnv) seedTask(accountID, schoolTaskID, day string, state corestatus.
 	}
 }
 
+func TestCalendarUnconfirmedIsNotAMissedSign(t *testing.T) {
+	e := w2cNewEnv(t)
+	day := userReadDay(t, clock.BusinessDay(clock.System{}.Now(), userReadLoc()), -1)
+	user := e.user("user-read-range-u1@example.com", coreauth.RoleUser)
+	issued := e.login(user)
+	school := e.school("user-read-range")
+	task := e.schoolTask(school.ID, "晨签")
+	acct := e.account(school.ID, user.ID, "13800000001")
+	at := userReadAt(t, day, 6, 35, 0)
+	e.seedTask(acct, task, day, corestatus.TaskFailed, 1, at, at)
+	if _, err := e.db.Exec(e.ctx, "UPDATE sign_tasks SET result = 'submit_unconfirmed' WHERE account_id = $1::uuid", acct); err != nil {
+		t.Fatal(err)
+	}
+	var report oapi.SignCalendar
+	e.decode(e.do(http.MethodGet, "/api/me/sign-calendar?from="+day+"&to="+day, nil, issued), &report)
+	if len(report.Days) != 1 || report.Days[0].Unknown != 1 || report.Days[0].Failed != 0 {
+		t.Fatalf("unconfirmed day: %+v", report.Days)
+	}
+	var detail oapi.SignCalendarDayDetail
+	e.decode(e.do(http.MethodGet, "/api/me/sign-calendar/"+day, nil, issued), &detail)
+	if len(detail.Accounts) != 1 || detail.Accounts[0].State != oapi.SignCalendarAccountStateUnknown {
+		t.Fatalf("unconfirmed detail: %+v", detail.Accounts)
+	}
+}
+
 // TestSignCalendarRangeAndDetail 覆盖跨日、账号去重、软删与所有权。
 func TestSignCalendarRangeAndDetail(t *testing.T) {
 	e := w2cNewEnv(t)

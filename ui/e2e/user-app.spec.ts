@@ -2622,3 +2622,22 @@ test.describe('mobile journey continuity', () => {
     }
   })
 })
+
+
+for (const hour of ['07', '20']) {
+  test('unconfirmed submission stays uncertain at ' + hour, async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-11-11T' + hour + ':30:00+08:00'))
+    await mockUserAppApi(page, {
+      role: 'user',
+      signStatus: [{ ...USER_SIGN_STATUS[0], state: 'failed' }],
+      diagnostics: [{ ...USER_DIAGNOSTICS[0], state: 'failed', result: 'submit_unconfirmed',
+        next_retry_at: null, suggestion: hour === '07' ? 'retry_now' : 're_arm' }],
+    })
+    await page.goto('/app')
+    await expect(page.locator('.d-status-pill')).toHaveText('签到结果待核对')
+    await expect(page.locator('.d-stage')).toContainText('请先到易班核对')
+    await expect(page.getByRole('button', { name: '刷新结果' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '再试一次' })).toHaveCount(0)
+    await expect(page.locator('body')).not.toContainText('今日未签到')
+  })
+}

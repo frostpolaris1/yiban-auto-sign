@@ -2065,7 +2065,8 @@ export interface paths {
          * @description One row per business day in the inclusive range from..to, including
          *     days without task rows. Counts are per account: an account with
          *     several task rows on one day contributes once, using its most
-         *     recently updated row. Retries, attempts and event history are never
+         *     recently updated row. Unconfirmed submissions count as unknown.
+         *     Retries, attempts and event history are never
          *     counted. Accounts owned by another user and soft-deleted accounts
          *     are excluded. from and to are required, from <= to, and the range is
          *     at most 31 days. today and timezone come from the server so a client
@@ -2092,8 +2093,8 @@ export interface paths {
          * Per-account sign outcome for one business day.
          * @description One item per account that has at least one task row on the day. The
          *     state is that account's most recently updated row, normalised to
-         *     success, failed, skipped or unknown (pending and running are
-         *     unknown). Accounts owned by another user and soft-deleted accounts
+         *     success, failed, skipped or unknown (pending, running and submissions
+         *     without a confirmed outcome are unknown). Accounts owned by another user and soft-deleted accounts
          *     are excluded. A future day returns future=true and an empty accounts
          *     list, matching the range endpoint's zeroed future days. v1 carries
          *     no reason or suggestion: sign_tasks stores only result, and the

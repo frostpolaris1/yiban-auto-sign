@@ -52,6 +52,10 @@ export function recoveryFor(
     }
   }
   if (state !== 'failed' && !(state === 'pending' && facts.retryAt)) return null
+  if (facts.unconfirmed) return {
+    title: '提交结果未确认', body: '易班可能已收到签到请求。请先到易班核对，避免重复签到。',
+    action: 'refresh', label: '刷新结果', badge: '待核对', tone: 'muted', next: '核对结果',
+  }
   if (conflict === 'unconfirmed') return {
     title: '暂时无法确认是否已提交', body: '没有收到提交结果。请先刷新核对，避免重复签到。',
     action: 'refresh', label: '刷新结果', badge: '待核对', tone: 'muted', next: '核对结果',
