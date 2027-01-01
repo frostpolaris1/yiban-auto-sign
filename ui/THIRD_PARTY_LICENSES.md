@@ -66,6 +66,9 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | @babel/traverse | 8.0.10 | MIT | 开发 |
 | @babel/types | 7.29.11 | MIT | 开发 |
 | @babel/types | 8.0.10 | MIT | 开发 |
+| @emnapi/core | 2.0.0-beta.2 | MIT | 开发 |
+| @emnapi/runtime | 2.0.0-beta.2 | MIT | 开发 |
+| @emnapi/wasi-threads | 2.2.0 | MIT | 开发 |
 | @eslint-community/eslint-utils | 4.10.1 | MIT | 开发 |
 | @eslint-community/regexpp | 4.12.2 | MIT | 开发 |
 | @eslint/config-array | 0.21.2 | Apache-2.0 | 开发 |
@@ -93,8 +96,9 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT | 开发 |
 | @jridgewell/trace-mapping | 0.3.31 | MIT | 开发 |
 | @kurkle/color | 0.3.4 | MIT | 运行时 |
+| @napi-rs/wasm-runtime | 1.2.6 | MIT | 开发 |
 | @number-flow/react | 0.6.2 | MIT | 运行时 |
-| @oxc-project/types | 0.155.0 | MIT | 开发 |
+| @oxc-project/types | 0.156.0 | MIT | 开发 |
 | @playwright/test | 1.64.1 | Apache-2.0 | 开发 |
 | @radix-ui/number | 1.1.3 | MIT | 运行时 |
 | @radix-ui/primitive | 1.2.0 | MIT | 运行时 |
@@ -156,21 +160,22 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | @radix-ui/react-use-size | 1.1.5 | MIT | 运行时 |
 | @radix-ui/react-visually-hidden | 1.2.13 | MIT | 运行时 |
 | @radix-ui/rect | 1.1.3 | MIT | 运行时 |
-| @rolldown/binding-android-arm-eabi | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-android-arm64 | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-darwin-arm64 | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-darwin-x64 | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-freebsd-x64 | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-linux-arm-gnueabihf | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-linux-arm64-gnu | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-linux-arm64-musl | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-linux-ppc64-gnu | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-linux-s390x-gnu | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-linux-x64-gnu | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-linux-x64-musl | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-openharmony-arm64 | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-win32-arm64-msvc | 1.2.15 | MIT | 开发 |
-| @rolldown/binding-win32-x64-msvc | 1.2.15 | MIT | 开发 |
+| @rolldown/binding-android-arm-eabi | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-android-arm64 | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-darwin-arm64 | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-darwin-x64 | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-freebsd-x64 | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-linux-arm-gnueabihf | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-linux-arm64-gnu | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-linux-arm64-musl | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-linux-ppc64-gnu | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-linux-s390x-gnu | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-linux-x64-gnu | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-linux-x64-musl | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-openharmony-arm64 | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-wasm32-wasi | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-win32-arm64-msvc | 1.2.19 | MIT | 开发 |
+| @rolldown/binding-win32-x64-msvc | 1.2.19 | MIT | 开发 |
 | @rolldown/pluginutils | 1.0.1 | MIT | 开发 |
 | @standard-schema/utils | 0.3.0 | MIT | 运行时 |
 | @tanstack/history | 1.162.5 | MIT | 运行时 |
@@ -180,6 +185,7 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | @tanstack/react-store | 0.11.2 | MIT | 运行时 |
 | @tanstack/router-core | 1.171.39 | MIT | 运行时 |
 | @tanstack/store | 0.11.2 | MIT | 运行时 |
+| @tybys/wasm-util | 0.10.5 | MIT | 开发 |
 | @types/esrecurse | 4.3.1 | MIT | 开发 |
 | @types/estree | 1.0.10 | MIT | 开发 |
 | @types/gensync | 1.0.5 | MIT | 开发 |
@@ -242,7 +248,7 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | concat-map | 0.0.1 | MIT | 开发 |
 | convert-source-map | 2.0.0 | MIT | 开发 |
 | cookie-es | 3.1.1 | MIT | 运行时 |
-| cross-spawn | 7.0.6 | MIT | 开发 |
+| cross-spawn | 7.1.2 | MIT | 开发 |
 | csstype | 3.2.3 | MIT | 运行时 |
 | damerau-levenshtein | 1.0.8 | BSD-2-Clause | 开发 |
 | data-view-buffer | 1.0.2 | MIT | 开发 |
@@ -349,7 +355,7 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | isexe | 2.0.0 | ISC | 开发 |
 | js-tokens | 10.0.0 | MIT | 开发 |
 | js-tokens | 4.0.0 | MIT | 开发 |
-| js-yaml | 4.3.2 | MIT | 开发 |
+| js-yaml | 4.3.3 | MIT | 开发 |
 | jsesc | 3.1.0 | MIT | 开发 |
 | json-buffer | 3.0.1 | MIT | 开发 |
 | json-schema-traverse | 0.4.1 | MIT | 开发 |
@@ -401,7 +407,7 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | playwright | 1.64.1 | Apache-2.0 | 开发 |
 | playwright-core | 1.64.1 | Apache-2.0 | 开发 |
 | possible-typed-array-names | 1.1.0 | MIT | 开发 |
-| postcss | 8.5.31 | MIT | 开发 |
+| postcss | 8.5.35 | MIT | 开发 |
 | prelude-ls | 1.2.1 | MIT | 开发 |
 | punycode | 2.3.1 | MIT | 开发 |
 | radix-ui | 1.8.1 | MIT | 运行时 |
@@ -414,12 +420,12 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | reflect.getprototypeof | 1.0.10 | MIT | 开发 |
 | regexp.prototype.flags | 1.5.4 | MIT | 开发 |
 | resolve-from | 4.0.0 | MIT | 开发 |
-| rolldown | 1.2.15 | MIT | 开发 |
+| rolldown | 1.2.19 | MIT | 开发 |
 | safe-array-concat | 1.1.4 | MIT | 开发 |
 | safe-push-apply | 1.0.0 | MIT | 开发 |
 | safe-regex-test | 1.1.0 | MIT | 开发 |
 | scheduler | 0.28.0 | MIT | 运行时 |
-| semver | 6.3.1 | ISC | 开发 |
+| semver | 6.3.2 | ISC | 开发 |
 | seroval | 1.7.2 | MIT | 运行时 |
 | seroval-plugins | 1.7.2 | MIT | 运行时 |
 | set-function-length | 1.2.2 | MIT | 开发 |
@@ -432,7 +438,7 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | side-channel-map | 1.0.1 | MIT | 开发 |
 | side-channel-weakmap | 1.0.2 | MIT | 开发 |
 | sonner | 2.0.8 | MIT | 运行时 |
-| source-map-js | 1.2.2 | BSD-3-Clause | 开发 |
+| source-map-js | 1.3.0 | BSD-3-Clause | 开发 |
 | stop-iteration-iterator | 1.1.0 | MIT | 开发 |
 | string.prototype.includes | 2.0.1 | MIT | 开发 |
 | string.prototype.trim | 1.2.11 | MIT | 开发 |
@@ -456,7 +462,7 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | use-sidecar | 1.1.3 | MIT | 运行时 |
 | use-sync-external-store | 1.7.0 | MIT | 运行时 |
 | verkit | 0.5.0 | MIT | 开发 |
-| vite | 8.3.5 | MIT | 开发 |
+| vite | 8.3.7 | MIT | 开发 |
 | which | 2.0.2 | ISC | 开发 |
 | which-boxed-primitive | 1.1.1 | MIT | 开发 |
 | which-builtin-type | 1.2.1 | MIT | 开发 |
@@ -468,4 +474,4 @@ Unlicense（isbot）只出现在运行时依赖；公有领域，无传染问题
 | zod | 4.6.7 | MIT | 运行时 |
 | zod-validation-error | 4.0.2 | MIT | 开发 |
 
-共 452 个包（运行时 104，开发 348）。
+共 458 个包（运行时 104，开发 354）。
