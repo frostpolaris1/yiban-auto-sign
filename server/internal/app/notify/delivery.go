@@ -463,6 +463,22 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event corenotify.Event) error
 // 只写一行站内信作为账本锚（普通用户没有站内信读端点，行不外显），
 // 再入一条 email 账本行。开关只看 users.mail_notify；属主不活跃即跳过。
 // 去重键是 user_fail_mail/{account_id}/{day}：每账号每业务日至多一封。
+// 失败邮件是用户可见文案：内部结果词 submit_unconfirmed 渲染为中文说明，
+// 不把内部词直接暴露给收件人。
+const (
+	submitUnconfirmedOutcome = "submit_unconfirmed"
+	submitUnconfirmedCopy    = "提交结果未确认——平台可能已受理，请先到易班核对；确认未签后再决定是否重试"
+)
+
+// userFailureOutcomeText 把投递事件的结果词转成邮件正文里的可读文案。
+// 目前只有 submit_unconfirmed 需要改写；其余结果词保持既有原样透出。
+func userFailureOutcomeText(outcome string) string {
+	if outcome == submitUnconfirmedOutcome {
+		return submitUnconfirmedCopy
+	}
+	return outcome
+}
+
 func (d *Dispatcher) DispatchUserFailure(ctx context.Context, failure corenotify.UserFailure) error {
 	if failure.AccountID == "" || failure.Day == "" {
 		return errs.New(errs.CodeValidation, "user failure requires an account and a day")
@@ -483,7 +499,7 @@ func (d *Dispatcher) DispatchUserFailure(ctx context.Context, failure corenotify
 		return err
 	}
 	title := fmt.Sprintf("账号 %s 签到失败", masked)
-	body := fmt.Sprintf("账号 %s 在 %s 的签到失败（%s）。", masked, failure.Day, failure.Outcome)
+	body := fmt.Sprintf("账号 %s 在 %s 的签到失败（%s）。", masked, failure.Day, userFailureOutcomeText(failure.Outcome))
 	if failure.Reason != "" {
 		body += "原因：" + truncateChars(mask.MaskText(failure.Reason), maxReasonChars)
 	}

@@ -167,6 +167,7 @@ func TestP2EWindowOverrideRollsBackWhenAuditFails(t *testing.T) {
 	plansBefore := e.scalarInt("SELECT count(*) FROM sign_tasks WHERE school_task_id = $1::uuid AND day = $2::date", task, day)
 	earliestBefore := e.scalarString(`SELECT to_char(min(run_at), 'YYYY-MM-DD"T"HH24:MI:SS') FROM sign_tasks WHERE school_task_id = $1::uuid AND day = $2::date`, task, day)
 	auditsBefore := e.scalarInt("SELECT count(*) FROM audit_logs")
+	overrideAuditsBefore := p2eAuditCount(e, coreaudit.ActionScheduleWindowOverride)
 
 	broken := e.schema + ".audit_logs_p2e_broken"
 	if _, err := e.db.Exec(e.ctx, "ALTER TABLE "+e.schema+".audit_logs RENAME TO audit_logs_p2e_broken"); err != nil {
@@ -221,8 +222,11 @@ func TestP2EWindowOverrideRollsBackWhenAuditFails(t *testing.T) {
 	}
 	thirdStart, thirdEnd := windowAt(day, loc, [2]int{11, 0}, [2]int{11, 30})
 	e.override(t, issued, day, school.ID, task, thirdStart, thirdEnd, "恢复后的订正")
-	if n := p2eAuditCount(e, coreaudit.ActionScheduleWindowOverride); n != auditsBefore+1 {
-		t.Fatalf("恢复后覆盖审计行 = %d, want %d", n, auditsBefore+1)
+	if n := p2eAuditCount(e, coreaudit.ActionScheduleWindowOverride); n != overrideAuditsBefore+1 {
+		t.Fatalf("恢复后覆盖审计行 = %d, want %d", n, overrideAuditsBefore+1)
+	}
+	if n := e.scalarInt("SELECT count(*) FROM audit_logs"); n != auditsBefore+1 {
+		t.Fatalf("恢复后总审计行 = %d, want %d", n, auditsBefore+1)
 	}
 	if got := e.scalarString("SELECT reason FROM window_overrides WHERE school_task_id = $1::uuid AND day = $2::date", task, day); got != "恢复后的订正" {
 		t.Fatalf("恢复后理由 = %q", got)

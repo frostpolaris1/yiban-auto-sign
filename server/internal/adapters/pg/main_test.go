@@ -98,11 +98,11 @@ func newEnv(t *testing.T) *testEnv {
 	e.admins = pg.NewAdminSchoolRepo(db)
 	e.accts = pg.NewAccountRepo(db)
 	e.resets = pg.NewPasswordResetRepo(db)
-	e.sched = pg.NewScheduleRepo(db)
 	e.audits, err = pg.NewAuditRepo(db, auditKey)
 	if err != nil {
 		t.Fatalf("new audit repo: %v", err)
 	}
+	e.sched = pg.NewScheduleRepoWithAudit(db, e.audits)
 	t.Cleanup(func() {
 		db.Close()
 		dropSchema(t, admin, schema)

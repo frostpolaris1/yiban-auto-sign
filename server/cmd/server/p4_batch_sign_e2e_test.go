@@ -119,7 +119,7 @@ func TestP4BatchSign(t *testing.T) {
 		t.Fatalf("claim preset row: %v", err)
 	}
 	if err := e.sched.Finish(e.ctx, signedAcct, openTask, day, corestatus.TaskSuccess,
-		string(contract.OutcomeSuccess), seq, now); err != nil {
+		string(contract.OutcomeSuccess), seq, now, false); err != nil {
 		t.Fatalf("finish preset row: %v", err)
 	}
 

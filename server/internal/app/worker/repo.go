@@ -57,17 +57,24 @@ type Store interface {
 	ClaimDue(ctx context.Context, now time.Time, day string, limit int) ([]coreschedule.TaskRow, error)
 	// ReclaimExpired 把租约过期的 running 行放回 pending，并写 task.reclaim 审计。
 	ReclaimExpired(ctx context.Context, now time.Time, limit int) (int64, error)
-	// Finish 把 running 行落终态。
-	Finish(ctx context.Context, accountID, schoolTaskID, day string, state corestatus.TaskState, result string, claimSeq int, now time.Time) error
-	// FinishCredentialInvalid 把 running 行落 failed(credential_invalid)，
+	// Finish 把 running 行落终态。clearSubmitUnconfirmed 为真时同一语句
+	// 清掉未确认提交标记（只在提供方确认成功或明确未受理/已签时传）。
+	Finish(ctx context.Context, accountID, schoolTaskID, day string, state corestatus.TaskState, result string, claimSeq int, now time.Time, clearSubmitUnconfirmed bool) error
+	// FinishCredentialInvalid 把 running 行落 failed(taskResult)，
 	// 并在同一事务里把 active 账号改为 credential_error 且写引擎审计。
-	// 账号已非 active 时保持原状：不改状态，也不写审计。
-	FinishCredentialInvalid(ctx context.Context, schoolID, accountID, schoolTaskID, day string, claimSeq int, now time.Time) error
+	// taskResult 正常为 credential_invalid；带未确认标记的终态由调用方
+	// 传 submit_unconfirmed。账号已非 active 时保持原状：不改状态，也不写审计。
+	FinishCredentialInvalid(ctx context.Context, schoolID, accountID, schoolTaskID, day, taskResult string, claimSeq int, now time.Time, clearSubmitUnconfirmed bool) error
 	// RequeueWait 是"等待型"重排：窗口未开、限速、出口不可用、
 	// 批处理中止。**不计业务尝试数**——等待不是一次失败的尝试。
-	RequeueWait(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int) error
+	// clearSubmitUnconfirmed 为真时同一语句清掉未确认提交标记。
+	RequeueWait(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int, clearSubmitUnconfirmed bool) error
 	// RequeueRetry 是业务失败后的退避：计一次尝试数。
-	RequeueRetry(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int) error
+	RequeueRetry(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int, clearSubmitUnconfirmed bool) error
+	// MarkSubmitUnconfirmed 以 claim_seq 栅栏写入提交未确认时刻。
+	// 提交类外部请求发出前调用；写失败不得发出请求。
+	// 每次调用把时刻更新为本次提交前时刻（重发前再次写入重置冷却起点）。
+	MarkSubmitUnconfirmed(ctx context.Context, taskID string, claimSeq int, at time.Time) error
 	// Rearm 把当日 failed、skipped 或等待型重扫行放回队列（手动签到的重试入口）。
 	// 等待行重开即清退避：落点取调用方时刻，重扫计数随 result 清空。
 	// 同一事务里写 task.rearm 审计；actor 是发起手动签到的会话主体。
@@ -221,4 +228,8 @@ type Deps struct {
 	// 凭据就绪起算、租约从认领起算"的时间差。预算先到期，本次尝试由
 	// 自己结算，回收器找不到过期行，同账号双跑因此不会出现。
 	AttemptBudget time.Duration
+	// SubmitReconcileCooldown 是未确认提交在发现面显示未签后允许重发前的
+	// 最小等待（YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC，默认 60s）。
+	// 以行上的 submit_unconfirmed_at 为起点；0 表示不等待立即重发。
+	SubmitReconcileCooldown time.Duration
 }

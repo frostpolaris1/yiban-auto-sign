@@ -347,9 +347,21 @@ Canonical runtime files:
 | `YIBAN_TASK_LEASE_SEC` | no | `120` | lease in seconds for a claimed signing task (30..3600). A running row past its lease is returned to pending by the reclaim pass. Keep it well above the slowest provider round trip: it is the only bound that works when a provider ignores context cancellation. |
 | `YIBAN_RECLAIM_GRACE_SEC` | no | `60` | delay in seconds before a reclaimed row is claimable again (0..3600, 0 = immediate). It does not "save" the expired holder — the lease table has already returned the row to pending, so that holder's settlement is rejected by the claim-seq fence. The grace turns a concurrent double run into a delayed sequential re-run. |
 | `YIBAN_ATTEMPT_BUDGET_SEC` | no | `0` | total deadline in seconds for one attempt (discovery + submit, 0..3600). `0` means derive `0.8 × YIBAN_TASK_LEASE_SEC` (96 s at the default lease); a value above the lease is rejected at startup; at run time the budget is further capped by the remaining lease. An exhausted budget settles as one `transient` attempt with reason `attempt_budget_exceeded`. If preceding stages already consumed the lease, the row is requeued without any platform request and without spending an attempt (reason `wait_lease_spent`). |
+| `YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC` | no | `60` | cooldown in seconds (0..3600) before an unconfirmed submit may be resent after discovery still shows unsigned. When a claimed row carries `submit_unconfirmed_at`, discovery runs first: `already_done` settles success and clears the marker; unsigned before the cooldown waits with `wait_submit_confirm`; unsigned after it resends once; discovery failure retries under the unknown budget. Terminal rows that keep the marker record `submit_unconfirmed` as their result word. `0` resends immediately. |
 | `YIBAN_WORKERS` | no | `4` | execution concurrency (1..64). The same number is the claim batch size, the capacity channel count and the in-batch parallelism. |
 | `YIBAN_AVG_ATTEMPT_SEC` | no | `3` | average duration of one account attempt in seconds (1..300); a capacity input. |
 | `YIBAN_EGRESS_RATE` | no | `1.0` | target attempts per second **per egress** (0.2..4.0). Each enabled `egresses` row with at least one `account_egress` binding is an independent GCRA bucket; plan capacity uses the sum `egress_rate × usable_egress_count`, while the execution gate enforces this rate on each bucket separately. |
+
+The worker persists `sign_tasks.submit_unconfirmed_at` before any submit
+request is sent. A claimed row with the marker reconciles first: discovery
+showing `already_done` settles success and clears the marker; unsigned before
+`YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC` waits with `wait_submit_confirm`;
+unsigned after it resends once; discovery failure retries under the unknown
+budget. Terminal rows that still carry the marker store `submit_unconfirmed`
+as their result word (UI failure guides include it) and lease reclaim, startup
+recovery and manual re-arm keep the marker. Plan builds (`schedule.plan_build`)
+and startup recovery (`task.startup_reclaim`) append audit rows in the same
+transaction.
 
 When human verification is active (`log` or `on`), the Content-Security-Policy
 also allows `https://challenges.cloudflare.com` for scripts, frames and

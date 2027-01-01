@@ -109,9 +109,10 @@ func TestAuthGiveUpLineIsSelfExplaining(t *testing.T) {
 	if rec["credential_kid"] != testKID {
 		t.Fatalf("kid = %v, want %s", rec["credential_kid"], testKID)
 	}
-	// 一次尝试 330ms：字段用毫秒整数，与入口中间件的命名口径一致。
-	if got, _ := rec["duration_ms"].(float64); got != 330 {
-		t.Fatalf("duration_ms = %v, want 330", rec["duration_ms"])
+	// 一次尝试跨两次注入时钟读取（提交前落标记与结算）；advancingClock 每次
+	// 读取推进 330ms，故耗时 660ms。字段用毫秒整数，与入口中间件的命名口径一致。
+	if got, _ := rec["duration_ms"].(float64); got != 660 {
+		t.Fatalf("duration_ms = %v, want 660", rec["duration_ms"])
 	}
 	// 建议语复用诊断词表：凭据错只对应 contact_admin。
 	if rec["suggestion"] != corediagnostic.SuggestContactAdmin {

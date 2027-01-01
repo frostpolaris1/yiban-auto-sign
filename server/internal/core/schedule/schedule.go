@@ -153,8 +153,13 @@ type TaskRow struct {
 	// 会吃掉租约；只按配置值限长仍可能晚于回收器。
 	// 零值表示来源未提供（测试/旧调用），此时不封顶。
 	LeaseExpiresAt time.Time
-	OwnerUserID    string
-	Result         string
+	// SubmitUnconfirmedAt 是最近一次提交类请求发出前的落库时刻。
+	// 非 nil 表示该行至少有一次签到提交结果未确认：认领后先做发现对账，
+	// 冷却期内不重发；只有提供方确认成功或给出明确的未受理/已签结论才清除。
+	// 回收、启动重置与手动重开都不动它。
+	SubmitUnconfirmedAt *time.Time
+	OwnerUserID         string
+	Result              string
 }
 
 // DayOutcomeCounts 是一个业务日的任务行汇总。

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	coreaccount "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/account"
 	coreaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/audit"
@@ -222,15 +223,18 @@ func (r *ScheduleRepo) ClaimPending(ctx context.Context, accountID, schoolTaskID
 // 放过去会让行回到可认领态、破坏 CAS 语义。
 // 摘要经掩码后才允许入库（调用方负责；本层不二次校验形状）。
 // 词表形状由库层 ENUM 兜底；非法值报 validation。
-func (r *ScheduleRepo) Finish(ctx context.Context, accountID, schoolTaskID, day string, state corestatus.TaskState, result string, claimSeq int, now time.Time) error {
+// clearSubmitUnconfirmed 为真时同一条 UPDATE 清掉未确认标记（确认成功等
+// 明确结论）：清除与终态同存亡，不留「已成功但标记还在」或「已清但未落库」。
+func (r *ScheduleRepo) Finish(ctx context.Context, accountID, schoolTaskID, day string, state corestatus.TaskState, result string, claimSeq int, now time.Time, clearSubmitUnconfirmed bool) error {
 	if !state.Terminal() {
 		return validationError("finish requires a terminal state: " + string(state))
 	}
 	ct, err := r.db.q(ctx).Exec(ctx,
-		`UPDATE sign_tasks SET state = $4, result = $5, attempts = attempts + 1, lease_expires_at = NULL
+		`UPDATE sign_tasks SET state = $4, result = $5, attempts = attempts + 1, lease_expires_at = NULL,
+		        submit_unconfirmed_at = CASE WHEN $7 THEN NULL ELSE submit_unconfirmed_at END
 		 WHERE account_id = $1::uuid AND school_task_id = $2::uuid AND day = $3
 		   AND state = 'running' AND claim_seq = $6`,
-		accountID, schoolTaskID, day, string(state), result, claimSeq)
+		accountID, schoolTaskID, day, string(state), result, claimSeq, clearSubmitUnconfirmed)
 	if err != nil {
 		return mapError(err)
 	}
@@ -250,17 +254,21 @@ func (r *ScheduleRepo) Finish(ctx context.Context, accountID, schoolTaskID, day 
 //   - 审计必须同事务：审计失败则任务与账号一并回滚，结算重试时不漏状态。
 //
 // schoolID 取自任务行（worker 认领时带回），审计据此落院校面。
-func (r *ScheduleRepo) FinishCredentialInvalid(ctx context.Context, schoolID, accountID, schoolTaskID, day string, claimSeq int, now time.Time) error {
+// taskResult 是任务行落库的失败结果词：正常凭据错为 credential_invalid；
+// 带未确认提交标记时由调用方改传 submit_unconfirmed（标记保留为事实）。
+// clearSubmitUnconfirmed 同 Finish：与结算同一语句清标记。
+func (r *ScheduleRepo) FinishCredentialInvalid(ctx context.Context, schoolID, accountID, schoolTaskID, day, taskResult string, claimSeq int, now time.Time, clearSubmitUnconfirmed bool) error {
 	if r.audits == nil {
 		return ErrScheduleAuditMissing
 	}
 	return r.db.InTx(ctx, func(ctx context.Context) error {
 		q := r.db.q(ctx)
 		ct, err := q.Exec(ctx,
-			`UPDATE sign_tasks SET state = $4, result = $5, attempts = attempts + 1, lease_expires_at = NULL
+			`UPDATE sign_tasks SET state = $4, result = $5, attempts = attempts + 1, lease_expires_at = NULL,
+			        submit_unconfirmed_at = CASE WHEN $7 THEN NULL ELSE submit_unconfirmed_at END
 			 WHERE account_id = $1::uuid AND school_task_id = $2::uuid AND day = $3
 			   AND state = 'running' AND claim_seq = $6`,
-			accountID, schoolTaskID, day, string(corestatus.TaskFailed), credentialInvalidResult, claimSeq)
+			accountID, schoolTaskID, day, string(corestatus.TaskFailed), taskResult, claimSeq, clearSubmitUnconfirmed)
 		if err != nil {
 			return mapError(err)
 		}
@@ -373,18 +381,24 @@ func (r *ScheduleRepo) SkipPlanRows(ctx context.Context, schoolTaskID, day strin
 	return ct.RowsAffected(), nil
 }
 
-// ReviveCapacityReleased 把当日该任务被容量释放的 skipped 行翻回 pending。
-// 只认 result='capacity_released' 的等值匹配：window_closed 等其他
-// skipped 结论绝不复活。result 清空（列定义 NOT NULL DEFAULT 空串，
-// 空串即「无结果」，与 Rearm 同口径），否则管理面会把复活行显示成
-// capacity_released。run_at 暂留，调用方随后统一重排（H1/N3）。
-func (r *ScheduleRepo) ReviveCapacityReleased(ctx context.Context, schoolTaskID, day string) (int64, error) {
+// ReviveCapacityReleased 把当日该任务被容量释放、且仍在本次计划名单里的
+// skipped 行翻回 pending。只认 result='capacity_released' 的等值匹配：
+// window_closed 等其他 skipped 结论绝不复活。accountIDs 为空（停校/无账号）
+// 时零复活：旧释放行留在 skipped，不会被 ClaimDue 重新认领。
+// result 清空（列定义 NOT NULL DEFAULT 空串，空串即「无结果」，与 Rearm
+// 同口径），否则管理面会把复活行显示成 capacity_released。run_at 暂留，
+// 调用方随后统一重排（H1/N3）。
+func (r *ScheduleRepo) ReviveCapacityReleased(ctx context.Context, schoolTaskID, day string, accountIDs []string) (int64, error) {
+	if len(accountIDs) == 0 {
+		return 0, nil
+	}
 	ct, err := r.db.q(ctx).Exec(ctx,
 		`UPDATE sign_tasks SET state = 'pending', result = '', claimed_at = NULL,
 		        lease_expires_at = NULL
 		 WHERE school_task_id = $1::uuid AND day = $2::date
-		   AND state = 'skipped' AND result = 'capacity_released'`,
-		schoolTaskID, day)
+		   AND state = 'skipped' AND result = 'capacity_released'
+		   AND account_id = ANY($3::uuid[])`,
+		schoolTaskID, day, accountIDs)
 	if err != nil {
 		return 0, mapError(err)
 	}
@@ -578,7 +592,7 @@ func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, 
 		           (SELECT st.school_id::text FROM school_tasks st WHERE st.id = t.school_task_id),
 		           t.day::text, t.run_at, t.state::text, t.attempts, t.claim_seq,
 		           (SELECT a.owner_user_id::text FROM accounts a WHERE a.id = t.account_id),
-		           t.result, t.lease_expires_at`,
+		           t.result, t.lease_expires_at, t.submit_unconfirmed_at`,
 		now, limit, r.lease.Seconds(), day)
 	if err != nil {
 		return nil, mapError(err)
@@ -587,9 +601,11 @@ func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, 
 	var out []coreschedule.TaskRow
 	for rows.Next() {
 		var t coreschedule.TaskRow
-		if err := rows.Scan(&t.ID, &t.AccountID, &t.SchoolTaskID, &t.SchoolID, &t.Day, &t.RunAt, &t.State, &t.Attempts, &t.ClaimSeq, &t.OwnerUserID, &t.Result, &t.LeaseExpiresAt); err != nil {
+		var submitUnconfirmed pgtype.Timestamptz
+		if err := rows.Scan(&t.ID, &t.AccountID, &t.SchoolTaskID, &t.SchoolID, &t.Day, &t.RunAt, &t.State, &t.Attempts, &t.ClaimSeq, &t.OwnerUserID, &t.Result, &t.LeaseExpiresAt, &submitUnconfirmed); err != nil {
 			return nil, mapError(err)
 		}
+		t.SubmitUnconfirmedAt = timePtr(submitUnconfirmed)
 		out = append(out, t)
 	}
 	return out, mapError(rows.Err())
@@ -602,12 +618,15 @@ func (r *ScheduleRepo) ClaimDue(ctx context.Context, now time.Time, day string, 
 // 只真正打过一次平台就被判 failed。
 //
 // result 写的是内部等待原因（wait_*），不是 signing 结论词。
-func (r *ScheduleRepo) RequeueWait(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int) error {
+// clearSubmitUnconfirmed 为真时同一语句清掉未确认标记（仅明确结论/未发出
+// 请求的路径传 true；带标记的等待必须保留）。
+func (r *ScheduleRepo) RequeueWait(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int, clearSubmitUnconfirmed bool) error {
 	ct, err := r.db.q(ctx).Exec(ctx,
 		`UPDATE sign_tasks SET state = 'pending', run_at = $2, result = $3,
-		        claimed_at = NULL, lease_expires_at = NULL
+		        claimed_at = NULL, lease_expires_at = NULL,
+		        submit_unconfirmed_at = CASE WHEN $5 THEN NULL ELSE submit_unconfirmed_at END
 		 WHERE id = $1::uuid AND state = 'running' AND claim_seq = $4`,
-		taskID, runAt, result, claimSeq)
+		taskID, runAt, result, claimSeq, clearSubmitUnconfirmed)
 	if err != nil {
 		return mapError(err)
 	}
@@ -619,12 +638,32 @@ func (r *ScheduleRepo) RequeueWait(ctx context.Context, taskID string, runAt tim
 
 // RequeueRetry 是业务失败后的退避：退回 pending、移到新落点、**计一次尝试**。
 // 预算比较在 app 层（core/retry），这里只负责如实记账。
-func (r *ScheduleRepo) RequeueRetry(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int) error {
+// clearSubmitUnconfirmed 同 RequeueWait。
+func (r *ScheduleRepo) RequeueRetry(ctx context.Context, taskID string, runAt time.Time, result string, claimSeq int, clearSubmitUnconfirmed bool) error {
 	ct, err := r.db.q(ctx).Exec(ctx,
 		`UPDATE sign_tasks SET state = 'pending', run_at = $2, result = $3,
-		        attempts = attempts + 1, claimed_at = NULL, lease_expires_at = NULL
+		        attempts = attempts + 1, claimed_at = NULL, lease_expires_at = NULL,
+		        submit_unconfirmed_at = CASE WHEN $5 THEN NULL ELSE submit_unconfirmed_at END
 		 WHERE id = $1::uuid AND state = 'running' AND claim_seq = $4`,
-		taskID, runAt, result, claimSeq)
+		taskID, runAt, result, claimSeq, clearSubmitUnconfirmed)
+	if err != nil {
+		return mapError(err)
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrScheduleConflict
+	}
+	return nil
+}
+
+// MarkSubmitUnconfirmed 以 claim_seq 栅栏写入提交未确认时刻。
+// 只更新仍归本次认领持有的行；0 行报 ErrScheduleConflict（认领已丢）。
+// 每次调用把时刻更新为本次提交前时刻：重发前的二次写入重置冷却起点，
+// 语义是"最近一次提交结果未确认"。
+func (r *ScheduleRepo) MarkSubmitUnconfirmed(ctx context.Context, taskID string, claimSeq int, at time.Time) error {
+	ct, err := r.db.q(ctx).Exec(ctx,
+		`UPDATE sign_tasks SET submit_unconfirmed_at = $3
+		 WHERE id = $1::uuid AND state = 'running' AND claim_seq = $2`,
+		taskID, claimSeq, at)
 	if err != nil {
 		return mapError(err)
 	}
@@ -819,7 +858,28 @@ func (r *ScheduleRepo) ResetRunning(ctx context.Context, now time.Time) (int64, 
 		if err != nil {
 			return mapError(err)
 		}
-		n = ct.RowsAffected()
+		count := ct.RowsAffected()
+		if count > 0 {
+			if r.audits == nil {
+				return ErrScheduleAuditMissing
+			}
+			// 一次启动回收一条汇总审计：跨校动作不挂单一学校/任务。
+			if _, err := r.audits.Append(ctx, coreaudit.Entry{
+				TS:         now.UTC(),
+				ActorLabel: "engine",
+				Action:     coreaudit.ActionTaskStartupReclaim,
+				TargetType: "engine",
+				TargetID:   "reset_running",
+				Detail: map[string]any{
+					"count":     count,
+					"grace_sec": int64(r.reclaimGrace.Seconds()),
+					"reason":    "startup_reset",
+				},
+			}); err != nil {
+				return err
+			}
+		}
+		n = count
 		return nil
 	})
 	return n, err
@@ -835,6 +895,7 @@ const ResetRunningLockKey int64 = 0x79696261
 func (r *ScheduleRepo) EnsureTask(ctx context.Context, accountID, schoolTaskID, day string, runAt time.Time) (coreschedule.TaskRow, bool, error) {
 	var t coreschedule.TaskRow
 	var created bool
+	var submitUnconfirmed pgtype.Timestamptz
 	err := r.db.q(ctx).QueryRow(ctx,
 		`INSERT INTO sign_tasks (account_id, school_task_id, day, run_at)
 		 VALUES ($1::uuid, $2::uuid, $3, $4)
@@ -843,12 +904,13 @@ func (r *ScheduleRepo) EnsureTask(ctx context.Context, accountID, schoolTaskID, 
 		           (SELECT st.school_id::text FROM school_tasks st WHERE st.id = sign_tasks.school_task_id),
 		           day::text, run_at, state::text, attempts,
 		           (SELECT a.owner_user_id::text FROM accounts a WHERE a.id = sign_tasks.account_id),
-		           result, (xmax = 0) AS created`,
+		           result, submit_unconfirmed_at, (xmax = 0) AS created`,
 		accountID, schoolTaskID, day, runAt).
-		Scan(&t.ID, &t.AccountID, &t.SchoolTaskID, &t.SchoolID, &t.Day, &t.RunAt, &t.State, &t.Attempts, &t.OwnerUserID, &t.Result, &created)
+		Scan(&t.ID, &t.AccountID, &t.SchoolTaskID, &t.SchoolID, &t.Day, &t.RunAt, &t.State, &t.Attempts, &t.OwnerUserID, &t.Result, &submitUnconfirmed, &created)
 	if err != nil {
 		return coreschedule.TaskRow{}, false, mapInsertForeignKey(err)
 	}
+	t.SubmitUnconfirmedAt = timePtr(submitUnconfirmed)
 	return t, created, nil
 }
 

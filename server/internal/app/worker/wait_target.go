@@ -58,16 +58,16 @@ func waitTargetRescanCount(result string) int {
 // 已排满 K 次或窗口尾放不下下一跳（NextDelay 的既有判据）时落
 // skipped(no_target) 终态——词与 State 2 的明确结论一致：对账面它仍是
 // 「当日没有可签目标」。否则按第 N+1 档退避重排，等待词计数加一。
-func (s *Service) waitTarget(ctx context.Context, task corescheduleTask, win corewindow.Window, now time.Time) error {
+func (s *Service) waitTarget(ctx context.Context, task corescheduleTask, win corewindow.Window, now time.Time, clearMarker bool) error {
 	n := waitTargetRescanCount(task.Result)
 	if n >= waitTargetRescans {
-		return s.finish(ctx, task, corestatus.TaskSkipped, string(contract.OutcomeNoTarget))
+		return s.finish(ctx, task, corestatus.TaskSkipped, string(contract.OutcomeNoTarget), clearMarker)
 	}
 	delay, ok := coreretry.NextDelay(
 		coreretry.Policy{After: waitTargetBase},
 		n+1, coreretry.Window{End: win.End}, now)
 	if !ok {
-		return s.finish(ctx, task, corestatus.TaskSkipped, string(contract.OutcomeNoTarget))
+		return s.finish(ctx, task, corestatus.TaskSkipped, string(contract.OutcomeNoTarget), clearMarker)
 	}
-	return s.requeueWait(ctx, task, now.Add(delay), fmt.Sprintf("%s:%d", waitTarget, n+1))
+	return s.requeueWait(ctx, task, now.Add(delay), fmt.Sprintf("%s:%d", waitTarget, n+1), clearMarker)
 }

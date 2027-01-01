@@ -127,6 +127,9 @@ type Config struct {
 	// 0 表示按租约派生（装配层取 0.8×TaskLease）；显式值必须小于 TaskLease，
 	// 否则预算还没到期租约就先失效，回收器会在持有者仍活着时把行放回队列。
 	AttemptBudget time.Duration
+	// SubmitReconcileCooldown 是未确认提交的对账冷却：发现面显示未签后
+	// 至少等待这么久才允许重发一次（YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC）。
+	SubmitReconcileCooldown time.Duration
 
 	// PhotoDir 是图片 blob 存储根目录。
 	PhotoDir string
@@ -400,17 +403,19 @@ var (
 	// 一次尝试的总截止时间：0 表示按 0.8×租约派生（见 assembly.workerAttemptBudget），
 	// 不是"不设限"——派生值永远小于租约，这是默认开启的行为收紧。
 	keyAttemptBudgetSec = intKey{"YIBAN_ATTEMPT_BUDGET_SEC", 0, 0, 3600}
-	keyEgressRate       = floatKey{"YIBAN_EGRESS_RATE", corerate.DefaultRate, corerate.RateMin, corerate.RateMax}
-	keyAllowTimePref    = boolKey{"YIBAN_ALLOW_TIME_PREF", false}
-	keyHTTPAddr         = stringKey{"YIBAN_HTTP_ADDR", DefaultHTTPAddr}
-	keyEdgeMode         = enumKey{"YIBAN_EDGE_MODE", coreedge.ModeAuto, coreedge.Modes()}
-	keyTimezone         = stringKey{"YIBAN_TZ", DefaultTimezone}
-	keyPhotoDir         = stringKey{"YIBAN_PHOTO_DIR", DefaultPhotoDir}
-	keyAuditAnchorFile  = stringKey{"YIBAN_AUDIT_ANCHOR_FILE", ""}
-	keyPhotoCropEnabled = boolKey{"YIBAN_PHOTO_CROP_ENABLE", false}
-	keyUIDir            = stringKey{"YIBAN_UI_DIR", ""}
-	keyDocsDir          = stringKey{"YIBAN_DOCS_DIR", ""}
-	keyDatabaseURL      = stringKey{"YIBAN_DATABASE_URL", ""}
+	// 未确认提交的对账冷却：发现未签且未到冷却则只等待不重发。
+	keySubmitReconcileCooldownSec = intKey{"YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC", 60, 0, 3600}
+	keyEgressRate                 = floatKey{"YIBAN_EGRESS_RATE", corerate.DefaultRate, corerate.RateMin, corerate.RateMax}
+	keyAllowTimePref              = boolKey{"YIBAN_ALLOW_TIME_PREF", false}
+	keyHTTPAddr                   = stringKey{"YIBAN_HTTP_ADDR", DefaultHTTPAddr}
+	keyEdgeMode                   = enumKey{"YIBAN_EDGE_MODE", coreedge.ModeAuto, coreedge.Modes()}
+	keyTimezone                   = stringKey{"YIBAN_TZ", DefaultTimezone}
+	keyPhotoDir                   = stringKey{"YIBAN_PHOTO_DIR", DefaultPhotoDir}
+	keyAuditAnchorFile            = stringKey{"YIBAN_AUDIT_ANCHOR_FILE", ""}
+	keyPhotoCropEnabled           = boolKey{"YIBAN_PHOTO_CROP_ENABLE", false}
+	keyUIDir                      = stringKey{"YIBAN_UI_DIR", ""}
+	keyDocsDir                    = stringKey{"YIBAN_DOCS_DIR", ""}
+	keyDatabaseURL                = stringKey{"YIBAN_DATABASE_URL", ""}
 
 	keyResetMailEnabled = boolKey{"YIBAN_RESET_MAIL_ENABLE", false}
 	keyMailHost         = stringKey{"YIBAN_MAIL_SMTP_HOST", "smtp.qq.com"}
@@ -475,6 +480,7 @@ func configSpecs() []keySpec {
 		keyTaskLeaseSec.spec(),
 		keyReclaimGraceSec.spec(),
 		keyAttemptBudgetSec.spec(),
+		keySubmitReconcileCooldownSec.spec(),
 		keyEgressRate.spec(),
 		keyAllowTimePref.spec(),
 		keyHTTPAddr.spec(),
@@ -664,6 +670,11 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, fmt.Errorf("config: YIBAN_ATTEMPT_BUDGET_SEC (%ds) must be less than YIBAN_TASK_LEASE_SEC (%ds)",
 			int(cfg.AttemptBudget.Seconds()), int(cfg.TaskLease.Seconds()))
 	}
+	reconcileCooldown, err := keySubmitReconcileCooldownSec.read(src)
+	if err != nil {
+		return nil, err
+	}
+	cfg.SubmitReconcileCooldown = time.Duration(reconcileCooldown) * time.Second
 
 	if cfg.RateLimitEnabled, err = keyRateLimitEnabled.read(src); err != nil {
 		return nil, err

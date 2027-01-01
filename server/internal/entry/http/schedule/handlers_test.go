@@ -478,6 +478,12 @@ func TestPlanBuilds(t *testing.T) {
 		planner.lastInput.SchoolTaskID != "t1" {
 		t.Fatalf("输入 = %+v", planner.lastInput)
 	}
+	wantActor := appaudit.NewActor(coreauth.User{
+		ID: "u1", Email: "boss@example.com", Role: coreauth.RoleMaster, Status: coreauth.StatusActive,
+	})
+	if planner.lastInput.Actor != wantActor {
+		t.Fatalf("Actor = %+v, want %+v（手动建计划审计归因到会话主体）", planner.lastInput.Actor, wantActor)
+	}
 	var body oapi.SchedulePlan
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)

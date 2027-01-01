@@ -338,6 +338,39 @@ var migrationDownCases = map[int64]migrationDownCase{
 			}
 		},
 	},
+	36: {
+		name: "sign_tasks_submit_unconfirmed",
+		seed: func(m *migrationDownEnv) {
+			// 非空合成数据：未确认提交时刻必须能被写入，Down 只删列不删行。
+			m.exec(`INSERT INTO users (email, password_hash) VALUES ('mig-down-36@example.com', 'argon2id$test')`)
+			m.exec(`INSERT INTO schools (code, name) VALUES ('mig-down-36', 'Migration Down 36')`)
+			m.exec(`INSERT INTO school_tasks (school_id, name) VALUES ((SELECT id FROM schools WHERE code = 'mig-down-36'), 'mig-task-36')`)
+			m.exec(`INSERT INTO accounts (school_id, owner_user_id, phone)
+			        SELECT s.id, u.id, '13900000036'
+			        FROM schools s, users u WHERE s.code = 'mig-down-36' AND u.email = 'mig-down-36@example.com'`)
+			m.exec(`INSERT INTO sign_tasks (account_id, school_task_id, day, run_at, state, result, submit_unconfirmed_at)
+			        SELECT a.id, t.id, DATE '2026-10-29', TIMESTAMPTZ '2026-10-29 08:00:00+00', 'failed', 'submit_unconfirmed',
+			               TIMESTAMPTZ '2026-10-29 07:59:30+00'
+			        FROM accounts a
+			        JOIN school_tasks t ON t.school_id = a.school_id
+			        WHERE a.phone = '13900000036'`)
+		},
+		wantDown: func(m *migrationDownEnv) {
+			m.wantColumn("sign_tasks", "submit_unconfirmed_at", false)
+			if got := m.scalarInt("SELECT count(*) FROM sign_tasks WHERE result = 'submit_unconfirmed'"); got != 1 {
+				m.t.Fatalf("sign_tasks rows after Down = %d, want the seed row kept", got)
+			}
+		},
+		wantUp: func(m *migrationDownEnv) {
+			m.wantColumn("sign_tasks", "submit_unconfirmed_at", true)
+			// 重新 Up 后存量行按可空列默认落 NULL：没有未确认提交。
+			if got := m.scalarInt(
+				`SELECT count(*) FROM sign_tasks
+				  WHERE result = 'submit_unconfirmed' AND submit_unconfirmed_at IS NULL`); got != 1 {
+				m.t.Fatalf("submit_unconfirmed_at after re-Up not NULL on existing row: %d", got)
+			}
+		},
+	},
 }
 
 // TestMigrationDownIsExecutable 在真库上执行每个已登记的 Down。

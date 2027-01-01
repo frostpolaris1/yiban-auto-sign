@@ -217,12 +217,17 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	winStart := dayStart.Add(30 * time.Minute)
 	winEnd := winStart.Add(80 * time.Minute) // 80 分钟窗口是设计不变量
 
+	audits, err := pg.NewAuditRepo(db, []byte("bench-audit-key-0123456789abcdef"))
+	if err != nil {
+		return res, fmt.Errorf("bench: audit repo: %w", err)
+	}
 	svc, err := appschedule.NewService(appschedule.Deps{
 		Windows:  sched,
 		Plans:    sched,
 		Accounts: sched,
 		Discover: fixedWindow{start: winStart, end: winEnd},
 		Tx:       db,
+		Audit:    audits,
 	})
 	if err != nil {
 		return res, fmt.Errorf("bench: build schedule service: %w", err)
