@@ -58,7 +58,7 @@
     "type": "string",
     "default": null,
     "group": ["部署"],
-    "doc": "凭据加密钥（标准 base64 的 32 字节）：AES-256-GCM。必填，缺失即启动错误；轮换走 kid 重加密",
+    "doc": "凭据加密钥（标准 base64 的 32 字节）：AES-256-GCM。必填，缺失即启动错误；当前为单密钥，不支持轮换：更换密钥会使已存凭据全部不可解密（多 kid 重加密未实现）",
     "sensitive": true,
     "scope": "server"
   },

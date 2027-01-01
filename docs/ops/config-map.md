@@ -56,7 +56,7 @@
 
 - `YIBAN_DATABASE_URL`（含口令）
 - `YIBAN_HASH_PEPPER`（摘要与审计链；轮换会让审计链断）
-- `YIBAN_CREDENTIAL_KEY`（32 字节；轮换会让既有凭据密文无法解密）
+- `YIBAN_CREDENTIAL_KEY`（32 字节；单密钥，不支持轮换：更换会让既有凭据与 SMTP 口令密文全部不可解密，多 kid 重加密未实现）
 - `YIBAN_MAIL_USER`、`YIBAN_MAIL_PASS`、`YIBAN_MAIL_FROM`
   （`YIBAN_RESET_MAIL_ENABLE` 打开时；发件账号、授权码与发件地址）
 - `YIBAN_TURNSTILE_SECRET`（公开注册人机验证；不进日志、审计与错误文本）

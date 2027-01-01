@@ -580,7 +580,7 @@ func checkKeyState(fsys FileSystem, opts Options, credentialFP string, credentia
 	}
 	if len(changed) > 0 {
 		return fail(nameKeysState, strings.Join(changed, "；"),
-			"更新不改密钥：先确认轮换是否为有意操作；确认后重跑 selfcheck --record-keys")
+			"更新不改密钥：当前单密钥、不支持轮换；凭据钥变更会使已存凭据全部不可解密（pepper 变更会使审计链不可校验）。先恢复记录对应的原值")
 	}
 	recordedAt := st.RecordedAt
 	if recordedAt == "" {
