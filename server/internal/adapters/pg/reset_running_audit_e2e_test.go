@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
+	corestatus "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/status"
 )
 
 func TestResetRunningAppendsSummaryAudit(t *testing.T) {
@@ -61,7 +62,7 @@ func TestResetRunningRequiresAuditForReclaimedRows(t *testing.T) {
 	if _, err := repo.ResetRunning(e.ctx, now); err == nil {
 		t.Fatal("无审计仓储时回收有行必须失败（fail-closed）")
 	}
-	if got := e.taskState(rowID); got != "running" {
+	if got := e.taskState(rowID); got != string(corestatus.TaskRunning) {
 		t.Fatalf("失败后 state = %q, want still running（事务回滚）", got)
 	}
 }

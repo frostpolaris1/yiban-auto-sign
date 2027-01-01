@@ -10,12 +10,12 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	appaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/audit"
 	appegress "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/egress"
@@ -106,7 +106,8 @@ func (s *srSigner) calls() int {
 }
 
 func TestSubmitUnconfirmedSurvivesLeaseRecoveryAndReconciles(t *testing.T) {
-	base := strings.TrimSpace(os.Getenv(authDSNEnv))
+	base, _ := config.Env{}.Lookup(authDSNEnv)
+	base = strings.TrimSpace(base)
 	if base == "" {
 		t.Skip("SKIP: " + authDSNEnv + " is not set. Submit-reconcile e2e did NOT run.")
 	}
