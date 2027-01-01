@@ -55,6 +55,7 @@ const (
 	waitWindowOpen     = "wait_window_open"    // 窗口未开（已知窗口，退回起点）
 	waitWindowMissing  = "wait_window_missing" // 当日窗口尚未发现（定时再看）
 	waitRate           = "wait_rate"           // 出口限速未放行
+	waitSubmitConfirm  = "wait_submit_confirm" // 提交结果未确认，等待对账
 	waitEgress         = "wait_egress"         // 出口不可用（无可用出口或分配失败）
 	waitBatchAborted   = "wait_batch_aborted"  // 本行前置步骤遇基础设施失败，退回队列
 	waitLeaseSpent     = "wait_lease_spent"    // 认领租约已被前置阶段耗尽，未发平台请求
@@ -367,6 +368,13 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 	targets, err := s.deps.Signer.DiscoverTargets(attemptCtx, contract.DiscoverRequest{
 		Account: ref, Credential: cred,
 	})
+	if task.Result == waitSubmitConfirm {
+		// 提交结果未确认时，发现面的可重试/原始错误与发现成功都不能当作新结论：
+		// 继续按 unknown 走既有预算，避免把未确认提交降级成可重新提交。
+		if outcome, _, ok := outcomeOf(err); !ok || ambiguousReconcileOutcome(outcome) {
+			return false, s.settleSubmitUnknown(ctx, task, win, stageDiscovery, attemptStart)
+		}
+	}
 	if err != nil {
 		// 业务结论优先于预算判定：提供方已经给出 challenge/凭据错时，
 		// 不能因为同一时刻预算到期就降级成 transient——那会把确定的
@@ -467,6 +475,12 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 		Image:    image,
 	})
 	if err != nil {
+		if errors.Is(err, contract.ErrSubmitUnconfirmed) {
+			// 只有提供方显式标记的实际 POST 结果不明才进入对账等待：
+			// Sign 原生错误（含登录失败）不在此列。
+			task.Result = waitSubmitConfirm
+			return true, s.settleSubmitUnknown(ctx, task, win, stageSubmit, attemptStart)
+		}
 		// 同发现面：业务结论优先，预算到期只兜没有结论的错误。
 		if outcome, reason, ok := outcomeOf(err); ok {
 			s.logOutcome(ctx, task, stageSubmit, outcome, reason)
@@ -482,6 +496,24 @@ func (s *Service) execute(ctx context.Context, task corescheduleTask) (bool, err
 	}
 	s.logOutcome(ctx, task, stageSubmit, result.Outcome, result.Message)
 	return true, s.settleOutcome(ctx, task, win, result.Outcome, result.Message, s.deps.Clock.Now().Sub(attemptStart), result.Retry)
+}
+
+// settleSubmitUnknown 把未确认的提交（或其后的对账等待）按 unknown 结算。
+// 原因留空：调用方错误可能含原生传输细节，不得写入日志。
+func (s *Service) settleSubmitUnknown(ctx context.Context, task corescheduleTask, win corewindow.Window, stage string, attemptStart time.Time) error {
+	s.logOutcome(ctx, task, stage, contract.OutcomeUnknown, "")
+	return s.settleOutcome(ctx, task, win, contract.OutcomeUnknown, "", s.deps.Clock.Now().Sub(attemptStart), contract.RetryAdvice{})
+}
+
+// ambiguousReconcileOutcome 报告发现面结论在提交对账期间是否应降为 unknown。
+func ambiguousReconcileOutcome(outcome contract.Outcome) bool {
+	switch outcome {
+	case contract.OutcomeTransient, contract.OutcomePendingUpstream,
+		contract.OutcomeUnknown, contract.OutcomeNoPosition:
+		return true
+	default:
+		return false
+	}
 }
 
 // observeSettle 把一次结算结论交给观测端口。未装配端口即返回：
@@ -586,6 +618,9 @@ func (s *Service) finishFailed(ctx context.Context, task corescheduleTask, outco
 // requeueWait 是等待型重排：成功后发 task.progress。
 // attempt 口径 = 落库后的 sign_tasks.attempts；等待不计尝试。
 func (s *Service) requeueWait(ctx context.Context, task corescheduleTask, runAt time.Time, result string) error {
+	if task.Result == waitSubmitConfirm {
+		result = waitSubmitConfirm
+	}
 	ctx, cancel := settlementContext(ctx)
 	defer cancel()
 	if err := s.deps.Store.RequeueWait(ctx, task.ID, runAt, result, task.ClaimSeq); err != nil {
@@ -598,6 +633,9 @@ func (s *Service) requeueWait(ctx context.Context, task corescheduleTask, runAt 
 // requeueRetry 是业务退避重排：成功后发 task.progress。
 // RequeueRetry 计一次尝试，故 attempt 为已消耗数加一。
 func (s *Service) requeueRetry(ctx context.Context, task corescheduleTask, runAt time.Time, result string) error {
+	if task.Result == waitSubmitConfirm {
+		result = waitSubmitConfirm
+	}
 	ctx, cancel := settlementContext(ctx)
 	defer cancel()
 	if err := s.deps.Store.RequeueRetry(ctx, task.ID, runAt, result, task.ClaimSeq); err != nil {

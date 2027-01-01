@@ -24,6 +24,7 @@ package contract
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -230,6 +231,11 @@ func (o Outcome) Valid() bool {
 		return false
 	}
 }
+
+// ErrSubmitUnconfirmed marks a submit whose outcome may be unknown.
+// Providers join this sentinel with the native error only for an actual
+// ambiguous POST; raw Sign errors (including login failures) must not join it.
+var ErrSubmitUnconfirmed = errors.New("provider: submit outcome unconfirmed")
 
 // OutcomeError 把发现或校验的结论放进 error。
 //

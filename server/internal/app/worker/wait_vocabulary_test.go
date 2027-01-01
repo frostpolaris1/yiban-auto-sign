@@ -38,10 +38,10 @@ func TestWaitReasonVocabulary(t *testing.T) {
 			waits++
 		}
 	}
-	// 词表封闭：当前七条（新增 wait_lease_spent：前序已耗光租约，不发请求退回）。
+	// 词表封闭：当前八条（新增 wait_submit_confirm：提交结果未确认，等待对账）。
 	// 增删一条就要改这里的数字。
-	if waits != 7 {
-		t.Fatalf("扫描到 %d 条 wait_ 词，want 7（扫空或漏扫都不得当绿）", waits)
+	if waits != 8 {
+		t.Fatalf("扫描到 %d 条 wait_ 词，want 8（扫空或漏扫都不得当绿）", waits)
 	}
 }
 
