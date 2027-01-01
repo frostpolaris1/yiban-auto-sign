@@ -22,15 +22,7 @@ export function DashboardPage() {
 
   return (
     <>
-      <PageHeader
-        eyebrow="今日 · 总览"
-        title={
-          <>
-            签到运行 <span className="accent">总览</span>
-          </>
-        }
-        subtitle="今日签到终态、任务容量水位与 30 天趋势总览。"
-      />
+      <PageHeader title="签到运行总览" />
 
       {role === null ? null : <DashboardView role={role} />}
     </>
