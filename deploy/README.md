@@ -773,7 +773,7 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 | `YIBAN_UI_DIR` | 前端产物目录（含 `index.html`） | 空：只提供 API |
 | `YIBAN_DOCS_DIR` | 合规文档目录（`CHANGELOG.md`、`USER_AGREEMENT.md`、`PRIVACY_POLICY.md`） | 空或文件缺失：`/api/changelog` 回「暂无更新日志」，`/terms` 与 `/privacy` 回占位页 |
 | `YIBAN_TRUSTED_PROXIES` | 可信代理 IP/CIDR，逗号分隔 | 空：不信任转发头（compose 默认 `172.16.0.0/12,127.0.0.1`） |
-| `YIBAN_METRICS_ALLOWED_CIDRS` | `/metrics` 应用层允许来源网段（逗号分隔 CIDR）；网段外一律 404，空=全部拒绝，非法值启动失败 | 回环 + RFC1918 + 链路本地 + ULA |
+| `YIBAN_METRICS_ALLOWED_CIDRS` | `/metrics` 应用层允许来源网段（逗号分隔 CIDR）；网段外一律 404；未设置用缺省，显式设为空/纯空白=全部拒绝；非法值启动失败 | 回环 + RFC1918 + 链路本地 + ULA |
 | `YIBAN_PHOTO_DIR` | 照片目录 | `data/photos` |
 | `YIBAN_AUDIT_ANCHOR_FILE` | 库外审计锚点文件（append-only，0600） | 空：巡检端点不做锚点比对 |
 | `YIBAN_TURNSTILE_MODE` / `_SITE_KEY` / `_SECRET` | 公开注册的人机验证（auto/off/log/on）；两把密钥成对设置，开启时 CSP 放开 Cloudflare 源 | `auto`：缺密钥即关闭 |

@@ -142,3 +142,28 @@ func TestMetricsAllowedCIDRsDefaults(t *testing.T) {
 		}
 	}
 }
+
+// 显式空白名单必须按 fail-closed 解释：设置但为空/纯空白 -> 空列表（全部拒绝）；
+// 仅「未设置」才回退缺省白名单。
+func TestMetricsAllowedCIDRsExplicitEmptyDoesNotFallBack(t *testing.T) {
+	for _, raw := range []string{"", "   ", "	"} {
+		src := baseSource()
+		src["YIBAN_METRICS_ALLOWED_CIDRS"] = raw
+		cfg, err := LoadFrom(src)
+		if err != nil {
+			t.Fatalf("LoadFrom(empty=%q): %v", raw, err)
+		}
+		if cfg.MetricsAllowedCIDRs != "" {
+			t.Fatalf("显式设置 YIBAN_METRICS_ALLOWED_CIDRS=%q 得 %q, want 空串（空白名单全部拒绝）",
+				raw, cfg.MetricsAllowedCIDRs)
+		}
+	}
+	// 未设置仍回退缺省白名单。
+	cfg, err := LoadFrom(baseSource())
+	if err != nil {
+		t.Fatalf("LoadFrom(unset): %v", err)
+	}
+	if cfg.MetricsAllowedCIDRs != DefaultMetricsAllowedCIDRs {
+		t.Fatalf("未设置得 %q, want 缺省 %q", cfg.MetricsAllowedCIDRs, DefaultMetricsAllowedCIDRs)
+	}
+}

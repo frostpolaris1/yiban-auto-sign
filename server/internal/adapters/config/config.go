@@ -171,7 +171,8 @@ type Config struct {
 	// 空表示不信任任何 X-Forwarded-For。
 	TrustedProxies string
 	// MetricsAllowedCIDRs 是 /metrics 允许来源网段（逗号分隔 CIDR）。
-	// 缺省为回环 + RFC1918 + 链路本地 + ULA；空串=全部拒绝（fail-closed）。
+	// 未设置时回退缺省（回环 + RFC1918 + 链路本地 + ULA）；
+	// 显式设置为空/纯空白时为空列表，语义是全部拒绝（fail-closed）。
 	MetricsAllowedCIDRs string
 	// KDFConcurrency 是口令哈希的进程级并发上限。
 	KDFConcurrency int
@@ -723,7 +724,15 @@ func LoadFrom(src Source) (*Config, error) {
 		return nil, err
 	}
 	cfg.TrustedProxies = strings.TrimSpace(keyTrustedProxies.read(src))
-	cfg.MetricsAllowedCIDRs = strings.TrimSpace(keyMetricsAllowedCIDRs.read(src))
+	// /metrics 白名单必须区分「未设置」与「显式设为空」：
+	// 通用 get() 把空串当作未设置并回退缺省，会让 `YIBAN_METRICS_ALLOWED_CIDRS=`
+	// 反而落到默认放行，与文档的 fail-closed 语义相反。只对本键按 Lookup
+	// 的存在性判定：未设置用名册缺省；已设置但为空/纯空白即空白名单（全部拒绝）。
+	if raw, ok := src.Lookup(keyMetricsAllowedCIDRs.key); ok {
+		cfg.MetricsAllowedCIDRs = strings.TrimSpace(raw)
+	} else {
+		cfg.MetricsAllowedCIDRs = keyMetricsAllowedCIDRs.fallback
+	}
 	if cfg.KDFConcurrency, err = keyKDFConcurrency.read(src); err != nil {
 		return nil, err
 	}
