@@ -227,18 +227,22 @@ func New(opts Options) (*gin.Engine, error) {
 	}
 
 	engine := gin.New()
-	if opts.Metrics != nil {
-		// /metrics 变体守卫放在链首：尾斜杠/多斜杠/编码变体直接 404，
-		// 不进入鉴权与指标处理器（也不依赖 Gin 的全局重定向行为）。
-		engine.Use(srv.metricsPathGuard())
-	}
-	engine.Use(
+	middlewares := []gin.HandlerFunc{
 		requestID(),
 		mergeListHeaders(),
 		bodyLimit(requestBodyLimit),
 		accessLog(logger, clk),
 		recoverPanic(logger),
 		securityHeaders(opts.Turnstile),
+	}
+	if opts.Metrics != nil {
+		// /metrics 变体守卫放在基础响应包装（请求 ID/访问日志/panic 恢复/
+		// 安全头）之后、来源解析/限流/鉴权之前：变体的 404 带同样的
+		// X-Request-Id、安全头、trace_id 与访问日志（与其它 404 同口径，
+		// 不借响应形状泄露端点存在性）；同时不消耗限流桶、不需要会话。
+		middlewares = append(middlewares, srv.metricsPathGuard())
+	}
+	middlewares = append(middlewares,
 		// 来源摘要在会话签发时读取；它不做任何判定。
 		srv.clientMeta(),
 		// 限流在解析会话之前：未认证洪水不得先付一次会话查询。
@@ -246,6 +250,7 @@ func New(opts Options) (*gin.Engine, error) {
 		srv.authenticate(),
 		srv.requireCSRF(),
 	)
+	engine.Use(middlewares...)
 	oapi.RegisterHandlersWithOptions(engine, srv, oapi.GinServerOptions{
 		ErrorHandler: func(c *gin.Context, err error, _ int) {
 			bindError(c, err)
@@ -263,8 +268,8 @@ func New(opts Options) (*gin.Engine, error) {
 	if opts.Metrics != nil {
 		engine.GET("/metrics", srv.metricsGuard(opts.Metrics))
 		// catch-all 接住 /metrics/ 与多斜杠变体，避免 Gin 按全局
-		// RedirectTrailingSlash 回 301；链首的 metricsPathGuard 命中
-		// 斜杠变体直接 404，/metrics/foo 子路径由终端处理器回 404。
+		// RedirectTrailingSlash 回 301；metricsPathGuard 命中斜杠变体
+		// 直接 404，/metrics/foo 子路径由终端处理器回 404。
 		engine.GET("/metrics/*rest", srv.metricsVariantNotFound)
 	}
 	engine.GET("/site-meta", srv.serveSiteMeta)

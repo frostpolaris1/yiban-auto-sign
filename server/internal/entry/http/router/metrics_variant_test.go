@@ -5,6 +5,8 @@ package router_test
 // 且放行来源访问正路径仍 200；其它路径的基线行为不被误伤。
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -98,5 +100,134 @@ func TestMetricsVariantGuardInactiveWithoutMetrics(t *testing.T) {
 	// 对照路径行为不变。
 	if rec := serveWithAddr(engine, http.MethodGet, "/healthz/", "", "127.0.0.1:47183"); rec.Code != http.StatusMovedPermanently {
 		t.Fatalf("/healthz/ status = %d, want 301", rec.Code)
+	}
+}
+
+// /metrics 路径变体的 404 必须与其它路径的 404 同口径：
+// 有 X-Request-Id、三项安全头、响应体 trace_id 非空且与头一致、写一条访问日志；
+// 否则公网仍可借响应形状差异识别 /metrics 端点。同时确认变体不消耗限流桶/不进入处理器。
+func TestMetricsVariant404MatchesOther404ResponseShape(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	allow := mustPrefixes(t, "127.0.0.0/8", "10.0.0.0/8")
+	var hits atomic.Int64
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("metrics-ok"))
+	})
+	var logs bytes.Buffer
+	engine, err := router.New(router.Options{
+		Sessions:     newStubIssuer(),
+		Logger:       slog.New(slog.NewTextHandler(&logs, nil)),
+		Metrics:      handler,
+		MetricsAllow: allow,
+	})
+	if err != nil {
+		t.Fatalf("router.New: %v", err)
+	}
+
+	type shape struct {
+		code            int
+		hasRequestID    bool
+		requestID       string
+		contentTypeOpts string
+		frameOptions    string
+		csp             string
+		referrerPolicy  string
+		traceID         string
+		traceMatchesID  bool
+		accessLogCount  int
+		accessLogStatus string
+	}
+	capture := func(target string) shape {
+		t.Helper()
+		logs.Reset()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = "127.0.0.1:47183"
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		var env struct {
+			Error struct {
+				Code    string `json:"code"`
+				TraceID string `json:"trace_id"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("%s body 不是 JSON 信封: %v; body=%q", target, err, rec.Body.String())
+		}
+		reqID := rec.Header().Get("X-Request-Id")
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		accessCount := 0
+		accessStatus := ""
+		for _, line := range lines {
+			if strings.Contains(line, `msg="http request"`) {
+				accessCount++
+				if strings.Contains(line, "status=404") {
+					accessStatus = "404"
+				}
+			}
+		}
+		return shape{
+			code:            rec.Code,
+			hasRequestID:    reqID != "",
+			requestID:       reqID,
+			contentTypeOpts: rec.Header().Get("X-Content-Type-Options"),
+			frameOptions:    rec.Header().Get("X-Frame-Options"),
+			csp:             rec.Header().Get("Content-Security-Policy"),
+			referrerPolicy:  rec.Header().Get("Referrer-Policy"),
+			traceID:         env.Error.TraceID,
+			traceMatchesID:  env.Error.TraceID != "" && env.Error.TraceID == reqID,
+			accessLogCount:  accessCount,
+			accessLogStatus: accessStatus,
+		}
+	}
+
+	control := capture("/foo//")
+	if control.code != http.StatusNotFound {
+		t.Fatalf("对照 /foo// status = %d, want 404", control.code)
+	}
+	// 对照本身必须具备完整响应形状（证明比较基线不是空的）。
+	if !control.hasRequestID || control.contentTypeOpts != "nosniff" ||
+		control.frameOptions != "DENY" || control.csp == "" || control.referrerPolicy != "no-referrer" ||
+		!control.traceMatchesID || control.accessLogCount != 1 || control.accessLogStatus != "404" {
+		t.Fatalf("对照 /foo// 响应形状不完整: %+v", control)
+	}
+
+	targets := []string{"/metrics/", "/metrics//", "/metrics%2F%2F", "/%6dmetrics//", "/metrics/foo"}
+	for _, target := range targets {
+		got := capture(target)
+		if got.code != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404", target, got.code)
+		}
+		if !got.hasRequestID {
+			t.Errorf("%s 缺 X-Request-Id", target)
+		}
+		if got.contentTypeOpts != control.contentTypeOpts || got.frameOptions != control.frameOptions ||
+			got.csp != control.csp || got.referrerPolicy != control.referrerPolicy {
+			t.Errorf("%s 安全头与 /foo// 不一致: got=%+v control=%+v", target, got, control)
+		}
+		if !got.traceMatchesID {
+			t.Errorf("%s trace_id=%q 与 X-Request-Id=%q 不一致或为空", target, got.traceID, got.requestID)
+		}
+		if got.accessLogCount != 1 || got.accessLogStatus != "404" {
+			t.Errorf("%s 访问日志 = count %d status %q, want 1 条 status=404（日志: %s）",
+				target, got.accessLogCount, got.accessLogStatus, logs.String())
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("变体与子路径调用了指标处理器 %d 次, want 0", hits.Load())
+	}
+
+	// 正路径放行/拒绝行为不变。
+	loopback := metricsRequest("127.0.0.1:47183", "")
+	if rec := serve(engine, loopback); rec.Code != http.StatusOK {
+		t.Fatalf("/metrics 回环 status = %d, want 200; body=%q", rec.Code, rec.Body.String())
+	}
+	public := metricsRequest("203.0.113.5:5555", "")
+	if rec := serve(engine, public); rec.Code != http.StatusNotFound {
+		t.Fatalf("/metrics 公网 status = %d, want 404; body=%q", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("指标处理器调用 = %d, want 1（仅回环放行）", hits.Load())
 	}
 }

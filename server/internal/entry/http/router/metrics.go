@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -64,6 +65,12 @@ func (s *server) metricsPathGuard() gin.HandlerFunc {
 // 兼容测试或前置层保留编码形态的入参。
 func metricsVariantRequest(u *url.URL) bool {
 	if u == nil {
+		return false
+	}
+	// 快速短路：路径里既没有 metrics 子串又没有 RawPath 时，正则
+	// （要求字面量 metrics）不可能命中，避免对绝大多数普通请求做
+	// 两次正则匹配与一次 EscapedPath/PathUnescape。
+	if !strings.Contains(u.Path, "metrics") && u.RawPath == "" {
 		return false
 	}
 	if metricsVariantPath.MatchString(u.Path) {
