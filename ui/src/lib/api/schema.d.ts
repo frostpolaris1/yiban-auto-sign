@@ -1676,9 +1676,15 @@ export interface paths {
          *     (lowercase only); from accepts a deliverable address; user accepts
          *     a non-empty AUTH login; pass accepts a non-empty password, which is
          *     encrypted with the deployment credential key before it is stored
-         *     and is never echoed back. Every field change requires
-         *     current_password: a missing or empty value answers 400 and a wrong
-         *     password answers 403, both with zero writes and zero audit rows.
+         *     and is never echoed back. Changing host, port or user (compared by
+         *     effective value; re-submitting the same value is not a change)
+         *     requires a new pass in the same request while a mail password
+         *     remains in effect: changing any of them without a new pass answers
+         *     400 with the message "mail host, port or user changed; re-enter the
+         *     mail password", with zero writes and zero audit rows. Every field
+         *     change requires current_password: a missing or empty value answers
+         *     400 and a wrong password answers 403, both with zero writes and
+         *     zero audit rows.
          *     An out-of-domain value, a wrong JSON type, an unknown field or an
          *     empty update answers 400 with zero writes and zero audit rows.
          *     A password that cannot be encrypted answers 500 with zero writes.
