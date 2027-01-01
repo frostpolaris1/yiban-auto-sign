@@ -62,7 +62,10 @@ var publicPaths = map[string]struct{}{
 	// /metrics 是运维抓取端点（同机 cron），不要求会话：
 	// 来源网段白名单在处理器前判定（网段外回 404）；
 	// 反代/Tunnel 片段拒绝是主控，见 deploy/README 运维节。
-	"/metrics":   {},
+	"/metrics": {},
+	// /metrics/ 是尾斜杠/编码变体（如 /metrics%2F）的显式 404 路由：
+	// 登记公开只是为了让鉴权中间件不先回 401，最终响应仍是 404 且不泄露端点。
+	"/metrics/":  {},
 	"/site-meta": {},
 }
 

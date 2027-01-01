@@ -257,6 +257,10 @@ func New(opts Options) (*gin.Engine, error) {
 	// （反代/Tunnel 片段拒绝是主控，见 deploy/README）。
 	if opts.Metrics != nil {
 		engine.GET("/metrics", srv.metricsGuard(opts.Metrics))
+		// 尾斜杠/编码变体直接 404：不注册该路由时 Gin 会按全局
+		// RedirectTrailingSlash 回 301，泄露端点存在性；这里只给 /metrics/
+		// 注册显式 404 路由，不改全局重定向行为（其它路由不受影响）。
+		engine.GET("/metrics/", srv.metricsVariantNotFound)
 	}
 	engine.GET("/site-meta", srv.serveSiteMeta)
 	if opts.UIDir != "" {

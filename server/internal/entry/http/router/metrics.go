@@ -38,6 +38,12 @@ func (s *server) metricsGuard(next http.Handler) gin.HandlerFunc {
 	}
 }
 
+// metricsVariantNotFound 对 /metrics 的尾斜杠/编码变体直接回 404。
+// 不 301 重定向、不暴露端点存在性；正路径 /metrics 仍走 metricsGuard。
+func (s *server) metricsVariantNotFound(c *gin.Context) {
+	routeNotFound(c)
+}
+
 // metricsSourceAllowed 报告客户端 IP 是否落在允许网段内。
 // 解析失败、IPv4-mapped 归一后不在表内、空表一律拒绝。
 func metricsSourceAllowed(clientIP string, allow []ratelimit.Prefix) bool {
