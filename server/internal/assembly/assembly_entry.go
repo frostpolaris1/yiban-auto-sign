@@ -94,6 +94,13 @@ func buildRateLimit(cfg *config.Config) (*ratelimit.Guard, error) {
 	if err != nil {
 		return nil, fmt.Errorf("assembly: create rate limit: %w", err)
 	}
+	// 导出端点独立每 IP 桶：审计与任务 CSV 是高成本读放大，阈值更紧。
+	export, err := ratelimit.NewThrottle(ratelimit.Quota{
+		PerMinute: cfg.RateExportPerMin, Burst: cfg.RateExportBurst,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("assembly: export rate limit: %w", err)
+	}
 	// 公开注册独立每 IP 滑动窗口桶：默认 5 次/10 分钟。
 	// 上限为 0 时关闭该桶（nil 实例在 Guard 内按不限流处理）。
 	var register *ratelimit.WindowThrottle
@@ -104,7 +111,7 @@ func buildRateLimit(cfg *config.Config) (*ratelimit.Guard, error) {
 			return nil, fmt.Errorf("assembly: register ip rate limit: %w", err)
 		}
 	}
-	return &ratelimit.Guard{IP: ip, Account: account, Create: create, Register: register, Trusted: trusted}, nil
+	return &ratelimit.Guard{IP: ip, Account: account, Create: create, Export: export, Register: register, Trusted: trusted}, nil
 }
 
 // buildMailTestThrottle 构造测试邮件的每管理员冷却。

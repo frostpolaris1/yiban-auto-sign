@@ -306,6 +306,24 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_RATE_EXPORT_PER_MIN": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 6,
+    "group": ["节流"],
+    "doc": "导出端点（GET /api/admin/audit/export 与 GET /api/admin/tasks/export）每客户端 IP 每分钟允许的请求数；独立桶、比通用 60/分钟紧，防高权限角色反复触发大结果集查询与内存序列化",
+    "sensitive": false,
+    "scope": "server"
+  },
+  "YIBAN_RATE_EXPORT_BURST": {
+    "type": "int",
+    "domain": [1, 600],
+    "default": 2,
+    "group": ["节流"],
+    "doc": "导出端点每 IP 桶的突发容量",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_RATE_IP_BURST": {
     "type": "int",
     "domain": [1, 6000],

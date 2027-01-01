@@ -931,6 +931,7 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 | 通用每 IP | `YIBAN_RATE_IP_PER_MIN`（60）/ `YIBAN_RATE_IP_BURST`（20） | 登录、忘记密码、重置、改密、`/api/me/restore`、`/api/accounts/detect`、`/api/accounts/:id/verify`、`/api/accounts/:id/person-name`、`/api/accounts/:id/sign`、`/api/accounts/batch/sign`、`/api/accounts/:id/device-refresh` |
 | 每账号键 | `YIBAN_RATE_ACCOUNT_PER_MIN`（10）/ `YIBAN_RATE_ACCOUNT_BURST`（5） | 按规范化邮箱、令牌摘要、用户/账号 id 等账号键计数（登录失败、改密、账号写操作等） |
 | 建号每 IP | `YIBAN_RATE_CREATE_PER_MIN`（10）/ `YIBAN_RATE_CREATE_BURST`（5） | 仅 `POST /api/accounts` |
+| 导出每 IP | `YIBAN_RATE_EXPORT_PER_MIN`（6）/ `YIBAN_RATE_EXPORT_BURST`（2） | 仅 `GET /api/admin/audit/export`、`GET /api/admin/tasks/export` |
 | 公开注册每 IP | `YIBAN_REGISTER_IP_LIMIT`（5）/ `YIBAN_REGISTER_IP_WINDOW_SEC`（600） | 仅 `POST /api/auth/register` |
 
 公开注册单独成闸：默认 5 次/10 分钟沿用旧栈生产实测值，与通用桶（60/分钟）

@@ -49,14 +49,15 @@ func TestSigningPathsAreIPRateLimited(t *testing.T) {
 		"/api/accounts/batch/sign",
 		"/api/accounts/:id/verify",
 		"/api/accounts/:id/person-name",
+		"/api/accounts/:id/device-refresh",
 		"/api/accounts/detect",
 	} {
 		if _, ok := rateLimitedPaths[path]; !ok {
 			t.Fatalf("%s 不在 rateLimitedPaths 白名单内", path)
 		}
 	}
-	if len(rateLimitedPaths) < 10 {
-		t.Fatalf("白名单 = %d 项, want at least 10（表被清空即红）", len(rateLimitedPaths))
+	if len(rateLimitedPaths) < 11 {
+		t.Fatalf("白名单 = %d 项, want at least 11（表被清空即红）", len(rateLimitedPaths))
 	}
 }
 
@@ -69,6 +70,14 @@ func TestCreatePathUsesSeparateIPGate(t *testing.T) {
 	}
 	if _, ok := registerLimitedPaths["/api/auth/register"]; !ok {
 		t.Fatal("/api/auth/register 不在 registerLimitedPaths 白名单内")
+	}
+	for _, path := range []string{"/api/admin/audit/export", "/api/admin/tasks/export"} {
+		if _, ok := exportLimitedPaths[path]; !ok {
+			t.Fatalf("%s 不在 exportLimitedPaths 白名单内", path)
+		}
+		if _, overlap := rateLimitedPaths[path]; overlap {
+			t.Fatalf("%s 同时在通用桶与导出桶", path)
+		}
 	}
 	if _, overlap := rateLimitedPaths["/api/auth/register"]; overlap {
 		t.Fatal("/api/auth/register 不得同时在通用桶与注册桶")
@@ -99,6 +108,15 @@ func TestCreatePathUsesSeparateIPGate(t *testing.T) {
 	}
 	if fn := s.ipGateFor(http.MethodGet, "/api/auth/register"); fn != nil {
 		t.Fatal("GET /api/auth/register 不应命中 IP 闸")
+	}
+	if fn := s.ipGateFor(http.MethodGet, "/api/admin/audit/export"); fn == nil {
+		t.Fatal("GET /api/admin/audit/export 未被分发到导出 IP 闸")
+	}
+	if fn := s.ipGateFor(http.MethodGet, "/api/admin/tasks/export"); fn == nil {
+		t.Fatal("GET /api/admin/tasks/export 未被分发到导出 IP 闸")
+	}
+	if fn := s.ipGateFor(http.MethodPost, "/api/admin/audit/export"); fn != nil {
+		t.Fatal("POST /api/admin/audit/export 不应命中导出闸")
 	}
 	if fn := s.ipGateFor(http.MethodPost, "/api/auth/login"); fn == nil {
 		t.Fatal("/api/auth/login 未被分发到任何 IP 闸")

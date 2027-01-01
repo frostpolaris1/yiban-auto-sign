@@ -49,6 +49,8 @@ func TestBuildRateLimitEnabled(t *testing.T) {
 		RateAccountBurst:    5,
 		RateCreatePerMin:    10,
 		RateCreateBurst:     5,
+		RateExportPerMin:    6,
+		RateExportBurst:     2,
 		RegisterIPLimit:     5,
 		RegisterIPWindowSec: 600,
 		TrustedProxies:      "127.0.0.1, 10.0.0.0/8",
@@ -56,8 +58,8 @@ func TestBuildRateLimitEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildRateLimit: %v", err)
 	}
-	if guard == nil || guard.IP == nil || guard.Account == nil || guard.Create == nil || guard.Register == nil {
-		t.Fatal("开启时必须给出四道路径")
+	if guard == nil || guard.IP == nil || guard.Account == nil || guard.Create == nil || guard.Export == nil || guard.Register == nil {
+		t.Fatal("开启时必须给出五道路径")
 	}
 	if len(guard.Trusted) != 2 {
 		t.Fatalf("可信代理 = %d, want 2", len(guard.Trusted))

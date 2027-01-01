@@ -23,6 +23,9 @@ func TestRateLimitDefaults(t *testing.T) {
 	if cfg.RateAccountPerMin != 10 || cfg.RateAccountBurst != 5 {
 		t.Fatalf("账号阈值 = %d/%d, want 10/5", cfg.RateAccountPerMin, cfg.RateAccountBurst)
 	}
+	if cfg.RateExportPerMin != 6 || cfg.RateExportBurst != 2 {
+		t.Fatalf("导出每 IP 桶缺省 = %d/%d, want 6/2", cfg.RateExportPerMin, cfg.RateExportBurst)
+	}
 	if cfg.RegisterIPLimit != 5 || cfg.RegisterIPWindowSec != 600 {
 		t.Fatalf("公开注册每 IP 桶缺省 = %d/%d, want 5/600", cfg.RegisterIPLimit, cfg.RegisterIPWindowSec)
 	}
@@ -43,6 +46,10 @@ func TestRateLimitBoundsRejected(t *testing.T) {
 		{"YIBAN_RATE_ACCOUNT_BURST", "0"},
 		{"YIBAN_KDF_CONCURRENCY", "0"},
 		{"YIBAN_KDF_CONCURRENCY", "65"},
+		{"YIBAN_RATE_EXPORT_PER_MIN", "0"},
+		{"YIBAN_RATE_EXPORT_PER_MIN", "601"},
+		{"YIBAN_RATE_EXPORT_BURST", "0"},
+		{"YIBAN_RATE_EXPORT_BURST", "601"},
 		{"YIBAN_REGISTER_IP_LIMIT", "-1"},
 		{"YIBAN_REGISTER_IP_LIMIT", "1001"},
 		{"YIBAN_REGISTER_IP_WINDOW_SEC", "59"},
@@ -67,6 +74,8 @@ func TestRateLimitValuesAccepted(t *testing.T) {
 	src["YIBAN_RATE_ACCOUNT_BURST"] = "6"
 	src["YIBAN_TRUSTED_PROXIES"] = " 10.0.0.0/8 , 127.0.0.1 "
 	src["YIBAN_KDF_CONCURRENCY"] = "2"
+	src["YIBAN_RATE_EXPORT_PER_MIN"] = "12"
+	src["YIBAN_RATE_EXPORT_BURST"] = "4"
 	src["YIBAN_REGISTER_IP_LIMIT"] = "0"
 	src["YIBAN_REGISTER_IP_WINDOW_SEC"] = "3600"
 	cfg, err := LoadFrom(src)
@@ -86,6 +95,9 @@ func TestRateLimitValuesAccepted(t *testing.T) {
 	}
 	if cfg.KDFConcurrency != 2 {
 		t.Fatalf("KDF 并发 = %d, want 2", cfg.KDFConcurrency)
+	}
+	if cfg.RateExportPerMin != 12 || cfg.RateExportBurst != 4 {
+		t.Fatalf("导出每 IP 桶 = %d/%d, want 12/4", cfg.RateExportPerMin, cfg.RateExportBurst)
 	}
 	if cfg.RegisterIPLimit != 0 || cfg.RegisterIPWindowSec != 3600 {
 		t.Fatalf("公开注册每 IP 桶 = %d/%d, want 0/3600", cfg.RegisterIPLimit, cfg.RegisterIPWindowSec)

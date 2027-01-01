@@ -2070,6 +2070,7 @@ paths:
         day, so a request without day reads tasks-<today>.csv. The export
         is capped at 10000 rows in key order; when the cap cuts rows the
         response carries X-Export-Truncated: true.
+        Rate limited per client IP in a dedicated export bucket (default 6/min, burst 2); a rejection answers 429 with Retry-After.
       x-roles: [master, admin]
       parameters:
         - name: day
@@ -2106,6 +2107,7 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/UnauthorizedError' }
         '403': { $ref: '#/components/responses/ForbiddenError' }
+        '429': { $ref: '#/components/responses/TooManyRequestsError' }
         default: { $ref: '#/components/responses/DefaultError' }
   /api/admin/engine:
     get:
@@ -2816,6 +2818,7 @@ paths:
         (filter words that cannot be stored safely degrade to the word
         unmatched), never the exported content. The export fails if that
         audit row cannot be appended: an unrecorded export is not a success.
+        Rate limited per client IP in a dedicated export bucket (default 6/min, burst 2); a rejection answers 429 with Retry-After and appends no audit row.
       x-roles: [master]
       parameters:
         - name: action
@@ -2864,6 +2867,7 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/UnauthorizedError' }
         '403': { $ref: '#/components/responses/ForbiddenError' }
+        '429': { $ref: '#/components/responses/TooManyRequestsError' }
         default: { $ref: '#/components/responses/DefaultError' }
   /api/admin/audit-status:
     get:
