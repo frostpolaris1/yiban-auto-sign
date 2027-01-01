@@ -295,6 +295,10 @@ const DefaultPhotoDir = "data/photos"
 // （见 publicBaseURLProblem）。
 const DefaultPublicBaseURL = "http://127.0.0.1:47183"
 
+// DefaultSubmitReconcileCooldownSec 是 YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC
+// 未设置时的缺省冷却秒数。配置读取与调度实验共用本常量，避免实验另写魔法数。
+const DefaultSubmitReconcileCooldownSec = 60
+
 // mailTLSModes 是 YIBAN_MAIL_TLS_MODE 的闭集。
 // 唯一定义点在 core/mail：适配器的解析与名册的域读同一组常量。
 var mailTLSModes = coremail.TLSModes()
@@ -422,7 +426,7 @@ var (
 	// 不是"不设限"——派生值永远小于租约，这是默认开启的行为收紧。
 	keyAttemptBudgetSec = intKey{"YIBAN_ATTEMPT_BUDGET_SEC", 0, 0, 3600}
 	// 未确认提交的对账冷却：发现未签且未到冷却则只等待不重发。
-	keySubmitReconcileCooldownSec = intKey{"YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC", 60, 0, 3600}
+	keySubmitReconcileCooldownSec = intKey{"YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC", DefaultSubmitReconcileCooldownSec, 0, 3600}
 	keyEgressRate                 = floatKey{"YIBAN_EGRESS_RATE", corerate.DefaultRate, corerate.RateMin, corerate.RateMax}
 	keyAllowTimePref              = boolKey{"YIBAN_ALLOW_TIME_PREF", false}
 	keyHTTPAddr                   = stringKey{"YIBAN_HTTP_ADDR", DefaultHTTPAddr}

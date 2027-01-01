@@ -10,15 +10,20 @@ package main
 // 同一账号的两条签到链，学生侧看到的是"签到成功"后面又跟着一次失败。
 //
 // 两次提交之间**没有**任何幂等保证可用：平台每次登录签发新的 attempt id，
-// 服务端不会把第二次当成第一次的重放。所以这条路径只能靠纵深两层防：
+// 服务端不会把第二次当成第一次的重放。所以这条路径靠纵深三层防：
 //
 //	A. 一次尝试的总截止时间（YIBAN_ATTEMPT_BUDGET_SEC）：预算 < 租约，
 //	   本次尝试必然先于租约到期自我了结，回收器根本等不到过期行；
 //	B. 回收冷却（YIBAN_RECLAIM_GRACE_SEC）：租约到期后不立刻重排，
-//	   给慢提交留一段落回终态的时间。
+//	   给慢提交留一段落回终态的时间；
+//	C. 提交前落库的未确认标记（sign_tasks.submit_unconfirmed_at）：提交请求
+//	   发出前先落库；接管者认领到带标记的行先做发现对账，不会直接重发。
+//	   冷却期内只等待（wait_submit_confirm，标记保留），冷却后是否重发由
+//	   发现结果决定。
 //
-// A 依赖提供方尊重 ctx（HTTP 客户端取消）；B 不依赖任何东西，只推迟重排。
-// 两者互补，本文件把 5 种组合各跑一遍，用同一套判据量一次：
+// A 依赖提供方尊重 ctx（HTTP 客户端取消）；B 不依赖任何东西，只推迟重排；
+// C 把"回收后接管"从盲目重发变成先对账。本文件把 7 格组合各跑一遍，
+// 用同一套判据量一次：
 //
 //	重复提交次数 = Sign 调用总数 - 1（第二次起都是重复）
 //	峰值并发     = 同时在空中的 Sign 数
@@ -37,6 +42,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/config"
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
 	appegress "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/egress"
 	appworker "github.com/frostpolaris1/yiban-auto-sign/server/internal/app/worker"
@@ -132,13 +138,18 @@ type labCell struct {
 	// wantDup 是期望的重复提交次数（Sign 次数 - 1）。
 	wantDup int
 	// 其余量纲逐格钉死：矩阵表里的数字若没有断言支撑，
-	// 文档写的"峰值并发 2 / 回收 1 / 栅栏拒写 1"就只是日志。
+	// 文档写的并发、回收与栅栏拒写数字就只是日志。
 	// -1 表示该格不产生这个量纲（例如没有回收就没有栅栏拒写）。
 	wantPeak     int
 	wantDistinct int
 	wantReclaims int
 	wantFences   int
 	wantAttempts int
+	// wantState / wantResult / wantMarker 是第一幕结束时行上的事实：
+	// 状态、结论词与未确认标记是否仍在（1=在，0=清除）。
+	wantState  string
+	wantResult string
+	wantMarker int
 	// wantLateSigns 是第二幕的期望：冷却一过，行会被重新认领并再提交一次。
 	// 0 表示本格不跑第二幕（它要额外等满冷却 + 一次 hold，属于慢格）；
 	// 只有"仅 B 冷却"一格需要它，因为"延迟重复"是 B 单独用时的核心结论。
@@ -147,6 +158,10 @@ type labCell struct {
 	// 零值 = lease+100ms（"下一个 tick"在租约到期之后）；
 	// 需要证明"租约没过期就没人能领"的格子必须把它压到租约之内。
 	secondAt time.Duration
+	// reconcileCooldown 覆盖未确认提交的对账冷却；0 表示与配置加载器同源
+	// 的缺省值（config.DefaultSubmitReconcileCooldownSec）。只有第二幕需要
+	// 在测试时长内等到冷却过去的格子才允许显式调小。
+	reconcileCooldown time.Duration
 }
 
 // labObservation 是一格的全部量化结果。
@@ -159,6 +174,7 @@ type labObservation struct {
 	reclaims   int
 	fences     int
 	attempts   int
+	marker     int
 	resultWord string
 	state      string
 	elapsed    time.Duration
@@ -172,40 +188,57 @@ type labObservation struct {
 // 7 格矩阵：基线 / 仅 A / 仅 B / A+B / A 遇上吞取消的提供方。
 //
 // 每格的 signs = wantDup+1（由 wantDup 断言）；peak / distinct / reclaims /
-// fences / attempts 逐格钉死，-1 表示该格不应出现该量纲。
+// fences / attempts 与 state / result / marker 逐格钉死，-1 表示该格不应出现
+// 该量纲。所有格子显式使用与配置加载器同源的缺省对账冷却
+// （config.DefaultSubmitReconcileCooldownSec）；只有第二幕需要等到冷却过去
+// 的格子才允许显式调小，并在该格注释说明。
 //
 // 租约必须大于 attemptLeaseReserve（settlementTimeout+200ms=1s），否则
 // effectiveAttemptBudget 会在认领后直接判 leaseSpent，执行体 1 连提交都
 // 进不去。这里用 1.5s/3s：仍远小于生产 120s，但足够覆盖结算余量。
 //
-// 基线/仅 B 格的 budget=0 是正控支点：0 不封顶，才会出现回收后的第二次
-// 提交（dup=1）。生产配置 0 会派生 0.8×租约，不会走这条正控路径。
+// 基线/仅 B 格的 budget=0 是正控支点：0 不封顶，第一执行体在租约到期时
+// 仍在飞、回收会真实发生（reclaims=1）。第三层未确认标记使接管者只对账
+// 不重发，所以基线不再出现第二次提交（dup=0）。
 var labMatrix = []labCell{
-	// wantDistinct=2：回收后的第二次认领会 bump claim_seq，幂等键随之换新
-	// （attemptID 带 claim_seq，见 issue #403）。两次提交不同键，说明
-	// "接管"对提供方是另一次执行，不会读回第一次的缓存。
-	{name: "基线（无 A 无 B）", lease: 1500 * time.Millisecond, wantDup: 1,
-		wantPeak: 2, wantDistinct: 2, wantReclaims: 1, wantFences: 1, wantAttempts: 1},
+	// 回收发生时第一执行体仍在飞：接管者看到未确认标记，先发现对账；
+	// 冷却未到只进入 wait_submit_confirm 等待（不重发），旧持有者迟到结算
+	// 被 claim_seq 栅栏拒绝。峰值并发 1，标记保留为事实。
+	{name: "基线（无 A 无 B）", lease: 1500 * time.Millisecond, wantDup: 0,
+		wantPeak: 1, wantDistinct: 1, wantReclaims: 1, wantFences: 1, wantAttempts: 0,
+		wantState: string(corestatus.TaskPending), wantResult: "wait_submit_confirm", wantMarker: 1},
 	// 这一格故意在租约之内再跑一轮：证明"长租约"本身就是一道门，
-	// 而不是靠回收/冷却拦住第二次认领。
+	// 而不是靠回收/冷却/对账拦住第二次认领。
 	{name: "仅长租约 3s", lease: 3 * time.Second, wantDup: 0,
 		wantPeak: 1, wantDistinct: 1, wantReclaims: 0, wantFences: 0, wantAttempts: 1,
+		wantState: string(corestatus.TaskSuccess), wantResult: string(contract.OutcomeSuccess), wantMarker: 0,
 		secondAt: 1500 * time.Millisecond},
 	{name: "仅 A 预算 120ms", lease: 1500 * time.Millisecond, budget: 120 * time.Millisecond, wantDup: 0,
-		wantPeak: 1, wantDistinct: 1, wantReclaims: 0, wantFences: 0, wantAttempts: 1},
-	// 预算超过租约：运行面把它封顶到“租约终点-结算余量”，所以不会出现
-	// 基线里的重复提交；这正是新护栏要证明的行为。
+		wantPeak: 1, wantDistinct: 1, wantReclaims: 0, wantFences: 0, wantAttempts: 1,
+		wantState: string(corestatus.TaskPending), wantResult: string(contract.OutcomeTransient), wantMarker: 0},
+	// 预算超过租约：运行面把它封顶到“租约终点-结算余量”，所以回收不会发生；
+	// 这正是 A 单独要证明的行为。
 	{name: "A 预算 3s 超过租约（被封顶）", lease: 1500 * time.Millisecond, budget: 3 * time.Second, wantDup: 0,
-		wantPeak: 1, wantDistinct: 1, wantReclaims: 0, wantFences: 0, wantAttempts: 1},
-	// 冷却挡住的是"立刻重领"，不是"重复提交本身"：第二幕等冷却过去，
-	// 同一行会被重新认领、再提交一次（wantLateSigns=2）。
+		wantPeak: 1, wantDistinct: 1, wantReclaims: 0, wantFences: 0, wantAttempts: 1,
+		wantState: string(corestatus.TaskPending), wantResult: string(contract.OutcomeTransient), wantMarker: 0},
+	// B 单独把"立刻重领"推迟成冷却后重领，第一幕第二执行体没领到；第一幕
+	// 结束时行 pending、标记保留。第二幕等冷却过去（本格显式把对账冷却调小
+	// 到 2 秒，仅为让第二幕可在测试时长内完成；生产缺省 60 秒），接管者
+	// 对账发现平台仍显示未签且冷却已过，才重发一次（wantLateSigns=2）。
 	{name: "仅 B 冷却 5s", lease: 1500 * time.Millisecond, grace: 5 * time.Second, wantDup: 0,
 		wantPeak: 1, wantDistinct: 1, wantReclaims: 1, wantFences: 1, wantAttempts: 0,
-		wantLateSigns: 2},
+		wantState: string(corestatus.TaskPending), wantResult: "", wantMarker: 1,
+		// 仅为让第二幕（wantLateSigns=2）可在测试时长内完成：显式调小对账冷却。
+		reconcileCooldown: 2 * time.Second,
+		wantLateSigns:     2},
 	{name: "A+B", lease: 1500 * time.Millisecond, grace: 5 * time.Second, budget: 120 * time.Millisecond, wantDup: 0,
-		wantPeak: 1, wantDistinct: 1, wantReclaims: 0, wantFences: 0, wantAttempts: 1},
-	{name: "仅 A，提供方吞取消", lease: 1500 * time.Millisecond, budget: 120 * time.Millisecond, ignoreCtx: true, wantDup: 1,
-		wantPeak: 2, wantDistinct: 2, wantReclaims: 1, wantFences: 1, wantAttempts: 1},
+		wantPeak: 1, wantDistinct: 1, wantReclaims: 0, wantFences: 0, wantAttempts: 1,
+		wantState: string(corestatus.TaskPending), wantResult: string(contract.OutcomeTransient), wantMarker: 0},
+	// 提供方吞取消时 A 切不断尝试，租约到期回收真实发生；接管者按未确认
+	// 标记先对账，不重发：行最终 pending/wait_submit_confirm 且标记仍在。
+	{name: "仅 A，提供方吞取消", lease: 1500 * time.Millisecond, budget: 120 * time.Millisecond, ignoreCtx: true, wantDup: 0,
+		wantPeak: 1, wantDistinct: 1, wantReclaims: 1, wantFences: 1, wantAttempts: 0,
+		wantState: string(corestatus.TaskPending), wantResult: "wait_submit_confirm", wantMarker: 1},
 }
 
 func TestLeaseDoubleRunMatrix(t *testing.T) {
@@ -218,8 +251,8 @@ func TestLeaseDoubleRunMatrix(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			o := runLeaseLab(t, base, c)
-			// 每一格把矩阵表的数字都钉住：wantDup 之外若不断言，
-			// 文档里的"峰值并发 2 / 回收 1 / 栅栏拒写 1"就没有守护。
+			// 每一格把矩阵表的状态、结果词、标记与计数都钉住，
+			// 文档里的并发、回收与栅栏拒写数字才有守护。
 			for _, want := range []struct {
 				name string
 				got  int
@@ -232,6 +265,7 @@ func TestLeaseDoubleRunMatrix(t *testing.T) {
 				{"reclaims", o.reclaims, c.wantReclaims},
 				{"fence rejections", o.fences, c.wantFences},
 				{"attempts", o.attempts, c.wantAttempts},
+				{"marker", o.marker, c.wantMarker},
 				{"late signs", o.lateSigns, c.wantLateSigns},
 			} {
 				if want.want < 0 {
@@ -242,14 +276,18 @@ func TestLeaseDoubleRunMatrix(t *testing.T) {
 						want.name, want.got, want.want, o.signs, o.distinct, o.peak)
 				}
 			}
+			if o.state != c.wantState || o.resultWord != c.wantResult {
+				t.Fatalf("row = %s/%q, want %s/%q（marker=%d）",
+					o.state, o.resultWord, c.wantState, c.wantResult, o.marker)
+			}
 			obs = append(obs, o)
 		})
 	}
 	// 一行一格的量化表：报告直接取这段输出。
-	t.Logf("\n%-24s %6s %5s %5s %8s %8s %7s %9s %6s %10s", "cell", "signs", "dup", "peak", "distinct", "reclaim", "fence", "attempts", "late", "elapsed")
+	t.Logf("\n%-24s %6s %5s %5s %8s %8s %7s %9s %7s %6s %10s", "cell", "signs", "dup", "peak", "distinct", "reclaim", "fence", "attempts", "marker", "late", "elapsed")
 	for _, o := range obs {
-		t.Logf("%-24s %6d %5d %5d %8d %8d %7d %9d %6d %10s",
-			o.name, o.signs, o.dup, o.peak, o.distinct, o.reclaims, o.fences, o.attempts, o.lateSigns, o.elapsed.Round(time.Millisecond))
+		t.Logf("%-24s %6d %5d %5d %8d %8d %7d %9d %7d %6d %10s",
+			o.name, o.signs, o.dup, o.peak, o.distinct, o.reclaims, o.fences, o.attempts, o.marker, o.lateSigns, o.elapsed.Round(time.Millisecond))
 	}
 }
 
@@ -362,14 +400,19 @@ func runLeaseLab(t *testing.T, base string, c labCell) labObservation {
 	// 让"W2 的 Step 被调度推迟"不会退化成"W1 先结算、于是没有重复提交"。
 	hold := c.lease + 800*time.Millisecond
 	signer := newLabSigner(hold, c.ignoreCtx)
+	reconcileCooldown := c.reconcileCooldown
+	if reconcileCooldown <= 0 {
+		reconcileCooldown = time.Duration(config.DefaultSubmitReconcileCooldownSec) * time.Second
+	}
 	newWorker := func() *appworker.Service {
 		svc, err := appworker.NewService(appworker.Deps{
 			Store: newRepo(), Creds: labCreds{}, Signer: signer,
 			Egress:  egressSvc,
 			Limiter: corerate.NewLimiter(corerate.DefaultRate, 6),
 			Clock:   clock.System{}, Location: time.UTC,
-			Paused:        func(context.Context) (bool, error) { return false, nil },
-			AttemptBudget: c.budget,
+			Paused:                  func(context.Context) (bool, error) { return false, nil },
+			AttemptBudget:           c.budget,
+			SubmitReconcileCooldown: reconcileCooldown,
 		})
 		if err != nil {
 			t.Fatalf("worker service: %v", err)
@@ -436,6 +479,7 @@ func runLeaseLab(t *testing.T, base string, c labCell) labObservation {
 	}
 	reclaims := queryInt(t, db, "SELECT count(*) FROM audit_logs WHERE action = 'task.reclaim'")
 	attempts := queryInt(t, db, "SELECT attempts FROM sign_tasks WHERE account_id = $1", acct.ID)
+	marker := queryInt(t, db, "SELECT (submit_unconfirmed_at IS NOT NULL)::int FROM sign_tasks WHERE account_id = $1", acct.ID)
 
 	signer.mu.Lock()
 	signs, peak := signer.calls, signer.peak
@@ -476,12 +520,12 @@ func runLeaseLab(t *testing.T, base string, c labCell) labObservation {
 
 	o := labObservation{
 		name: c.name, signs: signs, dup: signs - 1, peak: peak, distinct: distinct,
-		reclaims: reclaims, fences: fences, attempts: attempts,
+		reclaims: reclaims, fences: fences, attempts: attempts, marker: marker,
 		resultWord: resultWord, state: state, elapsed: elapsed,
 		lateSigns: lateSigns, lateAttempts: lateAttempts, lateState: lateState,
 	}
-	t.Logf("cell=%s signs=%d dup=%d peak=%d distinct=%d reclaims=%d fences=%d attempts=%d state=%s result=%s late=%d lateAttempts=%d lateState=%s err1=%v err2=%v",
-		o.name, o.signs, o.dup, o.peak, o.distinct, o.reclaims, o.fences, o.attempts, o.state, o.resultWord,
+	t.Logf("cell=%s signs=%d dup=%d peak=%d distinct=%d reclaims=%d fences=%d attempts=%d marker=%d state=%s result=%s late=%d lateAttempts=%d lateState=%s err1=%v err2=%v",
+		o.name, o.signs, o.dup, o.peak, o.distinct, o.reclaims, o.fences, o.attempts, o.marker, o.state, o.resultWord,
 		o.lateSigns, o.lateAttempts, o.lateState, trimErr(r1.err), trimErr(err2))
 	if p2 == 0 && err2 == nil {
 		// 第二轮的"没活干"是两种不同的事：认领 0 行（被 A/B 挡住）
