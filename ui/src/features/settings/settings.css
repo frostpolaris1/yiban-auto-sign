@@ -183,7 +183,8 @@
 }
 
 @media (max-width: 720px) {
-  .app-settings-grid {
+  /* 与 app.css 的 .grid 同特异度时依赖 chunk 加载顺序；双类名固定压过 .grid，窄屏恒为 8px。 */
+  .grid.app-settings-grid {
     gap: var(--space-2);
   }
 
