@@ -99,10 +99,9 @@ type NotificationWithDelivery struct {
 // 只用于 SMTP 信封，**不得**进日志。
 type DueDelivery struct {
 	Delivery
-	Category Category
-	Title    string
-	Body     string
-	Email    string
+	Title string
+	Body  string
+	Email string
 }
 
 // Event 是一次管理员通知事件。

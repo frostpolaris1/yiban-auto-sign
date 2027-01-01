@@ -102,17 +102,17 @@ func TestNotificationCountSentOnDayWindows(t *testing.T) {
 	// epoch 秒数规避 timestamptz 文本形态的时区偏移差异（+00 与 +00:00）。
 	now := epochTime(t, e.scalarString(`SELECT extract(epoch from now())::text`))
 
-	seedFor := func(dedupe string, channel corenotify.Channel, userID string, category corenotify.Category) string {
+	seed := func(dedupe string, channel corenotify.Channel) string {
 		t.Helper()
 		note, err := notes.Insert(e.ctx, corenotify.NotificationInsert{
-			UserID: userID, Category: category,
+			UserID: user.ID, Category: corenotify.CategoryReviewPending,
 			DedupeKey: dedupe, Title: "t", Body: "b", CreatedAt: now,
 		})
 		if err != nil {
 			t.Fatalf("seed note: %v", err)
 		}
 		row, err := ledger.InsertPending(e.ctx, corenotify.DeliveryInsert{
-			NotificationID: note.ID, UserID: userID,
+			NotificationID: note.ID, UserID: user.ID,
 			Channel: channel, NextRetryAt: &now,
 		})
 		if err != nil {
@@ -120,17 +120,13 @@ func TestNotificationCountSentOnDayWindows(t *testing.T) {
 		}
 		return row.ID
 	}
-	seed := func(dedupe string, channel corenotify.Channel) string {
-		return seedFor(dedupe, channel, user.ID, corenotify.CategoryReviewPending)
-	}
 
 	dayStart := epochTime(t, e.scalarString(
 		`SELECT extract(epoch from date_trunc('day', now()))::text`))
 	dayEnd := dayStart.AddDate(0, 0, 1)
 	count := func() int {
 		t.Helper()
-		got, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelWebhook,
-			user.ID, corenotify.CategoryReviewPending, dayStart, dayEnd)
+		got, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelWebhook, dayStart, dayEnd)
 		if err != nil {
 			t.Fatalf("CountSentOnDay: %v", err)
 		}
@@ -138,21 +134,6 @@ func TestNotificationCountSentOnDayWindows(t *testing.T) {
 	}
 	if got := count(); got != 0 {
 		t.Fatalf("初始计数 = %d, want 0", got)
-	}
-	// 别的收件人、别的类别不占本桶额度。
-	otherUser := e.createUser("wh-budget-other@example.com")
-	otherUserRow := seedFor("wh-budget-other-user", corenotify.ChannelWebhook,
-		otherUser.ID, corenotify.CategoryReviewPending)
-	if err := ledger.MarkSent(e.ctx, otherUserRow); err != nil {
-		t.Fatalf("mark other user sent: %v", err)
-	}
-	otherCatRow := seedFor("wh-budget-other-cat", corenotify.ChannelWebhook,
-		user.ID, corenotify.CategoryCredentialInvalid)
-	if err := ledger.MarkSent(e.ctx, otherCatRow); err != nil {
-		t.Fatalf("mark other category sent: %v", err)
-	}
-	if got := count(); got != 0 {
-		t.Fatalf("其他收件人/类别 sent 后本桶计数 = %d, want 0", got)
 	}
 	// sent 行：真发成功才占额度。
 	sent := seed("wh-budget-sent", corenotify.ChannelWebhook)
@@ -191,21 +172,11 @@ func TestNotificationCountSentOnDayWindows(t *testing.T) {
 	if got := count(); got != 0 {
 		t.Fatalf("跨日后今日计数 = %d, want 0", got)
 	}
-	// 非法参数：渠道词表外、空收件人、词表外类别与空窗口都拒绝。
-	if _, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelInApp,
-		user.ID, corenotify.CategoryReviewPending, dayStart, dayEnd); err == nil {
+	// 非法参数：渠道词表外与空窗口都拒绝。
+	if _, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelInApp, dayStart, dayEnd); err == nil {
 		t.Fatal("in_app 渠道不应可计数")
 	}
-	if _, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelWebhook,
-		"", corenotify.CategoryReviewPending, dayStart, dayEnd); err == nil {
-		t.Fatal("空收件人不应可计数")
-	}
-	if _, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelWebhook,
-		user.ID, corenotify.Category("bogus"), dayStart, dayEnd); err == nil {
-		t.Fatal("词表外类别不应可计数")
-	}
-	if _, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelWebhook,
-		user.ID, corenotify.CategoryReviewPending, dayEnd, dayStart); err == nil {
+	if _, err := ledger.CountSentOnDay(e.ctx, corenotify.ChannelWebhook, dayEnd, dayStart); err == nil {
 		t.Fatal("空窗口不应可计数")
 	}
 }

@@ -40,9 +40,8 @@ package notify
 // webhook 端口未配置同口径，落 skipped(webhook_not_configured)：
 // 跳过是显性事实，不静默丢弃。
 // webhook 发送期两道判定（调端口之前）：同文节流（process-local map，
-// 重启清零）与当日额度（账本本身即单源：按收件人×通知类别分桶的
-// count(sent) 达上限即跳过，失败天然不计数、无需退还）。
-// 额度按业务日窗口计数，时区由装配注入，
+// 重启清零）与当日额度（账本本身即单源：count(sent) 达上限即跳过，
+// 失败天然不计数、无需退还）。额度按业务日窗口计数，时区由装配注入，
 // 与摘要的业务日 helper 同源（coreclock.BusinessDay）。
 // 同文节流键 = 归一化 title + 正文全等（P3-13/P3-18）：正文携带
 // 账号与任务维度（掩码手机号、日次、缺口数字），不同账号的同题告警
@@ -164,11 +163,10 @@ type DeliveryLedger interface {
 	MarkSent(ctx context.Context, id string) error
 	MarkFailed(ctx context.Context, id, errorKind string, nextRetryAt *time.Time) error
 	MarkSkipped(ctx context.Context, id, reason string) error
-	// CountSentOnDay 统计某渠道、某收件人、某通知类别在 [from, to) 时间窗内
-	// 真发成功的行数。webhook 当日额度的单源就是账本本身：只有 sent 行占用，
-	// failed/skipped 不计数、无需退还；按收件人×类别分桶。
-	CountSentOnDay(ctx context.Context, channel corenotify.Channel,
-		userID string, category corenotify.Category, from, to time.Time) (int, error)
+	// CountSentOnDay 统计某渠道在 [from, to) 时间窗内真发成功的行数。
+	// webhook 当日额度的单源就是账本本身：只有 sent 行占用，
+	// failed/skipped 不计数、无需退还。
+	CountSentOnDay(ctx context.Context, channel corenotify.Channel, from, to time.Time) (int, error)
 }
 
 // Audience 是收件人解析端口。
@@ -691,8 +689,7 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, row corenotify.DueDeliv
 	}
 	if d.webhookDailyMax > 0 {
 		from, to := businessDayWindow(now, d.location)
-		used, err := d.ledger.CountSentOnDay(ctx, corenotify.ChannelWebhook,
-			row.UserID, row.Category, from, to)
+		used, err := d.ledger.CountSentOnDay(ctx, corenotify.ChannelWebhook, from, to)
 		if err != nil {
 			// 读库失败不是额度判定结论：释放占位、保留 pending 下一轮再试。
 			d.webhookThrottle.release(key)

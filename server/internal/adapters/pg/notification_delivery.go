@@ -166,7 +166,7 @@ func (r *NotificationDeliveryRepo) ListDueForSend(ctx context.Context, now time.
 		return nil, validationError("limit must be between 1 and 200")
 	}
 	rows, err := r.db.q(ctx).Query(ctx, `
-		SELECT d.id::text, d.notification_id::text, d.user_id::text, d.channel, n.category,
+		SELECT d.id::text, d.notification_id::text, d.user_id::text, d.channel,
 		       d.status, d.attempts, d.last_error_kind, d.skip_reason, d.next_retry_at,
 		       d.created_at, d.updated_at, n.title, n.body, u.email
 		  FROM notification_deliveries d
@@ -234,9 +234,9 @@ func (r *NotificationDeliveryRepo) ClaimDueForSend(ctx context.Context,
 			           d.status, d.attempts, d.last_error_kind, d.skip_reason, d.next_retry_at,
 			           d.created_at, d.updated_at
 		)
-		SELECT c.id::text, c.notification_id::text, c.user_id::text, c.channel, n.category,
-		       c.status, c.attempts, c.last_error_kind, c.skip_reason, c.next_retry_at,
-		       c.created_at, c.updated_at, n.title, n.body, u.email
+		SELECT c.id::text, c.notification_id::text, c.user_id::text, c.channel, c.status, c.attempts,
+		       c.last_error_kind, c.skip_reason, c.next_retry_at, c.created_at, c.updated_at,
+		       n.title, n.body, u.email
 		  FROM claimed c
 		  JOIN notifications n ON n.id = c.notification_id
 		  JOIN users u ON u.id = c.user_id
@@ -286,7 +286,7 @@ func scanDueDelivery(row pgx.Row) (corenotify.DueDelivery, error) {
 		item corenotify.DueDelivery
 		next pgtype.Timestamptz
 	)
-	if err := row.Scan(&item.ID, &item.NotificationID, &item.UserID, &item.Channel, &item.Category,
+	if err := row.Scan(&item.ID, &item.NotificationID, &item.UserID, &item.Channel,
 		&item.Status, &item.Attempts, &item.LastErrorKind, &item.SkipReason, &next,
 		&item.CreatedAt, &item.UpdatedAt, &item.Title, &item.Body, &item.Email); err != nil {
 		return corenotify.DueDelivery{}, mapError(err)

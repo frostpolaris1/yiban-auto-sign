@@ -320,16 +320,16 @@ func TestWebhookDailyBudget(t *testing.T) {
 	t.Run("budget exhausted", func(t *testing.T) {
 		store := newFakeStore()
 		clk := newManualClock()
-		// 手工造一条当日 sent webhook 行：同一收件人同一类别额度已被占满。
+		// 手工造一条当日 sent webhook 行：额度已被占满。
 		note, err := store.Insert(context.Background(), corenotify.NotificationInsert{
-			UserID: "master-1", Category: corenotify.CategoryCredentialInvalid,
+			UserID: "other", Category: corenotify.CategoryReviewPending,
 			DedupeKey: "seed", Title: "t", Body: "b", CreatedAt: clk.Now(),
 		})
 		if err != nil {
 			t.Fatalf("seed note: %v", err)
 		}
 		row, err := store.InsertPending(context.Background(), corenotify.DeliveryInsert{
-			NotificationID: note.ID, UserID: "master-1",
+			NotificationID: note.ID, UserID: "other",
 			Channel: corenotify.ChannelWebhook, NextRetryAt: &[]time.Time{clk.Now()}[0],
 		})
 		if err != nil {
@@ -339,7 +339,6 @@ func TestWebhookDailyBudget(t *testing.T) {
 		if err := store.MarkSent(context.Background(), row.ID); err != nil {
 			t.Fatalf("seed sent: %v", err)
 		}
-		seedID := row.ID
 		hook := &fakeWebhookSender{}
 		dispatcher := newWebhookDelivery(t, store, audience(), hook, time.Minute, 1, clk, nil)
 		if err := dispatcher.Dispatch(context.Background(), credentialEvent("acct-1")); err != nil {
@@ -351,14 +350,11 @@ func TestWebhookDailyBudget(t *testing.T) {
 		if hook.calls() != 0 {
 			t.Fatalf("端口调用 = %d, want 0（额度已尽）", hook.calls())
 		}
-		for _, item := range store.deliveryList() {
-			if item.ID == seedID {
-				continue
-			}
-			if item.UserID == "master-1" &&
-				(item.Status != corenotify.DeliveryStatusSkipped || item.SkipReason != "budget_exhausted") {
+		for _, row := range store.deliveryList() {
+			if row.UserID == "master-1" &&
+				(row.Status != corenotify.DeliveryStatusSkipped || row.SkipReason != "budget_exhausted") {
 				t.Fatalf("status/reason = %s/%s, want skipped/budget_exhausted",
-					item.Status, item.SkipReason)
+					row.Status, row.SkipReason)
 			}
 		}
 	})
@@ -366,14 +362,14 @@ func TestWebhookDailyBudget(t *testing.T) {
 		store := newFakeStore()
 		clk := newManualClock()
 		note, err := store.Insert(context.Background(), corenotify.NotificationInsert{
-			UserID: "master-1", Category: corenotify.CategoryCredentialInvalid,
+			UserID: "other", Category: corenotify.CategoryReviewPending,
 			DedupeKey: "seed", Title: "t", Body: "b", CreatedAt: clk.Now(),
 		})
 		if err != nil {
 			t.Fatalf("seed note: %v", err)
 		}
 		row, err := store.InsertPending(context.Background(), corenotify.DeliveryInsert{
-			NotificationID: note.ID, UserID: "master-1",
+			NotificationID: note.ID, UserID: "other",
 			Channel: corenotify.ChannelWebhook, NextRetryAt: &[]time.Time{clk.Now()}[0],
 		})
 		if err != nil {
@@ -399,17 +395,17 @@ func TestWebhookDailyBudget(t *testing.T) {
 	t.Run("zero max is unlimited", func(t *testing.T) {
 		store := newFakeStore()
 		clk := newManualClock()
-		// 造 3 条当日 sent 行（同一桶）：max=0 不限额，仍放行。
+		// 造 3 条当日 sent 行：max=0 不限额，仍放行。
 		for i := 0; i < 3; i++ {
 			note, err := store.Insert(context.Background(), corenotify.NotificationInsert{
-				UserID: "master-1", Category: corenotify.CategoryCredentialInvalid,
+				UserID: "other", Category: corenotify.CategoryReviewPending,
 				DedupeKey: "seed-" + string(rune('a'+i)), Title: "t", Body: "b", CreatedAt: clk.Now(),
 			})
 			if err != nil {
 				t.Fatalf("seed note: %v", err)
 			}
 			row, err := store.InsertPending(context.Background(), corenotify.DeliveryInsert{
-				NotificationID: note.ID, UserID: "master-1",
+				NotificationID: note.ID, UserID: "other",
 				Channel: corenotify.ChannelWebhook, NextRetryAt: &[]time.Time{clk.Now()}[0],
 			})
 			if err != nil {
@@ -500,68 +496,5 @@ func TestWebhookFailureLogHoldsNoSecret(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), secret) {
 		t.Fatalf("日志泄漏出口凭据: %s", logs.String())
-	}
-}
-
-// 日额度按收件人×类别分桶：别人或别的类别用满不压制当前收件人的告警；
-// 同一收件人同一类别超限仍被限。
-func TestWebhookDailyBudgetIsPerRecipientAndCategory(t *testing.T) {
-	cases := []struct {
-		name     string
-		seedUser string
-		seedCat  corenotify.Category
-	}{
-		{"other recipient does not consume", "other-admin", corenotify.CategoryCredentialInvalid},
-		{"other category does not consume", "master-1", corenotify.CategoryReviewPending},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			store := newFakeStore()
-			clk := newManualClock()
-			store.clock = clk
-			note, err := store.Insert(context.Background(), corenotify.NotificationInsert{
-				UserID: tc.seedUser, Category: tc.seedCat,
-				DedupeKey: "seed-bucket", Title: "t", Body: "b", CreatedAt: clk.Now(),
-			})
-			if err != nil {
-				t.Fatalf("seed note: %v", err)
-			}
-			row, err := store.InsertPending(context.Background(), corenotify.DeliveryInsert{
-				NotificationID: note.ID, UserID: tc.seedUser,
-				Channel: corenotify.ChannelWebhook, NextRetryAt: &clk.now,
-			})
-			if err != nil {
-				t.Fatalf("seed row: %v", err)
-			}
-			if err := store.MarkSent(context.Background(), row.ID); err != nil {
-				t.Fatalf("seed sent: %v", err)
-			}
-			audience := &fakeAudience{
-				subscribers: []corenotify.Subscriber{
-					overriding("master-1", "m@example.com", webhookOnly(corenotify.CategoryCredentialInvalid)),
-				},
-				phones: map[string]string{"acct-1": "13800000001"},
-			}
-			hook := &fakeWebhookSender{}
-			dispatcher := newWebhookDelivery(t, store, audience, hook, 0, 1, clk, nil)
-			if err := dispatcher.Dispatch(context.Background(), credentialEvent("acct-1")); err != nil {
-				t.Fatalf("Dispatch: %v", err)
-			}
-			if err := dispatcher.SendDue(context.Background()); err != nil {
-				t.Fatalf("SendDue: %v", err)
-			}
-			if hook.calls() != 1 {
-				t.Fatalf("端口调用 = %d, want 1（不属于当前桶的 sent 行不应占额度）", hook.calls())
-			}
-			var masterStatus string
-			for _, row := range store.deliveryList() {
-				if row.UserID == "master-1" {
-					masterStatus = string(row.Status)
-				}
-			}
-			if masterStatus != string(corenotify.DeliveryStatusSent) {
-				t.Fatalf("master-1 行状态 = %q, want sent", masterStatus)
-			}
-		})
 	}
 }
