@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/frostpolaris1/yiban-auto-sign/server/internal/adapters/pg"
+	coreaudit "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/audit"
+	coreauth "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/auth"
 	corestatus "github.com/frostpolaris1/yiban-auto-sign/server/internal/core/status"
 )
 
@@ -29,7 +31,7 @@ func TestReconcileMarkerSurvivesLeaseRecovery(t *testing.T) {
 
 	// 提交结果未确认：退避重排并写入对账标记，计一次尝试。
 	retryAt := now.Add(time.Minute)
-	if err := e.sched.RequeueRetry(e.ctx, rowID, retryAt, "wait_submit_confirm", first[0].ClaimSeq); err != nil {
+	if err := e.sched.RequeueRetry(e.ctx, rowID, retryAt, "wait_submit_confirm", first[0].ClaimSeq, false); err != nil {
 		t.Fatalf("requeue retry: %v", err)
 	}
 
@@ -82,7 +84,7 @@ func TestReconcileMarkerSurvivesLeaseRecovery(t *testing.T) {
 
 	// 被回收的旧持有者用旧序号结算：必须冲突且不改行。
 	err = e.sched.Finish(e.ctx, second[0].AccountID, second[0].SchoolTaskID, second[0].Day,
-		corestatus.TaskSuccess, "stale_owner", second[0].ClaimSeq, futureNow)
+		corestatus.TaskSuccess, "stale_owner", second[0].ClaimSeq, futureNow, false)
 	if !errors.Is(err, pg.ErrScheduleConflict) {
 		t.Fatalf("stale finish = %v, want ErrScheduleConflict", err)
 	}
@@ -95,4 +97,79 @@ func TestReconcileMarkerSurvivesLeaseRecovery(t *testing.T) {
 	if got := e.scalarInt("SELECT attempts FROM sign_tasks WHERE id = $1::uuid", rowID); got != 1 {
 		t.Fatalf("attempts after stale finish = %d, want 1", got)
 	}
+}
+
+// T8：未确认标记跨租约回收、启动回收与手动重开存活。
+// ReclaimExpired/ResetRunning/Rearm 只改状态与调度字段，不得清 submit_unconfirmed_at。
+func TestSubmitUnconfirmedMarkerSurvivesRecoveryAndRearm(t *testing.T) {
+	e := newEnv(t)
+	rowID, due := seedClaimable(t, e, "marker-keep")
+	now := due.Add(time.Minute)
+	first, err := e.sched.ClaimDue(e.ctx, now, "2026-10-29", 10)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first claim = (%d, %v)", len(first), err)
+	}
+	markAt := now.Add(15 * time.Second)
+	if err := e.sched.MarkSubmitUnconfirmed(e.ctx, rowID, first[0].ClaimSeq, markAt); err != nil {
+		t.Fatalf("mark submit unconfirmed: %v", err)
+	}
+	wantMarker := func(step string) {
+		t.Helper()
+		if got := e.scalarInt(
+			"SELECT (submit_unconfirmed_at = $2::timestamptz)::int FROM sign_tasks WHERE id = $1::uuid",
+			rowID, markAt); got != 1 {
+			t.Fatalf("%s: submit_unconfirmed_at 丢失或改写", step)
+		}
+	}
+	wantMarker("mark")
+
+	// ReclaimExpired：租约过期回收后标记原样保留。
+	if _, err := e.db.Exec(e.ctx,
+		"UPDATE sign_tasks SET lease_expires_at = $2 WHERE id = $1::uuid",
+		rowID, now.Add(-time.Minute)); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	reclaimer := pg.NewScheduleRepoWithAudit(e.db, e.audits).WithReclaimGrace(0)
+	if n, err := reclaimer.ReclaimExpired(e.ctx, now, 10); err != nil || n != 1 {
+		t.Fatalf("reclaim = (%d, %v), want (1, nil)", n, err)
+	}
+	wantMarker("ReclaimExpired")
+
+	second, err := e.sched.ClaimDue(e.ctx, now, "2026-10-29", 10)
+	if err != nil || len(second) != 1 || second[0].SubmitUnconfirmedAt == nil ||
+		!second[0].SubmitUnconfirmedAt.Equal(markAt) {
+		t.Fatalf("second claim = (%+v, %v), want marker %v", second, err, markAt)
+	}
+	if err := e.sched.Finish(e.ctx, second[0].AccountID, second[0].SchoolTaskID, second[0].Day,
+		corestatus.TaskFailed, "submit_unconfirmed", second[0].ClaimSeq, now, false); err != nil {
+		t.Fatalf("finish failed: %v", err)
+	}
+	wantMarker("Finish(failed)")
+
+	actor := coreaudit.Actor{
+		UserID: e.createUser("marker-actor@example.com").ID,
+		Role:   coreauth.RoleUser,
+		Label:  "m***@example.test",
+	}
+	if err := pg.NewScheduleRepoWithAudit(e.db, e.audits).Rearm(
+		e.ctx, rowID, now.Add(30*time.Second), actor); err != nil {
+		t.Fatalf("rearm: %v", err)
+	}
+	wantMarker("Rearm")
+
+	thirdAt := now.Add(30 * time.Second)
+	third, err := e.sched.ClaimDue(e.ctx, thirdAt, "2026-10-29", 10)
+	if err != nil || len(third) != 1 {
+		t.Fatalf("third claim = (%d, %v)", len(third), err)
+	}
+	if _, err := e.db.Exec(e.ctx,
+		"UPDATE sign_tasks SET lease_expires_at = $2 WHERE id = $1::uuid",
+		rowID, thirdAt.Add(-time.Second)); err != nil {
+		t.Fatalf("expire lease for reset: %v", err)
+	}
+	resetRepo := pg.NewScheduleRepoWithAudit(e.db, e.audits)
+	if n, err := resetRepo.ResetRunning(e.ctx, thirdAt); err != nil || n != 1 {
+		t.Fatalf("ResetRunning = (%d, %v), want (1, nil)", n, err)
+	}
+	wantMarker("ResetRunning")
 }

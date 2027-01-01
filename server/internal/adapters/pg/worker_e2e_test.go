@@ -57,7 +57,7 @@ func TestClaimDueSkipsSameAccountRunning(t *testing.T) {
 	// 本用例只钉"同账号串行"这一层。
 	for _, c := range claimed {
 		if c.AccountID == acct.ID {
-			if err := e.sched.Finish(e.ctx, c.AccountID, c.SchoolTaskID, c.Day, corestatus.TaskFailed, "boom", c.ClaimSeq, at); err != nil {
+			if err := e.sched.Finish(e.ctx, c.AccountID, c.SchoolTaskID, c.Day, corestatus.TaskFailed, "boom", c.ClaimSeq, at, false); err != nil {
 				t.Fatalf("finish: %v", err)
 			}
 		}

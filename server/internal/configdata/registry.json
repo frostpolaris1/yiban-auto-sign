@@ -366,6 +366,15 @@
     "sensitive": false,
     "scope": "server"
   },
+  "YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC": {
+    "type": "seconds",
+    "domain": [0, 3600],
+    "default": 60,
+    "group": ["调度"],
+    "doc": "未确认提交的对账冷却秒数：认领到带未确认标记的行先发现核对，平台显示未签且未到冷却只等待不重发；冷却后可重发一次。0=不等待立即重发",
+    "sensitive": false,
+    "scope": "server"
+  },
   "YIBAN_TEST_DATABASE_URL": {
     "type": "string",
     "default": null,
