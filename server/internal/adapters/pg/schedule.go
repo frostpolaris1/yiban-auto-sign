@@ -852,7 +852,28 @@ func (r *ScheduleRepo) ResetRunning(ctx context.Context, now time.Time) (int64, 
 		if err != nil {
 			return mapError(err)
 		}
-		n = ct.RowsAffected()
+		count := ct.RowsAffected()
+		if count > 0 {
+			if r.audits == nil {
+				return ErrScheduleAuditMissing
+			}
+			// 一次启动回收一条汇总审计：跨校动作不挂单一学校/任务。
+			if _, err := r.audits.Append(ctx, coreaudit.Entry{
+				TS:         now.UTC(),
+				ActorLabel: "engine",
+				Action:     coreaudit.ActionTaskStartupReclaim,
+				TargetType: "engine",
+				TargetID:   "reset_running",
+				Detail: map[string]any{
+					"count":     count,
+					"grace_sec": int64(r.reclaimGrace.Seconds()),
+					"reason":    "startup_reset",
+				},
+			}); err != nil {
+				return err
+			}
+		}
+		n = count
 		return nil
 	})
 	return n, err

@@ -182,6 +182,14 @@ const (
 	// detail 记 changes（window.start/window.end 的旧→新 Unix 秒，旧值可为 null）
 	// 与 reason；目标恒为 school_task。周末门关闭不写覆盖，也不写它。
 	ActionScheduleWindowOverride Action = "schedule.window_override"
+	// 计划构建落库：Build 每次成功物化在事务末尾恰一行。
+	// detail 只记字段 plan 与计划行数 count；操作者进主体列
+	// （日切/启动补建为 engine，手动建计划为会话主体）；目标为 school_task。
+	ActionSchedulePlanBuild Action = "schedule.plan_build"
+	// 启动回收（ResetRunning）：一次回收恰一行汇总审计。
+	// detail 记回收行数 count、当时生效的冷却 grace_sec 与 reason=startup_reset；
+	// 目标跨校，主体为 engine。
+	ActionTaskStartupReclaim Action = "task.startup_reclaim"
 	// master 导出审计行为 NDJSON。detail 只记过滤条件与导出行数——
 	// 导出的是审计行本身，链里记录的是"谁在何时按什么条件导出过"，
 	// 行内容不入链。

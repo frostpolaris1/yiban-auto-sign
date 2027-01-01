@@ -54,6 +54,7 @@ func TestBuildCapacityShrinkReleasesExcessRows(t *testing.T) {
 		Plans:    e.sched,
 		Accounts: e.sched,
 		Tx:       e.db,
+		Audit:    e.audits,
 		Discover: fixedWindowDiscoverer{window: contract.Window{
 			Start: start, End: end, Source: contract.WindowPlatform,
 		}},
@@ -73,6 +74,9 @@ func TestBuildCapacityShrinkReleasesExcessRows(t *testing.T) {
 		WHERE school_task_id = $1::uuid AND day = $2::date AND state = 'pending'`,
 		taskID, day); got != demand {
 		t.Fatalf("first build pending = %d, want %d", got, demand)
+	}
+	if got := e.scalarInt(`SELECT count(*) FROM audit_logs WHERE action = 'schedule.plan_build'`); got != 1 {
+		t.Fatalf("schedule.plan_build audit rows = %d, want 1", got)
 	}
 
 	in.Util = 0.4 // 容量 32
@@ -135,6 +139,7 @@ func TestBuildCapacityRecoveryRevivesOnlyCapacityReleased(t *testing.T) {
 		Plans:    e.sched,
 		Accounts: e.sched,
 		Tx:       e.db,
+		Audit:    e.audits,
 		Discover: fixedWindowDiscoverer{window: contract.Window{
 			Start: start, End: end, Source: contract.WindowPlatform,
 		}},
@@ -254,6 +259,7 @@ func TestBuildCapacityCountsBoundEnabledEgressRows(t *testing.T) {
 		Plans:    e.sched,
 		Accounts: e.sched,
 		Tx:       e.db,
+		Audit:    e.audits,
 		Discover: fixedWindowDiscoverer{window: contract.Window{
 			Start: start, End: end, Source: contract.WindowPlatform,
 		}},

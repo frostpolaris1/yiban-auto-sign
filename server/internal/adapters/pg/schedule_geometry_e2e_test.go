@@ -87,6 +87,7 @@ func TestBuildRosterChangeRearrangesRealGeometry(t *testing.T) {
 		Plans:    e.sched,
 		Accounts: e.sched,
 		Tx:       e.db,
+		Audit:    e.audits,
 		Discover: fixedWindowDiscoverer{window: contract.Window{
 			Start: start, End: end, Source: contract.WindowPlatform,
 		}},

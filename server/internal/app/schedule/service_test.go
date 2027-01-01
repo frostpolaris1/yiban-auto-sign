@@ -907,8 +907,10 @@ func TestBuildCapacityTruncatesByRunAt(t *testing.T) {
 func newServiceWithAccounts(t *testing.T, w *fakeWindowStore, p *fakePlanStore,
 	a appschedule.Accounts, d *fakeDiscover) *appschedule.Service {
 	t.Helper()
+	tx := &fakeTx{}
 	svc, err := appschedule.NewService(appschedule.Deps{
-		Windows: w, Plans: p, Accounts: a, Discover: d, Tx: &fakeTx{},
+		Windows: w, Plans: p, Accounts: a, Discover: d, Tx: tx,
+		Audit: &fakeAuditRepo{tx: tx},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
