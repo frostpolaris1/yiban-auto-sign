@@ -6,6 +6,31 @@
 > 2026-11-27 旧 Python 栈退役，旧栈文档已删除。需要追溯时看 git 历史，
 > 不要把历史文档里的目录、脚本或命令当现行指引。
 
+## 首版开发入口
+
+在 `ui/` 执行一次 `npm ci`，按用途选择启动命令。
+
+| 用途 | 在 `ui/` 执行 | 浏览器入口 |
+|---|---|---|
+| 用户端交互 | `npm run dev:mock -- --host 127.0.0.1` | 打开 `http://127.0.0.1:5173/app`，用合成账号登录。数据随开发服务重启重置 |
+| 管理端展示 | `npm run build:showcase && npm run preview:showcase` | 打开 `http://127.0.0.1:4174/`。展示数据只读，不能验证写操作 |
+| 真实接口联调 | `npm run dev` | 默认端口 5173，`/api` 与 `/healthz` 代理到本机 Go 服务的 47183 端口 |
+
+两个开发模式共用默认端口。切换前先关闭旧服务，实际地址以终端输出为准。
+联调使用隔离数据库与合成账号。配置见 [服务端说明](../../server/README.md)。
+
+| 改动范围 | 主要目录 | 验收入口 |
+|---|---|---|
+| 用户端 | `ui/src/user-next/`、`ui/src/features/me/` | 在 `ui/` 构建后运行 `npm run test:e2e -- e2e/user-app.spec.ts` |
+| 管理端 | `ui/src/pages/`、`ui/src/features/`、`ui/src/components/shell/` | 在 `ui/` 构建后运行 `npm run test:e2e -- e2e/dashboard.spec.ts e2e/showcase.spec.ts` |
+| API 契约 | `server/contracts/openapi.yaml` | 在 `server/` 运行 `bash scripts/generate.sh --check`，在 `ui/` 运行 `npm run check:api` |
+| 业务与存储 | `server/internal/app/`、`server/internal/core/`、`server/internal/adapters/` | 从仓根运行 `bash server/scripts/verify.sh`，真库测试需指向独立 PostgreSQL 18 |
+
+前端构建与静态检查用 `npm run verify`。浏览器测试需安装 Playwright Chromium。
+验收登录后的今日回执时，先构建前端，再在 `server/` 执行
+`go test -tags browser ./cmd/server -run '^TestTodayBrowser$' -count=1 -v`。
+该测试使用真实 HTTP 与合成平台。未配置 `YIBAN_TEST_DATABASE_URL` 时跳过，不能记作通过。
+
 ## 现行文档
 
 | 文件 | 内容 |
