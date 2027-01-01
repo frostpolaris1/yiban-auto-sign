@@ -60,6 +60,8 @@ type workerDeps struct {
 	// buildWorkerDeps 按配置派生裸桶，保持单测可独立构造。
 	limiter appworker.RateGate
 	settle  appworker.SettleObserver
+	// observeBatch 记录单批 Step 耗时与满批标记（mx.ObserveBatch）。
+	observeBatch func(time.Duration, bool)
 	// attemptBudget 是一次尝试的总截止（0=不设限）。
 	// 由 workerAttemptBudget 从配置派生后注入，不在这里再算一遍：
 	// 派生规则只有一处，镜像判据只校验搬运（OCR C2 P3 口径）。
@@ -82,6 +84,7 @@ func buildWorkerDeps(cfg *config.Config, d workerDeps) appworker.Deps {
 		Egress:        d.egress,
 		Limiter:       limiter,
 		Settle:        d.settle,
+		ObserveBatch:  d.observeBatch,
 		Clock:         d.clock,
 		Location:      d.location,
 		Locations:     d.locations,
@@ -216,6 +219,8 @@ func (s *buildState) buildWorker() error {
 		limiter: gatedLimiter,
 		// /metrics 结算观测：结论词×耗时。未装配时 worker 行为不变。
 		settle: mx.Settle(),
+		// /metrics 批次观测：单批 Step 耗时×满批标记。
+		observeBatch: mx.ObserveBatch,
 		// 一次尝试的总截止：配置显式值优先，否则派生 0.8×租约。
 		// 必须早于租约到期，否则回收器会在持有者还在提交时把它放回去。
 		attemptBudget: workerAttemptBudget(cfg),

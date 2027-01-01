@@ -202,6 +202,10 @@ func TestBuildWiresMetricsObservers(t *testing.T) {
 	if got := sampleValue(t, body, `yiban_notify_delivery_total{channel="email",result="skipped"}`); got < 1 {
 		t.Errorf("投递埋点未接线：email/skipped = %v, want ≥1", got)
 	}
+	// Step(ctx, 7) 认领恰好 7 条，达到 limit 为满批：只记一笔 full 样本。
+	if got := sampleValue(t, body, `yiban_worker_batch_duration_seconds_count{fill="full"}`); got != 1 {
+		t.Errorf("批次耗时未接线：fill=full count = %v, want 1", got)
+	}
 }
 
 // sampleValue 读 Prometheus 文本里某条样本的值。缺样本即判失败：

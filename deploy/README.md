@@ -939,10 +939,21 @@ sudo tailscale serve --bg 47183  # https://<机名>.<tailnet>.ts.net → 127.0.0
 |---|---|---|
 | `worker_settle_total` | `outcome` | 结算结论词计数，含退避重试等非终态档 |
 | `worker_settle_duration_seconds` | `outcome` | 一次尝试（发现＋提交）耗时直方图，0.5s…128s |
+| `worker_batch_duration_seconds` | `fill` | 每个非空批次记录一次，从 Step 入口至收尾，含错误路径，不含轮间等待。满批为 `full`，其余为 `partial`。桶边界 0.5–128 秒 |
 | `egress_rate_rejections_total` | `egress` | 出口令牌桶拒绝次数（执行面与交互面同闸同源） |
 | `notify_delivery_total` | `channel`,`result` | 投递账本结论：sent/failed/skipped |
 | `notify_delivery_duration_seconds` | `channel` | 一次发送端口调用耗时；skipped 不产样本 |
 | `queue_inflight` / `queue_due` / `queue_today_final` / `queue_retrying` | — | 队列积压水位，scrape 时现查一条只读 SQL，无缓存 |
+
+当 `yiban_queue_due` 持续上升时，比较满批耗时与单次尝试耗时。单次均值平稳时，
+少数慢任务或结算延迟仍可能拖慢整批。以下查询按批次数加权，返回过去 15 分钟
+的满批平均耗时（秒）。没有满批时不返回数值。
+
+```promql
+sum(increase(yiban_worker_batch_duration_seconds_sum{fill="full"}[15m]))
+/
+(sum(increase(yiban_worker_batch_duration_seconds_count{fill="full"}[15m])) > 0)
+```
 
 **投递并发口径。** 账本重试循环 30 秒一轮，单轮最多认领 50 行；轮内按
 收件人分组并发，在途组上限 8、组内串行——同一收件人的多条通知在轮内

@@ -161,6 +161,11 @@ func (s *Service) CountRunning(ctx context.Context) (int64, error) {
 //     就退回队列**，否则它停在 running 上，该账号当天再也领不到新任务。
 //     已提交的行不退回：可能已在平台侧生效。
 func (s *Service) Step(ctx context.Context, limit int) (int, error) {
+	var batchStart time.Time
+	if s.deps.ObserveBatch != nil {
+		// 只装观测端口时在入口取时钟起点，避免无端口时多读一次时钟。
+		batchStart = s.deps.Clock.Now()
+	}
 	if limit < 1 {
 		limit = 1
 	}
@@ -190,6 +195,13 @@ func (s *Service) Step(ctx context.Context, limit int) (int, error) {
 	}
 	if len(tasks) == 0 {
 		return 0, nil
+	}
+	if s.deps.ObserveBatch != nil {
+		full := len(tasks) == limit
+		// 延后到本批结算完成（含错误返回）只记一笔；未认领到批次不记。
+		defer func() {
+			s.deps.ObserveBatch(s.deps.Clock.Now().Sub(batchStart), full)
+		}()
 	}
 	// 结果按任务下标写：每个协程只碰自己那一格，不需要额外加锁。
 	type outcome struct {

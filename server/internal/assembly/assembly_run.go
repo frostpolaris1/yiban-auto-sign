@@ -142,7 +142,7 @@ type Stack struct {
 	// 共享同一实例。无数据库时为 nil。
 	EngineState *appworker.EngineState
 	// Metrics 是 /metrics 埋点集：与路由挂载共用同一实例。
-	// 测试经它驱动观测面（假流）后抓取验证，生产写方只有四个埋点接线。
+	// 测试经它驱动观测面后抓取验证。生产观察者由装配层注入。
 	Metrics *appmetrics.Metrics
 	Close   func()
 }

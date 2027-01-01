@@ -195,15 +195,18 @@ type Deps struct {
 	Egress  Egress
 	Limiter RateGate
 	// Settle 可为 nil：缺端口就不记录结算埋点（/metrics 观测面）。
-	Settle    SettleObserver
-	Clock     coreclock.Clock
-	Location  *time.Location
-	Locations LocationSource
-	Photos    PhotoSource
-	Notifier  Notifier
-	Alerts    Alerts
-	Picker    TaskPicker
-	Logger    *slog.Logger
+	Settle SettleObserver
+	// ObserveBatch 记录每批 Step 的耗时与满批标记（dur, full）。
+	// 为 nil 时不记录；仅在成功认领到非空批次后记账，暂停/空批不记。
+	ObserveBatch func(time.Duration, bool)
+	Clock        coreclock.Clock
+	Location     *time.Location
+	Locations    LocationSource
+	Photos       PhotoSource
+	Notifier     Notifier
+	Alerts       Alerts
+	Picker       TaskPicker
+	Logger       *slog.Logger
 	// Paused 查询全局暂停开关（settings 行 engine.paused 的覆盖链生效值）。
 	// true 时 Step 整轮不动：不认领、不回收；查询故障原样上抛——
 	// 故障不是「未暂停」，急停面在故障时不得误放行。

@@ -52,6 +52,7 @@ type Metrics struct {
 
 	settleTotal      *prometheus.CounterVec
 	settleDuration   *prometheus.HistogramVec
+	batchDuration    *prometheus.HistogramVec
 	rateRejections   *prometheus.CounterVec
 	deliveryTotal    *prometheus.CounterVec
 	deliveryDuration *prometheus.HistogramVec
@@ -75,6 +76,11 @@ func New(logger *slog.Logger) *Metrics {
 			Help:    "一次尝试（发现＋提交）耗时分布，按结论词。",
 			Buckets: settleBuckets,
 		}, []string{"outcome"}),
+		batchDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace, Subsystem: "worker", Name: "batch_duration_seconds",
+			Help:    "单批 Step 入口到结算完成耗时分布，按是否满批（full/partial）。",
+			Buckets: settleBuckets,
+		}, []string{"fill"}),
 		rateRejections: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace, Subsystem: "egress", Name: "rate_rejections_total",
 			Help: "出口令牌桶拒绝取额次数；执行面与交互面共用同一装饰实例。",
@@ -90,7 +96,7 @@ func New(logger *slog.Logger) *Metrics {
 		}, []string{"channel"}),
 	}
 	m.registry.MustRegister(
-		m.settleTotal, m.settleDuration, m.rateRejections,
+		m.settleTotal, m.settleDuration, m.batchDuration, m.rateRejections,
 		m.deliveryTotal, m.deliveryDuration,
 	)
 	m.settle = &settleObserver{total: m.settleTotal, duration: m.settleDuration}
@@ -119,6 +125,15 @@ func (m *Metrics) Settle() SettleObserver { return m.settle }
 
 // Delivery 交出投递观测实现，供 assembly 注入 DispatcherDeps.Delivery。
 func (m *Metrics) Delivery() DeliveryObserver { return m.delivery }
+
+// ObserveBatch 记录单批 Step 耗时：fill 只取 full/partial 两个闭集值。
+func (m *Metrics) ObserveBatch(dur time.Duration, full bool) {
+	fill := "partial"
+	if full {
+		fill = "full"
+	}
+	m.batchDuration.WithLabelValues(fill).Observe(dur.Seconds())
+}
 
 // settleObserver 是结果词×耗时族。观测是旁路：无错误分支。
 type settleObserver struct {
