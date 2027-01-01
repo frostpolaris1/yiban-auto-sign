@@ -352,6 +352,17 @@ Canonical runtime files:
 | `YIBAN_AVG_ATTEMPT_SEC` | no | `3` | average duration of one account attempt in seconds (1..300); a capacity input. |
 | `YIBAN_EGRESS_RATE` | no | `1.0` | target attempts per second **per egress** (0.2..4.0). Each enabled `egresses` row with at least one `account_egress` binding is an independent GCRA bucket; plan capacity uses the sum `egress_rate × usable_egress_count`, while the execution gate enforces this rate on each bucket separately. |
 
+The worker persists `sign_tasks.submit_unconfirmed_at` before any submit
+request is sent. A claimed row with the marker reconciles first: discovery
+showing `already_done` settles success and clears the marker; unsigned before
+`YIBAN_TASK_SUBMIT_RECONCILE_COOLDOWN_SEC` waits with `wait_submit_confirm`;
+unsigned after it resends once; discovery failure retries under the unknown
+budget. Terminal rows that still carry the marker store `submit_unconfirmed`
+as their result word (UI failure guides include it) and lease reclaim, startup
+recovery and manual re-arm keep the marker. Plan builds (`schedule.plan_build`)
+and startup recovery (`task.startup_reclaim`) append audit rows in the same
+transaction.
+
 When human verification is active (`log` or `on`), the Content-Security-Policy
 also allows `https://challenges.cloudflare.com` for scripts, frames and
 connections; with `off` the policy is byte-for-byte the previous one.

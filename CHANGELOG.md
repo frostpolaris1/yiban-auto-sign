@@ -17,6 +17,7 @@
 - 用户端路径收进「我的」：`/app/settings` → `/app/me`，`/app/account` → `/app/me/account`，`/app/account/new` → `/app/me/account/new`，`/app/settings/time-pref` → `/app/me/time`，`/app/settings/password` → `/app/me/password`；旧路径保留重定向。
 
 **修复**
+- 未确认的签到提交在请求发出前先落库标记；进程崩溃、租约回收或手动重开后先发现对账，冷却（缺省 60 秒）内不重发，确认后清除，终态保留标记时结果词为「提交结果未确认」。
 - 用户端读取失败时不再显示空账号与全零统计；学校信息缺失时给出明确兜底；日历方向键不再把焦点移到未来日期。
 - 主题令牌改挂根节点，弹层与共享元素转场继承同一套颜色与动效时长。
 
