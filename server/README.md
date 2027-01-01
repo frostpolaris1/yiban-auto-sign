@@ -238,11 +238,11 @@ Database tests need a real PostgreSQL 18 and the DSN in
 `YIBAN_TEST_DATABASE_URL` (see Environment). CI starts a `postgres:18`
 service for the `stacks` job. When the DSN is set, `scripts/verify.sh`
 exports `PGOPTIONS=-c synchronous_commit=off` to its child processes: the
-disposable test database skips the WAL flush per commit, which cuts the
-database-backed packages' wall clock by more than half without changing
+disposable test database skips the WAL flush per commit, which roughly
+halves the wall clock of the database-backed packages without changing
 transaction visibility or any assertion. `PGOPTIONS` is a session setting
-for the clients `verify.sh` starts; nothing is written to the database and
-production connections are unaffected.
+for the clients `verify.sh` starts; the setting is not persisted in the
+database and production connections are unaffected.
 
 ## Boundary
 
