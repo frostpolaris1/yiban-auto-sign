@@ -157,7 +157,8 @@ func (s *fakeStore) insertPendingLocked(in corenotify.DeliveryInsert) corenotify
 			Status:         corenotify.DeliveryStatusPending,
 			NextRetryAt:    next,
 		},
-		Email: s.emails[in.UserID],
+		Category: s.categoryOfLocked(in.NotificationID),
+		Email:    s.emails[in.UserID],
 	}
 	s.deliveries[key] = item
 	s.deliveryOrder = append(s.deliveryOrder, key)
@@ -249,6 +250,17 @@ func (s *fakeStore) claimPresent(id string) bool {
 	return until.After(s.clock.Now())
 }
 
+// categoryOfLocked 取通知类别；调用方已持锁。
+func (s *fakeStore) categoryOfLocked(notificationID string) corenotify.Category {
+	for _, key := range s.order {
+		item := s.notifications[key]
+		if item.ID == notificationID {
+			return item.Category
+		}
+	}
+	return ""
+}
+
 // copyText 取通知的落库文本。调用方已持锁。
 func (s *fakeStore) copyText(notificationID string) (string, string) {
 	for _, key := range s.order {
@@ -301,10 +313,10 @@ func (s *fakeStore) MarkSkipped(_ context.Context, id, reason string) error {
 	})
 }
 
-// CountSentOnDay 与 pg 同口径：数某渠道 [from, to) 内 updated_at 命中
-// 且 status='sent' 的行。
+// CountSentOnDay 与 pg 同口径：数某渠道、某收件人、某类别在 [from, to) 内
+// updated_at 命中且 status='sent' 的行。
 func (s *fakeStore) CountSentOnDay(_ context.Context, channel corenotify.Channel,
-	from, to time.Time) (int, error) {
+	userID string, category corenotify.Category, from, to time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.countSentErr != nil {
@@ -313,6 +325,9 @@ func (s *fakeStore) CountSentOnDay(_ context.Context, channel corenotify.Channel
 	count := 0
 	for _, item := range s.deliveries {
 		if item.Channel != channel || item.Status != corenotify.DeliveryStatusSent {
+			continue
+		}
+		if item.UserID != userID || item.Category != category {
 			continue
 		}
 		if !item.UpdatedAt.Before(from) && item.UpdatedAt.Before(to) {

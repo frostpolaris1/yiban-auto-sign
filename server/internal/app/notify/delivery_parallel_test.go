@@ -260,8 +260,8 @@ func TestSendDueKeepsWebhookBudgetUnderConcurrency(t *testing.T) {
 		t.Fatalf("NewDispatcher: %v", err)
 	}
 	for i := 0; i < rows; i++ {
-		userID := fmt.Sprintf("hook-%02d", i)
-		store.emails[userID] = userID + "@example.com"
+		// 同一收件人同一类别共享一个额度桶：12 行争 3 个名额。
+		const userID = "hook-user"
 		seedRow(t, store, clk, userID, fmt.Sprintf("告警-%02d", i),
 			fmt.Sprintf("body-%02d", i), corenotify.ChannelWebhook)
 	}

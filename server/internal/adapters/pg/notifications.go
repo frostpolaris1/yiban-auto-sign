@@ -463,26 +463,36 @@ func (r *NotificationDeliveryRepo) MarkSkipped(ctx context.Context, id, reason s
 		 WHERE id = $1::uuid AND status = 'pending'`, reason)
 }
 
-// CountSentOnDay 统计某渠道在 [from, to) 时间窗内真发成功的行数。
+// CountSentOnDay 统计某渠道、某收件人、某通知类别在 [from, to) 内真发成功的行数。
 //
 // webhook 当日额度的单源就是账本本身：只有 sent 行占用额度，
-// failed/skipped 不计数、无需退还。时间口径用 updated_at
-// （MarkSent 写入的真发成功时刻），不是 created_at（入队时刻）：
-// 跨日重试成功的行归它真发的那一天。
+// failed/skipped 不计数、无需退还。计数按收件人与通知类别分桶：
+// 一个收件人的某类告警用满额度不压制其他收件人或其他类别。
+// 时间口径用 updated_at（MarkSent 写入的真发成功时刻），不是 created_at
+// （入队时刻）：跨日重试成功的行归它真发的那一天。
 func (r *NotificationDeliveryRepo) CountSentOnDay(ctx context.Context,
-	channel corenotify.Channel, from, to time.Time) (int, error) {
+	channel corenotify.Channel, userID string, category corenotify.Category,
+	from, to time.Time) (int, error) {
 	if channel != corenotify.ChannelEmail && channel != corenotify.ChannelWebhook {
 		return 0, validationError("delivery channel must be email or webhook")
+	}
+	if userID == "" {
+		return 0, validationError("user id is required")
+	}
+	if !category.Valid() {
+		return 0, validationError("notification category is not recognized")
 	}
 	if from.IsZero() || to.IsZero() || !from.Before(to) {
 		return 0, validationError("day window must be a non-empty [from, to)")
 	}
 	var count int
 	if err := r.db.q(ctx).QueryRow(ctx, `
-		SELECT count(*) FROM notification_deliveries
-		 WHERE channel = $1 AND status = 'sent'
-		   AND updated_at >= $2 AND updated_at < $3`,
-		string(channel), from, to).Scan(&count); err != nil {
+		SELECT count(*) FROM notification_deliveries d
+		  JOIN notifications n ON n.id = d.notification_id
+		 WHERE d.channel = $1 AND d.status = 'sent'
+		   AND d.user_id = $2::uuid AND n.category = $3
+		   AND d.updated_at >= $4 AND d.updated_at < $5`,
+		string(channel), userID, string(category), from, to).Scan(&count); err != nil {
 		return 0, mapError(err)
 	}
 	return count, nil

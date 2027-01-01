@@ -446,7 +446,7 @@
     "domain": [0, 1000],
     "default": 5,
     "group": ["通知"],
-    "doc": "webhook 推送日额度（0=不限额）。只有真发成功才占用，失败不计数",
+    "doc": "webhook 推送日额度（0=不限额）：按收件人×通知类别分桶，每桶每业务日上限；只有真发成功才占用，失败不计数",
     "sensitive": false,
     "scope": "server"
   },
