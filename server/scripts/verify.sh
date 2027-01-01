@@ -2,6 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# 真库测试指向一次性测试库：会话级 synchronous_commit=off 让提交不等 WAL 落盘。
+# 只影响测试库崩溃时已提交数据的持久性，不改变事务原子性、可见性，也不改任何
+# 断言与通过数；设置只经环境变量传给本脚本启动的客户端，不落库、不影响生产。
+# 实测同一棵树、同一个库：pg 包 80.0s → 34.6s，其中 goose 迁移 44.8s → 14.5s。
+# pgx 与 libpq 客户端（psql/pg_dump）都认 PGOPTIONS。
+if [ -n "${YIBAN_TEST_DATABASE_URL:-}" ]; then
+  export PGOPTIONS="${PGOPTIONS:+$PGOPTIONS }-c synchronous_commit=off"
+fi
+
 unformatted="$(gofmt -l .)"
 if [ -n "$unformatted" ]; then
   echo "gofmt required:" >&2
