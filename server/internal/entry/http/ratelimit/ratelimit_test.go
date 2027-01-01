@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -195,5 +196,100 @@ func TestIsTrustedPeer(t *testing.T) {
 		if got := IsTrustedPeer(c.remote, trusted); got != c.want {
 			t.Fatalf("IsTrustedPeer(%q) = %v, want %v", c.remote, got, c.want)
 		}
+	}
+}
+
+// 登录每邮箱桶回归：窗口有界且会过期。
+// 默认口径 10 次/分钟、burst 5：同归一邮箱第 6 次被拒，补充周期后恢复；
+// 换一个邮箱或另一个 auth.* 域不受影响。
+func TestLoginEmailBucketWindowBoundedAndExpires(t *testing.T) {
+	l, err := NewThrottle(Quota{PerMinute: 10, Burst: 5})
+	if err != nil {
+		t.Fatalf("NewThrottle: %v", err)
+	}
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	g := &Guard{Account: l}
+	email := "victim@example.com"
+	for i := 0; i < 5; i++ {
+		if ok, _ := g.AllowAccountIn("auth.login", email); !ok {
+			t.Fatalf("第 %d 次登录桶必须放行", i+1)
+		}
+	}
+	ok, wait := g.AllowAccountIn("auth.login", email)
+	if ok {
+		t.Fatal("同一邮箱第 6 次必须被拒")
+	}
+	// 10/分钟 = 6s 补 1 个令牌；等待必须有界且不超过一个补充周期。
+	if wait <= 0 || wait > 6*time.Second {
+		t.Fatalf("等待 = %v, want (0, 6s]", wait)
+	}
+	// 桶不等于永久封禁：推进一个补充周期后恢复。
+	now = now.Add(wait)
+	if ok, _ := g.AllowAccountIn("auth.login", email); !ok {
+		t.Fatal("窗口滑过后同一邮箱必须恢复放行")
+	}
+	// 别的邮箱不受影响。
+	if ok, _ := g.AllowAccountIn("auth.login", "other@example.com"); !ok {
+		t.Fatal("另一邮箱被误限")
+	}
+	// 另一 auth.* 域（例如 forgot）不共用登录桶。
+	if ok, _ := g.AllowAccountIn("auth.forgot", email); !ok {
+		t.Fatal("forgot 域与登录域不应共用桶")
+	}
+}
+
+// 注册每 IP 滑动窗口桶：5 次/10 分钟内第 6 次拒绝，整窗滑过后恢复；
+// 不同 IP 独立；表规模有界。
+func TestWindowThrottleWindowExpiresAndBounded(t *testing.T) {
+	l, err := NewWindowThrottle(5, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("NewWindowThrottle: %v", err)
+	}
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	for i := 0; i < 5; i++ {
+		if ok, _ := l.Allow("198.51.100.7"); !ok {
+			t.Fatalf("窗口内第 %d 次必须放行", i+1)
+		}
+	}
+	ok, wait := l.Allow("198.51.100.7")
+	if ok {
+		t.Fatal("第 6 次必须被拒")
+	}
+	if wait <= 0 || wait > 10*time.Minute {
+		t.Fatalf("等待 = %v, want (0, 10m]", wait)
+	}
+	if ok, _ := l.Allow("198.51.100.8"); !ok {
+		t.Fatal("不同 IP 被误限")
+	}
+	now = now.Add(10*time.Minute - time.Second)
+	if ok, _ := l.Allow("198.51.100.7"); ok {
+		t.Fatal("窗口未滑过不得提前恢复")
+	}
+	now = now.Add(time.Second)
+	if ok, _ := l.Allow("198.51.100.7"); !ok {
+		t.Fatal("窗口滑过后必须恢复")
+	}
+
+	// 表规模有界：超过上限后条目数不增长。
+	for i := 0; i < defaultMaxKeys+64; i++ {
+		l.Allow("key-" + strconv.Itoa(i))
+	}
+	if len(l.marks) > defaultMaxKeys {
+		t.Fatalf("窗口表条目 = %d, want <= %d", len(l.marks), defaultMaxKeys)
+	}
+}
+
+func TestNewWindowThrottleRejectsBadArguments(t *testing.T) {
+	if _, err := NewWindowThrottle(0, time.Minute); err == nil {
+		t.Fatal("limit=0 必须被拒绝")
+	}
+	if _, err := NewWindowThrottle(1, 0); err == nil {
+		t.Fatal("window=0 必须被拒绝")
+	}
+	var nilThrottle *WindowThrottle
+	if ok, _ := nilThrottle.Allow("x"); !ok {
+		t.Fatal("nil WindowThrottle 必须放行")
 	}
 }
