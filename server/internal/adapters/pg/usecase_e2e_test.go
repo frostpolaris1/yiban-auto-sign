@@ -82,7 +82,7 @@ func newUsecaseEnv(t *testing.T) *usecaseEnv {
 	}
 	users, err := appuser.NewService(appuser.Deps{
 		Users: e.users, Audit: e.audits, Tx: e.db, Clock: clk, KDF: coreauth.PlainHasher{}, Quota: fixedQuota(10000),
-		Sessions: stubIssuer{}, OwnerAccounts: e.users,
+		Sessions: stubIssuer{}, OwnerAccounts: e.users, Resets: pg.NewPasswordResetRepo(e.db),
 	})
 	if err != nil {
 		t.Fatalf("user service: %v", err)

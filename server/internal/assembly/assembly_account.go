@@ -111,6 +111,7 @@ func (s *buildState) buildUser() error {
 		Quota:         settingsResolver,
 		Sessions:      issuer,
 		OwnerAccounts: userRepo,
+		Resets:        pg.NewPasswordResetRepo(db),
 	})
 	if err != nil {
 		return fmt.Errorf("assembly: user service: %w", err)

@@ -106,6 +106,22 @@ func (r *PasswordResetRepo) Consume(ctx context.Context, tokenHash coreauth.Toke
 	return recordOrNotFound(record, err)
 }
 
+// RevokeUnused 把 userID 所有未使用且未过期的重置令牌置为已用。
+// 与 Consume 的兄弟令牌失效同判据：不动已过期行，避免与保留期清理的
+// expires_at 升序删除锁形成反向锁序。幂等；零行即没有可作废的令牌。
+func (r *PasswordResetRepo) RevokeUnused(ctx context.Context, userID string, now time.Time) error {
+	if userID == "" {
+		return validationError("user id is required")
+	}
+	_, err := r.db.q(ctx).Exec(ctx, `
+		UPDATE password_resets
+		   SET used_at = $2
+		 WHERE user_id = $1::uuid
+		   AND used_at IS NULL
+		   AND expires_at > $2`, userID, now)
+	return mapError(err)
+}
+
 func scanReset(row pgx.Row) (coreauth.PasswordReset, error) {
 	var (
 		record  coreauth.PasswordReset

@@ -129,6 +129,7 @@ func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Quota:         quotaResolver,
 		Sessions:      cliSessions{},
 		OwnerAccounts: userRepo,
+		Resets:        pg.NewPasswordResetRepo(db),
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "user create-master: %v\n", err)

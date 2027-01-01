@@ -376,7 +376,7 @@ func w2cNewEnvWithAnchor(t *testing.T, anchorPath string) *w2cEnv {
 	}).WithStats(statsSvc)
 	userSvc, err := appuser.NewService(appuser.Deps{
 		Users: e.users, Audit: e.audits, Tx: db, Clock: clk, KDF: coreauth.PlainHasher{}, Quota: fixedQuota(10000),
-		Sessions: e.sessions, OwnerAccounts: e.users,
+		Sessions: e.sessions, OwnerAccounts: e.users, Resets: pg.NewPasswordResetRepo(db),
 	})
 	if err != nil {
 		t.Fatalf("new user service: %v", err)
