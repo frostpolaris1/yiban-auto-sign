@@ -9,7 +9,7 @@
  *
  * 2026-12 Clear palette: a blue-grey canvas, white working surfaces, one
  * saturated blue for action, hairline dividers, no decorative elevation.
- * Dark is true black on the canvas; raised surfaces are neutral near-black.
+ * Dark keeps a black canvas with cool graphite surfaces and brighter controls.
  */
 
 :root[data-theme="light"] {
@@ -53,21 +53,16 @@
      contract while every legacy texture resolves to a neutral surface. */
   --un-pearl-a: var(--un-c-sunken);
   --un-pearl-b: var(--un-c-bg);
-  --un-pearl-c: var(--un-c-line);
   --un-pearl-edge: var(--un-c-strong);
   --un-pearl-ink: var(--un-c-soft);
 
   /* Elevation: hairlines, not paper. Transparent shadows keep legacy
      comma-separated declarations valid. */
   --un-shadow-sm: 0 1px 2px rgba(17, 19, 23, 0.05);
-  --un-shadow: 0 1px 2px rgba(17, 19, 23, 0.05), 0 12px 28px -20px rgba(17, 19, 23, 0.18);
-  --un-shadow-lift: 0 2px 4px rgba(17, 19, 23, 0.06), 0 20px 48px -22px rgba(17, 19, 23, 0.22);
   /* 底部悬浮胶囊：唯一允许的真实阴影，它是浮在内容之上的导航 */
-  --un-shadow-nav: var(--un-c-shadow-nav);
   --un-overlay: rgba(15, 23, 32, 0.42);
   --un-focus: var(--un-c-accent);
   --un-selection: rgba(20, 86, 217, 0.18);
-  --un-grain-opacity: 0;
   --un-pearl-opacity: 0;
   --un-mask-solid: #000;
 
@@ -83,8 +78,6 @@
   --un-text-body: 0.875rem;
   --un-text-sm: 0.8125rem;
   --un-text-micro: 0.75rem;
-  --un-leading-hero: 1;
-  --un-leading-display: 1.05;
   --un-leading-h1: 1.2;
   --un-leading-body: 1.6;
   --un-leading-sm: 1.5;
@@ -99,9 +92,7 @@
   --un-space-6: 32px;
   --un-space-7: 48px;
   --un-space-8: 64px;
-  --un-space-9: 96px;
   --un-container: 1080px;
-  --un-gutter: 24px;
   --un-page-pad: 32px;
   --un-radius-lg: var(--un-t-r-lg);
   --un-radius-md: var(--un-t-r-md);
@@ -113,7 +104,6 @@
 
   /* Motion */
   --un-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --un-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --un-press: 90ms;
   --un-switch: 150ms;
   --un-expand: 200ms;
@@ -124,7 +114,7 @@
   --un-c-accent: #1456d9;
   --un-c-accent-hover: #0e45b3;
   --un-c-accent-soft: #ebf2ff;
-  --un-c-bg: #edeff3;
+  --un-c-bg: #eff2f7;
   --un-c-btn-danger-bg: #c42828;
   --un-c-btn-danger-hover: #a51e1e;
   --un-c-btn-primary-bg: #1456d9;
@@ -214,19 +204,14 @@
   /* Decorative tokens retired */
   --un-pearl-a: var(--un-c-raised);
   --un-pearl-b: var(--un-c-surface);
-  --un-pearl-c: var(--un-c-sunken);
   --un-pearl-edge: var(--un-c-line);
   --un-pearl-ink: var(--un-c-soft);
 
   /* Elevation */
   --un-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --un-shadow: 0 2px 6px rgba(0, 0, 0, 0.45), 0 16px 40px -24px rgba(0, 0, 0, 0.9);
-  --un-shadow-lift: 0 4px 10px rgba(0, 0, 0, 0.5), 0 24px 56px -26px rgba(0, 0, 0, 0.95);
-  --un-shadow-nav: var(--un-c-shadow-nav);
   --un-overlay: rgba(0, 0, 0, 0.68);
   --un-focus: var(--un-c-accent);
   --un-selection: rgba(130, 184, 255, 0.24);
-  --un-grain-opacity: 0;
   --un-pearl-opacity: 0;
   --un-mask-solid: #000;
 
@@ -242,8 +227,6 @@
   --un-text-body: 0.875rem;
   --un-text-sm: 0.8125rem;
   --un-text-micro: 0.75rem;
-  --un-leading-hero: 1;
-  --un-leading-display: 1.05;
   --un-leading-h1: 1.2;
   --un-leading-body: 1.6;
   --un-leading-sm: 1.5;
@@ -258,9 +241,7 @@
   --un-space-6: 32px;
   --un-space-7: 48px;
   --un-space-8: 64px;
-  --un-space-9: 96px;
   --un-container: 1080px;
-  --un-gutter: 24px;
   --un-page-pad: 32px;
   --un-radius-lg: var(--un-t-r-lg);
   --un-radius-md: var(--un-t-r-md);
@@ -272,7 +253,6 @@
 
   /* Motion (same in both themes) */
   --un-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --un-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --un-press: 90ms;
   --un-switch: 150ms;
   --un-expand: 200ms;
@@ -282,7 +262,7 @@
   /* Sign Ledger 设计层：与演示稿 ui/lab/product/product.css 同值 */
   --un-c-accent: #82b8ff;
   --un-c-accent-hover: #a6ccff;
-  --un-c-accent-soft: #0d1a2b;
+  --un-c-accent-soft: #162740;
   --un-c-bg: #000000;
   --un-c-btn-danger-bg: #d13434;
   --un-c-btn-danger-hover: #e04545;
@@ -296,22 +276,22 @@
   --un-c-line: transparent;
   --un-c-line-soft: transparent;
   --un-c-line-strong: #6a6f76;
-  --un-c-muted: #9ba3ad;
+  --un-c-muted: #aab4c3;
   --un-c-panel-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --un-c-raised: #14161a;
+  --un-c-raised: #1b212b;
   --un-c-shadow-dock: 0 14px 36px -10px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --un-c-shadow-float: 0 24px 60px -16px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.07);
   --un-c-shadow-nav: 0 18px 44px -18px rgba(0, 0, 0, 0.95), 0 2px 6px rgba(0, 0, 0, 0.5);
-  --un-c-nav-surface: rgba(20, 23, 28, 0.9);
+  --un-c-nav-surface: rgba(29, 35, 45, 0.95);
   --un-c-soft: #c6ccd4;
   --un-c-strong: #3a3f46;
   --un-c-success: #45d6a0;
-  --un-c-success-soft: #0b211a;
-  --un-c-sunken: #101216;
-  --un-c-sunken-hover: #191c21;
-  --un-field: #14171c;
-  --un-field-hover: #1b1f25;
-  --un-c-surface: #0a0b0d;
+  --un-c-success-soft: #0b2b23;
+  --un-c-sunken: #1b2029;
+  --un-c-sunken-hover: #242c38;
+  --un-field: #1c222d;
+  --un-field-hover: #252e3c;
+  --un-c-surface: #12151b;
   --un-c-warning: #f0bd66;
   --un-c-warning-soft: #2a1d0b;
   --un-c-on-solid: #ffffff;

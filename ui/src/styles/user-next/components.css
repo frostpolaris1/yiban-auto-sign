@@ -40,7 +40,6 @@
   min-height: var(--un-touch);
   padding: 0 20px;
   border: 1px solid var(--un-btn-border);
-  border-radius: var(--un-radius-pill);
   background: var(--un-btn-bg);
   color: var(--un-btn-fg);
   font-size: 0.875rem;
@@ -122,64 +121,13 @@
   --un-btn-border: color-mix(in srgb, var(--un-danger) 46%, transparent);
 }
 
-.un-btn--sm {
-  min-height: 36px;
-  padding-inline: 16px;
-  font-size: 0.8125rem;
-}
-
-.un-btn--xs {
-  min-height: 32px;
-  padding-inline: 12px;
-  font-size: 0.75rem;
-}
-
-.un-btn--lg {
-  min-height: 48px;
-  padding-inline: 24px;
-  font-size: 0.9375rem;
-}
-
-.un-btn--block {
-  width: 100%;
-}
-
-.un-btn__icon {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  stroke-width: 1.75;
-}
-
 .un-icon-btn {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--un-touch);
-  height: var(--un-touch);
-  border: 1px solid transparent;
-  border-radius: var(--un-radius-pill);
-  background: transparent;
-  color: var(--un-ink-soft);
-  transition:
-    background-color var(--un-switch) var(--un-ease),
-    border-color var(--un-switch) var(--un-ease),
-    color var(--un-switch) var(--un-ease),
-    transform var(--un-press) var(--un-ease);
-}
-
-.un-icon-btn:hover {
-  background: var(--un-blue-faint);
-  color: var(--un-ink);
 }
 
 .un-icon-btn:active {
   transform: scale(0.94);
-}
-
-.un-icon-btn--bordered {
-  border-color: var(--un-line);
-  background: var(--un-surface);
 }
 
 .un-icon-btn svg {
@@ -234,90 +182,6 @@
   color: var(--un-blue-deep);
 }
 
-.un-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.un-chip__dot {
-  width: 5px;
-  height: 5px;
-  flex: none;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.un-dot--live {
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 14%, transparent);
-}
-
-.un-sheet {
-  position: relative;
-  border: 1px solid var(--un-line-soft);
-  border-radius: var(--un-radius-lg);
-  background: var(--un-surface);
-  box-shadow: var(--un-shadow-sm);
-}
-
-.un-sheet--pad {
-  padding: var(--un-space-5);
-}
-
-.un-sheet--flat {
-  box-shadow: none;
-}
-
-.un-sheet--raised {
-  background: var(--un-surface-raised);
-  box-shadow: var(--un-shadow);
-}
-
-.un-sheet--pearl {
-  isolation: isolate;
-}
-
-.un-sheet--pearl::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border-radius: inherit;
-  padding: 1px;
-  background: conic-gradient(
-    from 218deg at 26% 14%,
-    var(--un-pearl-a),
-    var(--un-pearl-b),
-    var(--un-pearl-c),
-    var(--un-pearl-a)
-  );
-  -webkit-mask:
-    linear-gradient(var(--un-ink) 0 0) content-box,
-    linear-gradient(var(--un-ink) 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(var(--un-ink) 0 0) content-box,
-    linear-gradient(var(--un-ink) 0 0);
-  mask-composite: exclude;
-  opacity: var(--un-pearl-opacity);
-  pointer-events: none;
-}
-
-.un-pearl-field {
-  background:
-    radial-gradient(120% 120% at 18% 10%, var(--un-pearl-b), transparent 52%),
-    conic-gradient(from 220deg at 30% 20%, var(--un-pearl-a), var(--un-pearl-b), var(--un-pearl-c), var(--un-pearl-a));
-  color: var(--un-pearl-ink);
-}
-
-.un-rule {
-  height: 1px;
-  border: 0;
-  background: var(--un-line-soft);
-}
-
 .un-link {
   padding: 0;
   border: 0;
@@ -352,14 +216,7 @@
   color: var(--un-ink-soft);
 }
 
-.un-field__optional {
-  font-size: 0.75rem;
-  font-weight: 400;
-  color: var(--un-ink-muted);
-}
-
 .un-input,
-.un-textarea,
 .un-select {
   width: 100%;
   min-height: var(--un-touch);
@@ -376,12 +233,6 @@
     background-color var(--un-switch) var(--un-ease);
 }
 
-.un-textarea {
-  min-height: 96px;
-  padding-block: 12px;
-  resize: vertical;
-}
-
 .un-select {
   appearance: none;
   padding-right: 40px;
@@ -396,14 +247,12 @@
 }
 
 .un-input:hover,
-.un-textarea:hover,
 .un-select:hover {
   border-color: transparent;
   background-color: var(--un-field-hover);
 }
 
 .un-input:focus:not(:focus-visible),
-.un-textarea:focus:not(:focus-visible),
 .un-select:focus:not(:focus-visible) {
   outline: none;
   border-color: var(--un-blue);
@@ -411,19 +260,15 @@
 }
 
 .un-input:focus-visible,
-.un-textarea:focus-visible,
 .un-select:focus-visible {
-  border-color: var(--un-blue);
   box-shadow: 0 0 0 3px var(--un-blue-faint);
 }
 
-.un-input::placeholder,
-.un-textarea::placeholder {
+.un-input::placeholder {
   color: var(--un-ink-faint);
 }
 
 .un-input:disabled,
-.un-textarea:disabled,
 .un-select:disabled {
   background: var(--un-canvas-deep);
   color: var(--un-ink-muted);
@@ -483,37 +328,6 @@
   transform: translateX(18px);
 }
 
-.un-segmented {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--un-line-soft);
-  border-radius: var(--un-radius-pill);
-  background: color-mix(in srgb, var(--un-canvas-deep) 72%, transparent);
-}
-
-.un-segmented__item {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--un-radius-pill);
-  background: transparent;
-  color: var(--un-ink-muted);
-  font-size: 0.75rem;
-  font-weight: 600;
-  transition:
-    background-color var(--un-switch) var(--un-ease),
-    color var(--un-switch) var(--un-ease),
-    box-shadow var(--un-switch) var(--un-ease);
-}
-
-.un-segmented__item[aria-selected="true"],
-.un-segmented__item[data-state="active"] {
-  background: var(--un-surface-raised);
-  color: var(--un-ink);
-  box-shadow: var(--un-shadow-sm);
-}
-
 .un-skeleton {
   border-radius: var(--un-radius-sm);
   background: linear-gradient(
@@ -533,27 +347,6 @@
   to {
     background-position: -100% 0;
   }
-}
-
-.un-empty {
-  display: grid;
-  justify-items: start;
-  gap: var(--un-space-3);
-  padding: var(--un-space-5);
-  border: 1px dashed var(--un-line);
-  border-radius: var(--un-radius-lg);
-  background: color-mix(in srgb, var(--un-surface) 52%, transparent);
-}
-
-.un-empty__title {
-  font-size: var(--un-text-h3);
-  font-weight: 600;
-}
-
-.un-empty__text {
-  max-width: 44ch;
-  color: var(--un-ink-muted);
-  font-size: var(--un-text-sm);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -584,10 +377,4 @@
   border-color: color-mix(in srgb, var(--un-warning) 30%, transparent);
   background: var(--un-warning-soft);
   color: var(--un-warning);
-}
-
-.un-alert--success {
-  border-color: color-mix(in srgb, var(--un-success) 28%, transparent);
-  background: var(--un-success-soft);
-  color: var(--un-success);
 }

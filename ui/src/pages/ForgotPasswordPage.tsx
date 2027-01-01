@@ -14,6 +14,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useMutation } from '@tanstack/react-query'
+import { useOnline } from '@/components/ui/ConnectionNotice'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { TextInput } from '@/components/ui/Input'
@@ -32,6 +33,7 @@ export function ForgotPasswordPage() {
   const alertRef = useRef<HTMLDivElement>(null)
 
   const mutation = useMutation({
+    networkMode: 'always',
     mutationFn: () => forgotPassword(buildForgotBody({ email })),
     onError: (error) => {
       // 400 是邮箱本身不合格：归到字段。其余（413、5xx、断网）走通栏提示。
@@ -46,6 +48,7 @@ export function ForgotPasswordPage() {
   })
 
   const sent = mutation.isSuccess
+  const online = useOnline()
   const pending = mutation.isPending
 
   // 成功：焦点给结果提示，读屏器随即播报固定文案。
@@ -85,7 +88,7 @@ export function ForgotPasswordPage() {
             className="auth-form"
             onSubmit={(event) => {
               event.preventDefault()
-              if (pending) return
+              if (pending || !online) return
               setEmailError(null)
               setGeneralError(null)
               mutation.mutate()
@@ -99,6 +102,7 @@ export function ForgotPasswordPage() {
               placeholder="name@example.com"
               autoComplete="email"
               required
+              readOnly={pending}
               value={email}
               error={emailError ?? undefined}
               onChange={(event) => setEmail(event.target.value)}
@@ -114,7 +118,7 @@ export function ForgotPasswordPage() {
               variant="primary"
               type="submit"
               className="auth-submit"
-              disabled={pending}
+              disabled={pending || !online}
               aria-busy={pending}
             >
               {pending ? '发送中…' : '发送重置链接'}

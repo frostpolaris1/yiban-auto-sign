@@ -2,7 +2,7 @@
  * **功能**
  * 应用入口。挂载 React 根节点，注册全局 401 处置。
  * 样式表按 vendor、颜色令牌、尺寸基准、项目覆盖、用户端五层加载。
- * 新的 user-next 层接在用户端旧表之后；旧表只服务尚未迁移的页面。
+ * 新的 user-next 层接在用户端旧表之后；user-app.css 仅保留新旧入口共享规则。
  *
  * **归属**
  * `app` 装配层：只组合，不承载域逻辑。
@@ -32,7 +32,6 @@ import '@/styles/user-next/tokens.css'
 import '@/styles/user-next/base.css'
 import '@/styles/user-next/components.css'
 import '@/styles/user-next/shell.css'
-import '@/styles/user-next/today.css'
 import '@/styles/user-next/records.css'
 import '@/styles/user-next/me.css'
 import '@/styles/user-next/account.css'
@@ -44,6 +43,10 @@ import '@/styles/user-next/ledger-components.css'
 import '@/styles/user-next/ledger.css'
 import '@/styles/user-next/flat.css'
 import '@/styles/user-next/nav.css'
+import '@/styles/user-next/binding.css'
+import '@/styles/user-next/daily.css'
+import '@/styles/user-next/recovery.css'
+import '@/styles/user-next/settings.css'
 
 setUnauthorizedHandler((path) => {
   if (!isSessionExpiry(path)) return

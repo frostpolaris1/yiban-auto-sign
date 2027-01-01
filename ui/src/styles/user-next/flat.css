@@ -19,7 +19,6 @@
 
 /* 表单域已是色调填充；聚焦仍给一圈可见的蓝色环 */
 .un-input:focus-visible,
-.un-textarea:focus-visible,
 .un-select:focus-visible {
   border-color: var(--un-blue);
 }

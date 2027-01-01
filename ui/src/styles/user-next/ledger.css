@@ -1,9 +1,4 @@
-/*
- * user-next/ledger.css — 壳层的底部悬浮胶囊导航。
- *
- * 只负责导航本身与底部让位；页面内容样式留在各自样式表。
- * 颜色一律取 tokens.css 的 --un-*；本文件不写颜色字面量（token-gate 会扫）。
- */
+/* 今日账本与站点壳层的布局衔接、导航和分栏适配。 */
 
 .sl-scope {
   --sl-nav-h: 64px;
@@ -22,12 +17,7 @@
   font-size: 11px;
 }
 
-/* 触控热区：设计层要求 44px。旧组件里筛选片只有 32 高、开关 26 高，
-   月历格在 320 宽下宽度受七列限制，只能补高度。 */
-.sl-scope .vn-month__filter {
-  min-height: 44px;
-}
-
+/* 月历格在窄屏下受七列限制，先保证垂直热区。 */
 .sl-scope .vn-cal__cell {
   min-height: 44px;
 }
@@ -82,11 +72,6 @@
   padding-block: 0;
 }
 
-/* 用当天状态色区分主卡，时间、窗口与回执仍由同一套组件展示。 */
-.sl-scope .d-stage__wash {
-  background: linear-gradient(112deg, var(--c-surface) 24%, var(--tone-soft));
-}
-
 .sl-scope .d-hero__time {
   font-family: var(--un-font-sans);
   font-weight: 700;
@@ -103,21 +88,20 @@
 }
 
 .sl-scope .d-week .d-day.is-today {
-  background: var(--un-blue-soft);
   color: var(--un-blue);
 }
 
 @media (min-width: 375px) and (max-width: 640px) and (min-height: 721px) {
-  .sl-scope .d-stage.d-tone--success .d-specs {
+  .sl-scope .d-stage .d-specs {
     grid-template-columns: 1fr 1.1fr 1fr;
   }
 
-  .sl-scope .d-stage.d-tone--success .d-spec:nth-child(3) {
+  .sl-scope .d-stage .d-spec:nth-child(3) {
     grid-column: auto;
     border-top: 0;
   }
 
-  .sl-scope .d-stage.d-tone--success .d-spec {
+  .sl-scope .d-stage .d-spec {
     padding-inline: 8px;
   }
 }
@@ -153,13 +137,6 @@
   }
 }
 
-/* 空账号时正文只剩一张居中卡，页脚跟着收成同一列，否则贴左脱轴 */
-.sl-scope .sl-page .d-today-page__foot--center {
-  max-width: 560px;
-  margin-inline: auto;
-  text-align: center;
-}
-
 /* 设计层页面自带 .d-container（max-width 1120），横向内距只由壳的 .un-container 出：
    否则两层各减一次，390 宽只剩 326，日历格子被压到 39px（44px 触控线以下）。 */
 .sl-scope .sl-page {
@@ -177,12 +154,11 @@
   /* 窄屏与页面 16px 页边对齐，否则胶囊比主卡左右各宽出 4px */
   width: min(328px, calc(100vw - 32px));
   height: var(--sl-nav-h);
-  padding: 8px;
+  padding: 7px 8px;
   display: grid;
   grid-template-columns: repeat(var(--sl-nav-count, 3), minmax(0, 1fr));
   border: 1px solid var(--c-line);
   border-radius: var(--r-pill);
-  background: var(--c-surface);
   box-shadow: var(--c-shadow-nav);
   transform: translateX(-50%);
 }
@@ -192,12 +168,12 @@
   /* 丸是不透明底：压在导航项之上，灰字才不会被盖成「灰字压黑丸」；
      丸内的白字层随父移动，结构上不会漂移。 */
   z-index: 2;
-  top: 8px;
+  top: 7px;
   left: 8px;
   width: calc((100% - 16px) / var(--sl-nav-count, 3));
   height: calc(var(--sl-nav-h) - 16px);
   border-radius: var(--sl-r-pill);
-  background: var(--c-ink);
+  background: var(--un-blue);
   transform: translate3d(calc(var(--sl-nav-index, 0) * 100%), 0, 0);
   transition: transform var(--sl-dur-5) var(--sl-ease-spring);
   pointer-events: none;
@@ -259,7 +235,7 @@
 }
 
 .sl-capsule__item--on {
-  color: var(--c-bg);
+  color: var(--un-on-accent);
   pointer-events: none;
 }
 
@@ -342,12 +318,6 @@
   --nav-clear: var(--un-t-nav-clear);
 }
 
-/* 历史里没有记录的那天：用发丝线色，不用语义色假装它签过或漏过 */
-.d-day--none .d-mark,
-.d-mark--none {
-  background: var(--c-line-strong);
-}
-
 /*
  * 记录页与「我的」页对齐今天页：栅格宽度、卡距、日历灰阶。
  * 都写在 .sl-scope 下，避免改 clear.css 的旧媒体查询。
@@ -357,11 +327,6 @@
     grid-template-columns: minmax(0, 1fr) 356px;
     gap: 24px;
   }
-}
-
-/* 月列表的 4px 右内距是给滚动条留的，实际让高亮与分隔线右缘错开 4px */
-.sl-scope .vn-month__list {
-  padding-right: 0;
 }
 
 /* 7 列 + 6 道 4px 缝：390 宽时正好每格 44px，是热区下限 */
@@ -386,8 +351,6 @@
 }
 
 .sl-scope .vn-cal__cell.is-selected {
-  background: var(--un-blue-soft);
-  box-shadow: inset 0 0 0 1px var(--un-blue);
   color: var(--un-c-accent);
 }
 
@@ -399,29 +362,6 @@
 
 .sl-scope .vn-cal__cell.is-today .vn-cal__num {
   color: var(--un-c-accent);
-}
-
-/* 统计合为一行，六周月份也给选日和回执留空间。 */
-.sl-scope .vn-records__stats {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0;
-  padding-block: 16px;
-  border-radius: var(--un-radius-lg);
-  background: var(--un-surface);
-}
-
-.sl-scope .vn-records__stat {
-  align-items: center;
-  flex-direction: column;
-  padding: 0 6px;
-  gap: 6px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.sl-scope .vn-records__stat + .vn-records__stat {
-  border-left: 1px solid var(--un-line);
 }
 
 @media (max-width: 959px) {
@@ -443,31 +383,9 @@
   }
 }
 
-/* 头像语言统一：今天页是中性圆角方块，这里不再用蓝圆 */
-.sl-scope .vn-me__avatar {
-  border-radius: var(--un-t-r-md);
-  background: var(--un-c-sunken);
-  color: var(--un-c-ink);
-  font-weight: 600;
-}
-
 /* 底注别再出现「理员可见。」这种四字孤尾 */
 .sl-scope .vn-me__aside-note {
   text-wrap: pretty;
-}
-
-/* ---- 记录页：右栏默认收在 4 整行（行高 44），不把第 5 行切一半 ---- */
-@media (min-width: 960px) {
-  .sl-scope .vn-month__list {
-    max-height: 176px;
-  }
-}
-
-/* 移动端别把月汇总藏掉：4 个数＋一行结论就是这一页的答案 */
-@media (max-width: 959px) {
-  .sl-scope .vn-cal__summary {
-    display: block;
-  }
 }
 
 /* 邻月上下两半一致：下月不再叠加未来态的更深灰 */
@@ -475,52 +393,11 @@
   opacity: 0.8;
 }
 
-/* 筛选片：保留 44px 热区，视觉收到「下划线页签」，不再五颗圆蛋 */
-.sl-scope .vn-month__filter {
-  min-height: 44px;
-  padding: 0 8px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: none;
-  color: var(--un-c-muted);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.sl-scope .vn-month__filter[aria-pressed='true'] {
-  border-bottom-color: var(--un-c-accent);
-  background: none;
-  color: var(--un-c-ink);
-  font-weight: 600;
-}
-
-/* ---- 记录页筛选：单行不折，配一条通栏底轨；回收约 50px 高度 ---- */
-.sl-scope .vn-month__filters {
-  flex-wrap: nowrap;
-  gap: 0;
-  border-bottom: 1px solid var(--un-c-line);
-}
-
-.sl-scope .vn-month__filters::-webkit-scrollbar {
-  display: none;
-}
-
-.sl-scope .vn-month__filter {
-  flex: 1 1 auto;
-  padding: 0 5px;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  text-align: center;
-  white-space: nowrap;
-}
-
 /* ---- 卡距全站统一：桌面 20，移动 20 ---- */
 .sl-scope .vn-me__main,
 .sl-scope .vn-me__side,
 .sl-scope .vn-records,
-.sl-scope .vn-records__rail,
-.sl-scope .vn-records__top {
+.sl-scope .vn-records__rail {
   gap: 20px;
 }
 
@@ -574,11 +451,6 @@
   .sl-scope .vn-account .un-account__rail {
     gap: 20px;
   }
-
-  /* 现场照片的空态与网格同宽：原来只占 181px，右侧空出一条 */
-  .sl-scope .vn-account .un-photos__empty {
-    margin: 0;
-  }
 }
 
 /* ---- 记录页移动端：月汇总掉到第二行独占，不再被挤成「已 / 签」 ---- */
@@ -590,18 +462,12 @@
   }
 
   .sl-scope .vn-cal__summary {
-    flex: 0 0 100%;
     white-space: nowrap;
-    text-align: left;
   }
 
   /* 账号页移动端卡距按 20，与其余页面同一档 */
   .sl-scope .vn-account .un-account__grid {
     gap: 20px;
-  }
-
-  .sl-scope .vn-account .un-photos__empty {
-    margin: 0;
   }
 }
 
@@ -620,23 +486,12 @@
     row-gap: 0;
   }
 
-  .sl-scope .vn-account .un-photos__empty > .un-photos__empty-mark {
-    width: 28px;
-    height: 28px;
-    font-size: 18px;
-    line-height: 1;
-  }
-
   .sl-scope .vn-account .un-account__controls .un-row {
     padding: 6px 16px;
   }
 
   .sl-scope .vn-account .un-section__foot {
     padding-top: 8px;
-  }
-
-  .sl-scope .vn-records__note {
-    text-wrap: pretty;
   }
 }
 
@@ -701,21 +556,6 @@
   border-radius: var(--un-t-r-sm);
   padding-left: 10px;
   padding-right: 10px;
-}
-
-/* 窄屏在一行展示整周，保持纵向点击空间。 */
-@media (max-width: 380px) {
-  .sl-scope .d-week__row {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 0;
-    overflow: visible;
-    contain: none;
-  }
-
-  .sl-scope .d-day__foot {
-    font-size: 11px;
-  }
 }
 
 /* 已签到时，时间和窗口已在回执中列明。手机首屏优先留给七日选日。 */
@@ -792,4 +632,26 @@
   .sl-scope .d-today-page .d-spec {
     padding: 9px 12px;
   }
+}
+
+.sl-scope .un-week-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--un-space-3);
+  padding: var(--un-space-4);
+  color: var(--un-ink-soft);
+}
+
+@media (max-width: 640px) and (prefers-reduced-motion: no-preference) {
+  /* 成功回执落定一次。沿用印记的 transform，缩放不会挤动时间和按钮。 */
+  .sl-scope .d-tone--success .d-stage__wash::after {
+    animation: un-receipt 320ms var(--un-ease) both;
+  }
+}
+
+@keyframes un-receipt {
+  from { opacity: 0; scale: .72; }
+  65% { scale: 1.08; }
+  to { opacity: 1; scale: 1; }
 }

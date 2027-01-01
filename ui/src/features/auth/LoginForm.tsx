@@ -19,6 +19,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useOnline } from '@/components/ui/ConnectionNotice'
 import { Alert } from '@/components/ui/Alert'
 import { Icon } from '@/components/ui/Icon'
 import { PasswordInput, TextInput } from '@/components/ui/Input'
@@ -48,6 +49,7 @@ export function LoginForm({ redirect, expired, onSignInStart, onSignInFailed }: 
   const errorRef = useRef<HTMLDivElement>(null)
 
   const mutation = useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       // 展示模式：无后端，任意输入都直接进入（合成会话由 useMe 常驻提供）。
       if (SHOWCASE) {
@@ -87,6 +89,7 @@ export function LoginForm({ redirect, expired, onSignInStart, onSignInFailed }: 
     },
   })
 
+  const online = useOnline()
   const pending = mutation.isPending
 
   // 错误块只在失败次数变化时接焦点：同一次失败不重复抢焦点，
@@ -112,14 +115,14 @@ export function LoginForm({ redirect, expired, onSignInStart, onSignInFailed }: 
         </div>
       ) : null}
 
-      <h2>欢迎回来</h2>
-      <p className="sub">登录后查看账号与今天的签到结果。</p>
+      <h2>{expired ? '重新登录签到助手' : '欢迎回来'}</h2>
+      <p className="sub">{expired ? '请使用本站邮箱和登录密码，无需修改易班口令。' : '登录后查看账号与今天的签到结果。'}</p>
 
       <form
         className="auth-form"
         onSubmit={(event) => {
           event.preventDefault()
-          if (pending) return
+          if (pending || !online) return
           mutation.reset()
           onSignInStart?.()
           mutation.mutate()
@@ -135,6 +138,7 @@ export function LoginForm({ redirect, expired, onSignInStart, onSignInFailed }: 
           placeholder="name@example.com"
           autoComplete="username"
           required
+          readOnly={pending}
           value={email}
           onChange={(event) => {
             setEmail(event.target.value)
@@ -150,9 +154,10 @@ export function LoginForm({ redirect, expired, onSignInStart, onSignInFailed }: 
           autoComplete="current-password"
           enterKeyHint="go"
           required
+          readOnly={pending}
           value={password}
           labelAction={
-            <Link className="app-inline-link" to="/forgot-password">
+            <Link className="app-inline-link" disabled={pending} to="/forgot-password">
               忘记密码？
             </Link>
           }
@@ -181,7 +186,7 @@ export function LoginForm({ redirect, expired, onSignInStart, onSignInFailed }: 
         <button
           className="btn btn--primary auth-submit"
           type="submit"
-          disabled={pending}
+          disabled={pending || !online}
           aria-busy={pending}
         >
           {pending ? '登录中…' : '登录'}
@@ -190,7 +195,7 @@ export function LoginForm({ redirect, expired, onSignInStart, onSignInFailed }: 
 
       <p className="auth-switch-hint">
         还没有账号？
-        <Link className="app-inline-link" to="/register">
+        <Link className="app-inline-link" disabled={pending} to="/register">
           创建一个
         </Link>
         ，或联系管理员开通。

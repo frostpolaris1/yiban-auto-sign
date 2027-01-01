@@ -16,7 +16,7 @@ export function signErrorText(error: unknown): string {
     if (error.status === 403) return '没有权限执行这个操作。'
     if (error.status === 404) return '没有找到可签到的任务或窗口，请稍后重试。'
     if (error.status === 429) return '操作太频繁，请稍后再试。'
-    if (error.status === 503) return '系统维护中，请稍后再试。'
+    if (error.status === 503) return '服务暂时不可用，请稍后再试。'
     if (error.status === 409) {
       switch (error.code) {
         case 'window_closed':
@@ -31,9 +31,9 @@ export function signErrorText(error: unknown): string {
           return '当前状态不能签到。'
       }
     }
-    return '签到没有成功，请稍后再试。'
+    return '暂时无法确认是否已提交，请先核对今天的结果。'
   }
-  return '网络异常，请稍后再试。'
+  return '网络连接中断，请先核对今天的结果。'
 }
 
 export function pauseErrorText(error: unknown): string {
@@ -42,7 +42,7 @@ export function pauseErrorText(error: unknown): string {
     if (error.status === 403) return '没有权限执行这个操作。'
     if (error.status === 409) return '当前状态不允许这个操作。'
     if (error.status === 429) return '尝试过多，请稍后再试。'
-    if (error.status === 503) return '系统维护中，请稍后再试。'
+    if (error.status === 503) return '服务暂时不可用，请稍后再试。'
     return '操作失败，请稍后再试。'
   }
   return '网络异常，请稍后再试。'

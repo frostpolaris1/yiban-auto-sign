@@ -15,7 +15,7 @@
  */
 
 import { useState, type ReactNode } from 'react'
-import { BrandMark } from '@/components/ui/BrandMark'
+import { ConnectionNotice } from '@/components/ui/ConnectionNotice'
 import { Icon } from '@/components/ui/Icon'
 import { originFromEvent, useTheme } from '@/lib/theme'
 import { APP_VERSION } from '@/lib/version'
@@ -33,7 +33,7 @@ function AuthTopBar() {
     <div className="auth-main-top">
       <div className="auth-mobile-brand">
         <span className="logo">
-          <BrandMark />
+          <Icon name="check" size={18} />
         </span>
         <span>易班自动签到</span>
       </div>
@@ -44,7 +44,7 @@ function AuthTopBar() {
         title={`切换到${nextTheme}主题`}
         onClick={(event) => toggleTheme(originFromEvent(event))}
       >
-        <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
+        <Icon key={theme} name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
       </button>
     </div>
   )
@@ -103,6 +103,7 @@ export function AuthLayout({ children, asideMode = 'login' }: AuthLayoutProps) {
           <AuthTopBar />
           <div className="auth-main-center">
             <section className="auth-card" id="auth-main-card" tabIndex={-1}>
+              <ConnectionNotice form />
               {children}
             </section>
           </div>

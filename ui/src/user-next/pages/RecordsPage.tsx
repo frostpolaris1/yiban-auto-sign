@@ -23,13 +23,13 @@ import {
   useSignCalendar,
   useSignCalendarDay,
 } from '@/features/me/queries'
-import { todayKey } from '@/features/me/display'
+import { calendarDayTone, todayKey } from '@/features/me/display'
 import { cx } from '@/lib/cx'
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'] as const
 
 type DayStatus = 'success' | 'failed' | 'skipped' | 'pending' | 'none'
-type DayFilter = 'all' | Exclude<DayStatus, 'none'>
+type DayFilter = 'all' | DayStatus
 
 const STATUS_LABEL: Record<DayStatus, string> = {
   success: '已签',
@@ -39,13 +39,7 @@ const STATUS_LABEL: Record<DayStatus, string> = {
   none: '无记录',
 }
 
-const FILTERS: Array<{ id: DayFilter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'success', label: '已签' },
-  { id: 'failed', label: '漏签' },
-  { id: 'skipped', label: '未执行' },
-  { id: 'pending', label: '待确认' },
-]
+const OUTCOMES: DayStatus[] = ['success', 'failed', 'skipped', 'pending', 'none']
 
 const monthFormatter = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
@@ -125,12 +119,10 @@ function shortWeekday(day: string): string {
 }
 
 function statusOf(info: SignCalendarDay | undefined): DayStatus {
-  if (!info || info.total === 0) return 'none'
-  if (info.failed > 0) return 'failed'
-  if (info.success > 0) return 'success'
-  if (info.unknown > 0) return 'pending'
-  if (info.skipped > 0) return 'skipped'
-  return 'none'
+  const tone = calendarDayTone(info)
+  if (tone === 'danger') return 'failed'
+  if (tone === 'warning') return 'skipped'
+  return tone
 }
 
 function toneOf(status: DayStatus): 'success' | 'danger' | 'warning' | 'pending' | 'none' {
@@ -286,10 +278,22 @@ export function RecordsPage({
     return rows.slice().reverse()
   }, [pastDays, filter])
 
+  const emptyMonth = monthQuery.isSuccess && stats.recorded === 0
+  const noAccount = accountsQuery.isSuccess && accounts.length === 0
   const canGoNext = shiftMonth(month, 1) <= monthOf(today)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const dayRef = useRef<HTMLElement>(null)
+  const dayHeading = useRef<HTMLHeadingElement>(null)
+  const listHeading = useRef<HTMLHeadingElement>(null)
+  const showList = () => {
+    window.clearTimeout(scrollTimer.current)
+    const heading = listHeading.current
+    if (!heading) return
+    heading.focus({ preventScroll: true })
+    const narrow = window.matchMedia('(max-width: 959px)').matches
+    heading.scrollIntoView({ block: narrow ? 'start' : 'nearest' })
+  }
   const scrollOnPick = useRef(false)
   const initialScrollDone = useRef(false)
   const scrollTimer = useRef<number | undefined>(undefined)
@@ -306,9 +310,10 @@ export function RecordsPage({
     }, delay)
   }
 
-  const pick = (next: string) => {
+  const pick = (next: string, fromList = false) => {
     if (next > today) return
     if (monthOf(next) !== month) setMonth(monthOf(next))
+    if (fromList) dayHeading.current?.focus({ preventScroll: true })
     scrollOnPick.current = true
     onDayChange(next)
     // 重点击同一天时 selected 不变；用 tick 确保滚动反馈仍然触发。
@@ -325,10 +330,10 @@ export function RecordsPage({
   // 而不是停在月历上让用户自己往下找。
   useEffect(() => {
     if (initialScrollDone.current) return
+    initialScrollDone.current = true
     if (!new URLSearchParams(window.location.search).get('day')) return
     if (!window.matchMedia('(max-width: 959px)').matches) return
     if (!dayRef.current) return
-    initialScrollDone.current = true
     scrollToDay(160)
   }, [selected])
 
@@ -339,12 +344,26 @@ export function RecordsPage({
   }, [])
 
   const goMonth = (delta: number) => {
+    window.clearTimeout(scrollTimer.current)
     const next = shiftMonth(month, delta)
     setMonth(next)
     if (monthOf(selected) !== next) {
       const target = next === monthOf(today) ? today : monthEnd(next)
       if (target <= today) onDayChange(target)
     }
+  }
+
+  const stepDay = (step: number) => {
+    const date = new Date(selected + 'T00:00:00Z')
+    date.setUTCDate(date.getUTCDate() + step)
+    pick(iso(date))
+  }
+
+  const backToCalendar = () => {
+    window.clearTimeout(scrollTimer.current)
+    const cell = gridRef.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
+    cell?.focus({ preventScroll: true })
+    gridRef.current?.closest('section')?.scrollIntoView({ block: 'start' })
   }
 
   const dayAccounts = dayQuery.data?.accounts ?? []
@@ -420,61 +439,26 @@ export function RecordsPage({
 
   return (
     <div className="vn-records">
-      <div className="vn-records__top">
       <header className="vn-records__head">
         <div className="vn-records__intro">
           <h1 className="vn-records__title">签到记录</h1>
-          <p className="vn-records__note">
-            选日期，查看签到回执。
-          </p>
         </div>
         <div className="vn-records__tools">
           <button
             type="button"
+            aria-label="导出 CSV"
             className="vn-records__export"
             onClick={exportCsv}
             disabled={!monthQuery.isSuccess || pastDays.length === 0}
           >
-            <Icon name="download" size={16} />
-            导出 CSV
+            <Icon name={exportNote ? 'check' : 'download'} size={16} />
+            {exportNote ? '已导出' : '导出 CSV'}
           </button>
-          <span className="vn-records__export-note" role="status" aria-live="polite">
+          <span className="un-sr-only" role="status">
             {exportNote}
           </span>
         </div>
       </header>
-      </div>
-
-      <dl className="vn-records__stats" aria-label="本月统计">
-        <div className={cx('vn-records__stat', 'is-success', stats.counts.success === 0 && 'is-zero')}>
-          <dt>已签</dt>
-          <dd>
-            {!monthQuery.isSuccess ? '—' : stats.counts.success}
-            <span>天</span>
-          </dd>
-        </div>
-        <div className={cx('vn-records__stat', 'is-danger', stats.counts.failed === 0 && 'is-zero')}>
-          <dt>漏签</dt>
-          <dd>
-            {!monthQuery.isSuccess ? '—' : stats.counts.failed}
-            <span>天</span>
-          </dd>
-        </div>
-        <div className={cx('vn-records__stat', 'is-warning', stats.counts.skipped === 0 && 'is-zero')}>
-          <dt>未执行</dt>
-          <dd>
-            {!monthQuery.isSuccess ? '—' : stats.counts.skipped}
-            <span>天</span>
-          </dd>
-        </div>
-        <div className={cx('vn-records__stat', 'is-pending', stats.counts.pending === 0 && 'is-zero')}>
-          <dt>待确认</dt>
-          <dd>
-            {!monthQuery.isSuccess ? '—' : stats.counts.pending}
-            <span>天</span>
-          </dd>
-        </div>
-      </dl>
 
       <div className="vn-records__layout">
         <section className="un-cal vn-cal" aria-label="签到日历">
@@ -504,7 +488,8 @@ export function RecordsPage({
                 ? '本月统计暂不可用'
                 : monthQuery.isPending
                   ? '读取中…'
-                  : stats.recorded + ' 天有记录 · 签到率 ' + stats.rate + '%'}
+                  : emptyMonth ? '本月暂无记录'
+                    : stats.recorded + ' 天有记录 · 签到率 ' + stats.rate + '%'}
             </p>
           </div>
 
@@ -520,9 +505,10 @@ export function RecordsPage({
               <button
                 type="button"
                 className="vn-btn vn-btn--ghost"
+                disabled={monthQuery.isFetching} aria-busy={monthQuery.isFetching}
                 onClick={() => void monthQuery.refetch()}
               >
-                重试
+                {monthQuery.isFetching ? '读取中…' : '重试'}
               </button>
             </div>
           ) : (
@@ -550,7 +536,11 @@ export function RecordsPage({
                       isSelected && 'is-selected',
                       isToday && 'is-today',
                     )}
-                    aria-label={cellAria(cell, info, future)}
+                    aria-label={!future && !inMonth
+                      ? dayLabel(cell) + '，查看当日记录'
+                      : !future && monthQuery.isPending
+                        ? dayLabel(cell) + '，读取中'
+                        : cellAria(cell, info, future)}
                     aria-pressed={isSelected}
                     aria-current={isToday ? 'date' : undefined}
                     aria-disabled={future || undefined}
@@ -561,7 +551,7 @@ export function RecordsPage({
                     <span className="vn-cal__num">
                       {Number(cell.slice(8))}
                     </span>
-                    {inMonth && !future ? (
+                    {inMonth && !future && monthQuery.isSuccess ? (
                       <span
                         className={cx('vn-cal__dot', 'un-cal__dot', 'is-' + toneOf(status))}
                         aria-hidden="true"
@@ -573,12 +563,29 @@ export function RecordsPage({
             </div>
           )}
 
-          <div className="vn-cal__legend un-cal__legend">
-            <span><i className="vn-cal__dot un-cal__dot is-success" aria-hidden="true" />已签</span>
-            <span><i className="vn-cal__dot un-cal__dot is-danger" aria-hidden="true" />漏签</span>
-            <span><i className="vn-cal__dot un-cal__dot is-warning" aria-hidden="true" />未执行</span>
-            <span><i className="vn-cal__dot un-cal__dot is-pending" aria-hidden="true" />待确认</span>
-            <span><i className="vn-cal__dot un-cal__dot is-none" aria-hidden="true" />无记录</span>
+          <div className="vn-cal__legend un-cal__legend vn-records__stats" role="group" aria-label="按本月结果筛选">
+            {OUTCOMES.map(status => {
+              const count = status === 'none' ? pastDays.length - stats.recorded : stats.counts[status]
+              const value = monthQuery.isSuccess ? count : '—'
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  className={cx('vn-total', 'is-' + toneOf(status), value === 0 && 'is-zero')}
+                  aria-label={`筛选${STATUS_LABEL[status]}，${value} 天`}
+                  aria-pressed={filter === status}
+                  disabled={!monthQuery.isSuccess}
+                  onClick={() => {
+                    setFilter(filter === status ? 'all' : status)
+                    setMonthExpanded(false)
+                    showList()
+                  }}
+                >
+                  <span><i className={'vn-cal__dot un-cal__dot is-' + toneOf(status)} aria-hidden="true" />{STATUS_LABEL[status]}</span>
+                  <strong>{value}</strong>
+                </button>
+              )
+            })}
           </div>
         </section>
 
@@ -589,24 +596,29 @@ export function RecordsPage({
                 <p className="vn-day__eyebrow">
                   {selected === today ? '今天' : '所选日期'}
                 </p>
-                <h2 className="vn-day__title">{dayLabel(selected)}</h2>
+                <h2 ref={dayHeading} tabIndex={-1} className="vn-day__title" aria-live="polite">{dayLabel(selected)}</h2>
               </div>
-              <span className="vn-day__big" aria-hidden="true">
-                {Number(selected.slice(8))}
-              </span>
+              <div className="vn-day__step">
+                <button type="button" aria-label="前一天" onClick={() => stepDay(-1)}>
+                  <Icon name="chevronLeft" size={18} />
+                </button>
+                <button type="button" aria-label="后一天" disabled={selected >= today} onClick={() => stepDay(1)}>
+                  <Icon name="chevronRight" size={18} />
+                </button>
+              </div>
             </header>
 
-            <div className="vn-day__meta un-day-card__meta">
+            <div role="status" className="vn-day__meta un-day-card__meta">
               {monthOf(selected) !== month ? (
                 <span>所选日不在本月</span>
               ) : dayQuery.isPending ? (
                 <span>读取中…</span>
               ) : dayQuery.isError ? (
-                <span>读取失败</span>
+                <span>当天明细读取失败，请稍后重试。</span>
               ) : dayQuery.data?.future ? (
                 <span>这一天还没有到。</span>
               ) : dayAccounts.length === 0 ? (
-                <span>当天没有任务。</span>
+                <span>当天暂无执行记录</span>
               ) : (
                 <>
                   <span>{dayAccounts.length} 条记录</span>
@@ -622,9 +634,10 @@ export function RecordsPage({
                 <button
                   type="button"
                   className="vn-btn vn-btn--ghost"
+                  disabled={dayQuery.isFetching} aria-busy={dayQuery.isFetching}
                   onClick={() => void dayQuery.refetch()}
                 >
-                  重试
+                  {dayQuery.isFetching ? '读取中…' : '重试'}
                 </button>
               </div>
             ) : dayQuery.isPending ? (
@@ -636,10 +649,12 @@ export function RecordsPage({
               <p className="vn-day__empty">
                 {dayQuery.data?.future
                   ? '到这一天，系统会按窗口自动执行。'
-                  : '没有执行记录；如果当天在窗口内，系统会自动开始。'}
+                  : selected !== today ? '可以切换日期，查看其他天的签到情况。'
+                    : noAccount ? '绑定校园账号并通过审核后，签到结果会出现在这里。'
+                      : '还没有执行记录。当天的任务安排请查看「今天」。'}
               </p>
             ) : (
-              <ol className="un-day-list vn-day__list">
+              <ol key={selected} className="un-day-list vn-day__list">
                 {dayAccounts.map((item) => (
                   <li className="un-day-list__item" key={item.account_id}>
                     <span
@@ -666,7 +681,7 @@ export function RecordsPage({
               <p className="vn-day__note">
                 {selected === today ? (
                   <>
-                    记录只保留结果与尝试次数；当前处理建议与时间证据见{' '}
+                    最新处理建议和尝试时间请查看{' '}
                     <Link to="/app" className="vn-day__link">今天页</Link>。
                   </>
                 ) : (
@@ -675,42 +690,40 @@ export function RecordsPage({
               </p>
             ) : null}
 
-            {selected !== today ? (
-              <button
-                type="button"
-                className="vn-day__today"
-                onClick={() => pick(today)}
-              >
-                回到今天 <Icon name="arrowRight" size={15} />
-              </button>
-            ) : null}
+            <div className="vn-day__tools">
+              {noAccount && emptyMonth && selected === today && dayQuery.isSuccess && !dayAccounts.length && (
+                <Link className="vn-day__today" to="/app/me/account/new">
+                  绑定校园账号 <Icon name="arrowRight" size={15} />
+                </Link>
+              )}
+              {!monthQuery.isError ? (
+                <button type="button" className="vn-day__today vn-back-cal" onClick={backToCalendar}>
+                  <Icon name="calendar" size={15} /> 回到日历
+                </button>
+              ) : null}
+              {selected !== today ? (
+                <button type="button" className="vn-day__today" onClick={() => pick(today)}>
+                  回到今天 <Icon name="arrowRight" size={15} />
+                </button>
+              ) : null}
+            </div>
           </section>
 
           {!monthQuery.isError && (
             <section className="vn-month" aria-label="本月记录">
               <header className="vn-month__head">
-                <h2>本月记录</h2>
-                <span>{monthQuery.isSuccess ? filteredDays.length + ' 天' : '—'}</span>
+                <h2 ref={listHeading} tabIndex={-1}>
+                  本月记录 <span aria-live="polite">{monthQuery.isSuccess ? (emptyMonth && filter === 'all' ? '' : filteredDays.length + ' 天') : '—'}</span>
+                </h2>
+                <label className="vn-month__picker">
+                  <Icon name="filter" size={14} />
+                  <select aria-label="按结果筛选" disabled={!monthQuery.isSuccess} value={filter} onChange={event => setFilter(event.target.value as DayFilter)}>
+                    <option value="all">全部</option>
+                    {OUTCOMES.map(id => <option key={id} value={id}>{STATUS_LABEL[id]}</option>)}
+                  </select>
+                  <Icon name="chevronDown" size={14} />
+                </label>
               </header>
-
-              <div className="vn-month__filters" role="group" aria-label="按结果筛选">
-                {FILTERS.map((item) => {
-                  const count =
-                    item.id === 'all' ? pastDays.length : stats.counts[item.id]
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={cx('vn-month__filter', filter === item.id && 'is-active')}
-                      aria-pressed={filter === item.id}
-                      onClick={() => setFilter(item.id)}
-                    >
-                      {item.label}
-                      <span>{monthQuery.isPending ? '—' : count}</span>
-                    </button>
-                  )
-                })}
-              </div>
 
               {monthQuery.isPending ? (
                 <div className="vn-month__skeleton" aria-busy="true" aria-label="加载中">
@@ -718,13 +731,22 @@ export function RecordsPage({
                   <span className="un-skeleton" />
                   <span className="un-skeleton" />
                 </div>
+              ) : emptyMonth && filter === 'all' ? (
+                <div className="vn-month__first">
+                  <Icon name="calendar" size={22} />
+                  <strong>这个月还没有签到记录</strong>
+                  {selected !== today ? (
+                    <button type="button" className="vn-day__today" onClick={() => pick(today)}>查看今天</button>
+                  ) : !noAccount && <Link className="vn-day__today" to="/app">查看今天的安排 <Icon name="arrowRight" size={15} /></Link>}
+                </div>
               ) : filteredDays.length === 0 ? (
-                <p className="vn-month__empty">这个筛选下还没有记录。</p>
+                <p className="vn-month__empty">
+                  这个筛选下还没有记录。
+                  <button type="button" className="vn-day__today" onClick={() => { setFilter('all'); showList() }}>查看全部</button>
+                </p>
               ) : (
-                <ol
-                  className={cx('vn-month__list', monthExpanded && 'is-expanded')}
-                >
-                  {filteredDays.map((row) => {
+                <ol className="vn-month__list">
+                  {(monthExpanded ? filteredDays : filteredDays.slice(0, 5)).map((row) => {
                     const tone = toneOf(row.status)
                     const isSelected = row.day === selected
                     return (
@@ -733,7 +755,7 @@ export function RecordsPage({
                           type="button"
                           className={cx('vn-month__row', isSelected && 'is-selected')}
                           aria-pressed={isSelected}
-                          onClick={() => pick(row.day)}
+                          onClick={() => pick(row.day, true)}
                         >
                           <span className="vn-month__date">
                             {shortDay(row.day)}
@@ -753,12 +775,15 @@ export function RecordsPage({
                   })}
                 </ol>
               )}
-              {filteredDays.length > 5 ? (
+              {monthQuery.isSuccess && !(emptyMonth && filter === 'all') && filteredDays.length > 5 ? (
                 <button
                   type="button"
                   className="vn-month__more"
                   aria-expanded={monthExpanded}
-                  onClick={() => setMonthExpanded((value) => !value)}
+                  onClick={() => {
+                    if (monthExpanded) showList()
+                    setMonthExpanded(!monthExpanded)
+                  }}
                 >
                   {monthExpanded
                     ? '收起'

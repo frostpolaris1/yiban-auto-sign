@@ -10,15 +10,18 @@
  * `data-session-loading` 是判据选择器；删掉它等于删掉不变式 8 的锚点。
  */
 
+import { useOnline } from './ConnectionNotice'
+
 export function SessionLoading() {
+  const online = useOnline()
   return (
     <div
       className="app-session-loading"
       data-session-loading
       role="status"
-      aria-label="加载会话"
+      aria-label={online ? '加载会话' : undefined}
     >
-      <span className="spinner lg" />
+      {online ? <span className="spinner lg" /> : <span>网络已断开，联网后会继续确认登录状态。</span>}
     </div>
   )
 }
