@@ -67,8 +67,9 @@ curl -fsS http://127.0.0.1:8080/healthz
 0600 的 `--passphrase-file`，只在无文件时退回 `YIBAN_BACKUP_PASSPHRASE`。
 环境变量形态会留在进程环境里，同用户可从 `/proc/<pid>/environ` 读到；
 两种形态都不进 argv，但生产应优先用口令文件。
-数据库连接串优先使用环境变量 `YIBAN_DATABASE_URL`（环境变量优先）；
-`--dsn` 仅为兼容保留，使用时会在 stderr 告警，且连接串（含口令）会进入进程列表与 shell 历史。
+数据库连接串推荐使用环境变量 `YIBAN_DATABASE_URL`；`--dsn` 仅为兼容保留，
+使用时会在 stderr 告警，且连接串（含口令）会进入进程列表与 shell 历史；
+两者同时给出时 `--dsn` 仍胜出。
 
 ```bash
 # 备份：数据库 + 行数清单，GPG 对称加密（读取环境中的 YIBAN_DATABASE_URL）
