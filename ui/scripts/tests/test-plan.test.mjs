@@ -13,7 +13,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -77,4 +79,46 @@ test('test:e2e stays the whole-suite entry point', () => {
 test('the fast path runs behaviour in parallel and shots serially', () => {
   assert.match(script('test:behavior'), /--workers=4$/)
   assert.doesNotMatch(script('test:behavior'), /e2e\/visual\.spec\.ts/)
+})
+
+test('accept never tests an old build and keeps both browser results', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'yiban-accept-'))
+  const file = join(cwd, 'package.json')
+  t.after(() => {
+    unlinkSync(file)
+    rmdirSync(cwd)
+  })
+  function run(verify, behavior) {
+    const browser = (rc) =>
+      `node -e "console.log('BROWSER_STARTED', process.env.CI, ...process.argv.slice(1)); process.exit(${rc})" --`
+    const scripts = {
+      verify: `node -e "process.exit(${verify})"`,
+      'test:behavior': browser(behavior),
+      'test:shots': browser(0),
+    }
+    writeFileSync(file, JSON.stringify({ scripts }))
+    const result = spawnSync(process.execPath, [join(uiRoot, 'tools/accept.mjs')], {
+      cwd, encoding: 'utf8', env: { ...process.env, CI: '' },
+    })
+    assert.equal(result.status, 1, result.stderr)
+    const calls = result.stdout.split(/\r?\n/).filter((line) => line.startsWith('BROWSER_STARTED '))
+    assert.equal(calls.length, verify ? 0 : 2)
+    for (const line of calls) {
+      assert.match(line, /^BROWSER_STARTED 1 /)
+      assert.ok(line.includes('--update-snapshots=none'))
+    }
+    if (!verify) {
+      for (const gate of ['behavior', 'shots']) {
+        assert.ok(calls.some((line) => line.includes('--output=test-results/' + gate)))
+      }
+    }
+    return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
+  }
+  const blocked = run(1, 0)
+  assert.equal(blocked.blocked, 2)
+  assert.ok(blocked.results.slice(1).every((step) => step.rc === null && !step.ok))
+  const completed = run(0, 1)
+  assert.equal(completed.platform, process.platform)
+  assert.equal(completed.failed, 1)
+  assert.deepEqual(completed.results.map((step) => step.ok), [true, false, true])
 })

@@ -1,15 +1,15 @@
 # ui/tools · 走查工具链
 
-高频、强依赖的本地走查工具。不被 `src` 引用、不进 bundle；凭据一律参数或环境变量传入，仓库不落默认口令。
+运行 `npm run accept` 只需 [前端说明](../README.md) 中的 Node、锁定依赖与 Chromium。其余工具按任务选用。只用合成测试环境，不传真实凭据。
 
-## 推荐开发工具（强依赖）
+## 工具选择
 
 | 工具 | 版本/来源 | 用途 |
 |---|---|---|
-| Node.js | ≥20（本仓实测 24） | 运行本目录脚本与 vite |
+| Node.js | 以 ui/package.json 的 engines 为准 | 运行本目录脚本与 vite |
 | Playwright | 随 ui devDependency（1.64.x） | 真页操作/截图/性能/a11y 探针 |
-| Chromium | Playwright 自带 | 无头走查与基线 |
-| WSL2 + PostgreSQL 18 | 系统包 | 真后端联调库（合成库，见 work 侧 smoke 脚本） |
+| Chromium | npx playwright install chromium | 无头走查与基线 |
+| WSL2 + PostgreSQL 18 | 系统包 | 真后端联调库（一次性合成库） |
 | Go toolchain | server/go.mod 指定 | 真后端 server/cli 构建 |
 | Python 3 | 系统包 | `python -m http.server` 静态 demo 服务（或 serve-demo.mjs） |
 | OpenPencil | ZCode 插件 | .fig 设计稿读取/导出（PNG 坏时用 SVG 栅格化） |

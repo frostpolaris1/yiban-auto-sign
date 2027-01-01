@@ -1,34 +1,31 @@
-/**
- * **功能**
- * 统一验收 harness：复用既有 `npm run verify`（含各门 self-test＋check:api），
- * 再补 behavior＋shots(win32)，输出机器可读汇总＋非零退出码。
- * 任何实现者（主会话或外包模型）提交前必须 `npm run accept` 全绿。
- *
- * **归属**
- * `ui/tools` 走查/验收工具链；不被 src 引用。
- *
- * **口径**
- * 不重复造门：verify 已是单源全门；本 harness 只在其上补行为与视觉。
- * linux 基线与 a11y 需 WSL/服务，另跑（见 tools/README）；本 harness 只跑本机密闭项。
- * 任一失败即退出 1 并标红该项；不静默跳过。
- */
+/** 本机前端综合验收。verify 包含生产构建，浏览器只验证本次产物。 */
 import { spawnSync } from 'node:child_process'
 
-const STEPS = [
-  ['verify', 'npm', ['run', 'verify']],
-  ['behavior', 'npm', ['run', 'test:behavior']],
-  ['shots-win32', 'npm', ['run', 'test:shots']],
-]
-
 const results = []
-let failed = 0
-for (const [name, cmd, args] of STEPS) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', shell: process.platform === 'win32' })
-  const ok = r.status === 0
-  if (!ok) failed++
-  results.push({ gate: name, rc: r.status, ok })
-  console.log(`${ok ? 'PASS' : 'FAIL'} ${name} (rc=${r.status})`)
-  if (!ok) console.log((r.stdout || '').split('\n').slice(-14).join('\n'), (r.stderr || '').split('\n').slice(-6).join('\n'))
+function run(gate, command) {
+  // 命令全部固定。CI 模式禁止 Playwright 复用正在运行的预览服务。
+  const { status: rc, error } = spawnSync(command, {
+    shell: true,
+    stdio: 'inherit',
+    env: { ...process.env, CI: '1' },
+  })
+  if (error) console.error(error.message)
+  results.push({ gate, rc, ok: rc === 0 })
+  console.log(`${rc === 0 ? 'PASS' : 'FAIL'} ${gate} (rc=${rc})`)
+  return rc === 0
 }
-console.log(JSON.stringify({ failed, total: STEPS.length, results }))
-process.exit(failed ? 1 : 0)
+
+const built = run('verify', 'npm run verify')
+for (const gate of ['behavior', 'shots']) {
+  if (!built) {
+    results.push({ gate, rc: null, ok: false, blockedBy: 'verify' })
+    console.log(`BLOCKED ${gate} (verify)`)
+    continue
+  }
+  run(gate, `npm run test:${gate} -- --update-snapshots=none --output=test-results/${gate}`)
+}
+
+const blocked = results.filter((step) => step.blockedBy).length
+const failed = results.filter((step) => !step.ok && !step.blockedBy).length
+console.log(JSON.stringify({ platform: process.platform, failed, blocked, total: results.length, results }))
+process.exitCode = failed || blocked ? 1 : 0

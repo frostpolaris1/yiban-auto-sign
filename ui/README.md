@@ -12,7 +12,7 @@ React 19 + Vite 8 + TypeScript 7。视觉语言复用 Adminator 4.4.0。
 
 | 命令 | 作用 |
 |---|---|
-| `npm install` | 安装依赖。需要 Node `^22.18` 或 `>=24.11`（Babel 8 的下限）。同时安装 API 生成工具链 |
+| `npm ci` | 按锁文件安装依赖。需要 Node `^22.18` 或 `>=24.11`（Babel 8 的下限）。同时安装 API 生成工具链 |
 | `npm run dev` | 本地开发，端口 5173 |
 | `npm run build` | 类型检查 + 生产构建到 `dist/` |
 | `npm run lint` | TypeScript 类型检查＋ESLint（react-hooks＋4 条 a11y schema 规则） |
@@ -24,7 +24,7 @@ React 19 + Vite 8 + TypeScript 7。视觉语言复用 Adminator 4.4.0。
 | `npm run gate:license` | 依赖许可证门。禁用许可证或清单漂移即红 |
 | `npm run test:unit` | fetch、查询默认值、游标、账号页、学校页、时间片页、账号设置页、用户管理页、看板与认证纯逻辑单测，加上图标来源门（`icon-source`：lucide 唯一、TS 字符串载荷无内联 svg、CSS data URI 登记、品牌标记 JSX 全量哈希、导入白名单），运行器为 `node:test` |
 | `npm run build:showcase` | 构建 `VITE_SHOWCASE=1` 的展示产物到 `dist-showcase/` |
-| `npm run test:e2e` | 全量 Playwright（431 条），串行。先跑 `npm run build` |
+| `npm run test:e2e` | 全量 Playwright，串行。先跑 `npm run build` |
 | `npm run test:e2e:fast` | 收口快路：行为 4 并发 + 视觉 1 并发。先跑 `npm run build` |
 | `npm run test:behavior` | 只跑行为用例，4 并发（`e2e/` 下除视觉外的全部 spec） |
 | `npm run test:shots` | 只跑视觉用例，1 并发 |
@@ -33,14 +33,14 @@ React 19 + Vite 8 + TypeScript 7。视觉语言复用 Adminator 4.4.0。
 | `npm run test:visual:update` | 旧名，重写全部基线 |
 | `npm run verify` | 类型检查 + 契约漂移 + 单测 + 各门自测 + 四门 + 构建 |
 
-首次运行 Playwright 需要浏览器：`npx playwright install chromium`。
+请从完整仓库检出，单独复制 ui 会缺少后端契约和业务词表。首次在 ui 目录运行 `npm ci` 和 `npx playwright install chromium`。只做本机界面检查不需要数据库。依赖与浏览器齐备后，日常选择一个入口即可。
 
-测试节奏（2026-10-29 实测；含两个 webServer 启动，不含 `npm run build`）：
+- 改一页时先构建，成功后只跑对应 spec。Bash 示例为 `npm run build && CI=1 npx playwright test e2e/audit.spec.ts`。PowerShell 可先设置 `$env:CI = "1"`，在构建成功后执行 `npx playwright test e2e/audit.spec.ts`。先停掉 4173、4174 上自己启动的旧预览。Windows 与 WSL 共用端口时依次运行。
+- 改公共组件、路由或需要验收整套前端时运行 `npm run accept`。它先执行 verify。失败则两个浏览器步骤均显示 BLOCKED。成功则分别运行行为和截图，即使一组失败也保留另一组结果。
+- 综合验收不复用已有预览，不更新基线。跟踪文件分放在 `test-results/behavior` 和 `test-results/shots`。末行 JSON 给出实际平台、各步骤退出码与阻断数。任一步失败或阻断，整条命令返回非零。浏览器使用静态预览，无法代替真实保存和重新登录验证。
 
-- 迭代只跑受影响的 spec 或 `--grep`，不进全量。
-- 收口跑 `test:e2e:fast`：Windows 约 2.9 分（行为 1.1–1.3＋视觉 1.7–2.0），
-  WSL 约 2.0–3.9 分（行为 39–89 秒＋视觉 1.1–2.2 分）。
-- 全量 `test:e2e`：Windows 约 4.4–4.8 分，WSL 约 2.7–5.2 分；只在整包核对时跑。
+### 浏览器运行说明
+
 - 视觉用例不再统一等 `networkidle` 与固定 200ms；每个用例先断言数据锚点再拍。
   菜单入场动画会改变整页合成层，菜单态用例自带 200ms 落定等待。
 - 行为用例全局带 `reducedMotion: 'reduce'`：auto-animate 不启用，退场节点不进 DOM，
@@ -82,7 +82,7 @@ ui/src/
 - 生成：`npm run generate:api`。
 - 漂移门：`npm run check:api`。它把契约重新生成到临时目录，与入库文件逐字节比较。
 - 生成器装在 `scripts/api-codegen/`，固定 `openapi-typescript 7.13.0` 与 `typescript 5.9.3`。原因：UI 编译器是 TypeScript 7，生成器需要 TypeScript 5 的编译器 API。两套编译器互不影响。
-- `npm install` 的 `postinstall` 自动安装该工具链。缺少工具链时门报配置错误，退出码 2。
+- `npm ci` 的 `postinstall` 自动安装该工具链。缺少工具链时门报配置错误，退出码 2。
 
 ## 设计令牌
 
@@ -125,33 +125,16 @@ node scripts/token-gate.mjs
 
 ## 视觉回归
 
-矩阵：8 条常驻路由与看板的两个视角（user/admin）× 2 套主题 × 2 个宽度 = 40 张截图。
-时间片页按固定业务日 `2026-10-28` 另拍 1440 与 390 两个宽度（缺省业务日会随日历漂移，不进常驻矩阵）。
-另有账号页 6 种开态 × 2 套主题 = 12 张，学校页 6 种开态 × 2 套主题 = 12 张，
-时间片页列表（1440/390）／预览／覆盖／无权限与仪表盘偏好卡共 6 种开态 × 2 套主题 = 12 张，
-profile 菜单与会话过期提示各 2 张，toast 明暗各 1 张；
-账号与学校抽屉的照片形态（admin 会话）各 2 张，侧栏待处理徽标明暗各 1 张，
-共 96 张（按 spec 计，每平台各 96 张）。
-win32 与 linux 两套各 96 个文件均已入库（2026-11-03 实测 `ls e2e/visual.spec.ts-snapshots | grep -c win32|linux`）。
-两平台文件数合计 192。
-
-行为用例 337 条：账号页 77 条、认证 40 条、看板 35 条、画廊 9 条、学校页 23 条、
-时间片页与时间偏好 21 条、账号设置页 14 条、用户管理页 31 条、照片页 15 条、
-展示模式 9 条、微交互 25 条、运行页 16 条、引擎 19 条、组件 3 条。
-视觉文件另有无溢出 1 条。Playwright 总计 434 条（2026-11-08 实测 `npx playwright test --list`）。
-
-**基线收口（2026-10-30）**：两平台各 86 张全部重拍并入库；2026-10-29 登记的 linux 缺 8 张、
-linux 过期 16 张、win32 既有偏差 5 条（forgot ×4／reset ×1，2–9 像素）均已消除。
-当前 `npm run test:shots` 两平台各 97 条（96 基线＋1 溢出）全绿（2026-11-03 实测）。
+视觉场景以 `e2e/visual.spec.ts` 为准。用 `npx playwright test --list` 查看当前工作树的实际用例，数量不作为验收标准。
 
 展示模式用例由 `npm run build:showcase` 构建的 `dist-showcase` 提供。
 Playwright 的第二个 webServer 在 4174 端口预览它；`e2e/showcase.spec.ts` 用它钉零请求。
 
 基线目录：`e2e/visual.spec.ts-snapshots/`。
 
-基线按平台分套，Chromium 1248。win32 与 linux 两套都已入库。
+基线按平台分套，Chromium 随项目锁定的 Playwright 安装。
 WSL 读 `-chromium-linux.png`，Windows 读 `-chromium-win32.png`。
-换平台或升 Chromium 必须重跑 `npm run test:shots:update`（或 `npm run test:visual:update` 重写全部）。
+先对照预期图、实际图和差异图。仅当确认是有意变化时，按场景更新并复查受影响平台，不能用批量重拍消除失败。
 
 ## Adminator 源
 
